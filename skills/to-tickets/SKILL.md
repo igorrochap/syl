@@ -116,9 +116,10 @@ Make each ticket self-contained for an implementer and a future reviewer. Give e
 
 Each acceptance criterion is atomic, observable, and independently passable or fail-able. Name applicable positive, negative, boundary, and failure behavior. Do not use umbrella wording such as “works correctly” or “handles edge cases.” Give each acceptance criterion at least one practical verification path in `Verification`.
 
-For each acceptance criterion that depends on randomness, timing, or a tolerance, state its fixed inputs: the seed, sample size, tolerance or threshold, and time budget, as applicable. When the source does not give an input, choose a value and record it in the ticket as a stated assumption.
+For each acceptance criterion that depends on randomness, timing, or a tolerance, state its fixed inputs: the seed, sample size, tolerance or threshold, and time budget, as applicable.
+When the source does not give an input, choose a value and record it in the ticket as a stated assumption.
 
-When a ticket depends on a source passage that is ambiguous, leaves a choice, or is overridden by the ticket, state the binding decision in the ticket. Cover the applicable values, the variant that applies, and what is deferred. Keep plain source references when the source is unambiguous. Do not require quotes of source text.
+When a ticket depends on a source passage that is ambiguous, leaves a choice, or is overridden by the ticket, state the binding decision in the ticket. Cover the applicable values, the variant that applies, and what is deferred. Keep plain source references when the source is unambiguous. Quote source text when its wording helps explain the binding decision.
 
 Describe verification evidence without prescribing the implementation. A practical verification path can use an observed result, a test, a command, a stable interface, a configuration value, or a document inspection when that evidence directly demonstrates the criterion. Use exact technical text when changing it would change the meaning.
 
