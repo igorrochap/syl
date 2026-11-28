@@ -48,8 +48,10 @@ Break the work into **tracer bullet** tickets.
 <vertical-slice-rules>
 
 - Each slice cuts a narrow but complete path through every applicable layer. Use a vertical slice, not a horizontal slice of one layer.
-- A completed slice is demoable or verifiable on its own.
-- Each slice fits in one fresh context window.
+- Give each ticket one behavior that is complete and verifiable on its own.
+- Apply the split test: when a subset of a ticket's acceptance criteria can ship and be verified before the other criteria exist, that subset is a separate behavior and becomes a separate ticket.
+- Keep acceptance criteria that check the same behavior from different angles, such as positive, negative, and boundary cases, together in one ticket.
+- Treat more than about 6 acceptance criteria as a signal to check the split test, not as a hard cap. When a ticket above that signal stays whole, include a one-line reason in its body.
 - Sequence a necessary prefactoring ticket before the tickets that depend on it.
 
 </vertical-slice-rules>
@@ -65,9 +67,10 @@ Draft every complete ticket body before the approval step. Keep the approval vie
 Show a numbered breakdown. For each ticket, show only:
 
 1. **Title**: the short descriptive title.
-2. **Blocked by**: the tickets that genuinely gate it, or `None — can start immediately`.
-3. **Outcome**: the end-to-end behavior that the ticket makes work.
-4. **Key acceptance outcomes**: the important observable outcomes from the complete body.
+2. `Size: N ACs · <behavior in a few words>`.
+3. **Blocked by**: the tickets that genuinely gate it, or `None — can start immediately`.
+4. **Outcome**: the end-to-end behavior that the ticket makes work.
+5. **Key acceptance outcomes**: the important observable outcomes from the complete body.
 
 Show a concise coverage summary after the breakdown. Map every source requirement to one or more proposed ticket numbers. Do not use the number of tickets as proof of coverage.
 
@@ -76,6 +79,7 @@ Show complete bodies only when the user asks for them. When the plan has many ti
 Ask the user:
 
 - Does the granularity feel right: too coarse or too fine?
+- Which ticket, if any, fails the split test?
 - Are the blocking edges correct? Does each ticket depend only on tickets that genuinely gate it?
 - Should any ticket be merged or split further?
 
@@ -111,6 +115,11 @@ Apply the Ticket body rules and run the completeness and clarity check on every 
 Make each ticket self-contained for an implementer and a future reviewer. Give each ticket enough context, constraints, observable outcomes, verification evidence, and material edge cases to stand alone. Preserve every applicable source requirement.
 
 Each acceptance criterion is atomic, observable, and independently passable or fail-able. Name applicable positive, negative, boundary, and failure behavior. Do not use umbrella wording such as “works correctly” or “handles edge cases.” Give each acceptance criterion at least one practical verification path in `Verification`.
+
+For each acceptance criterion that depends on randomness, timing, or a tolerance, state its fixed inputs: the seed, sample size, tolerance or threshold, and time budget, as applicable.
+When the source does not give an input, choose a value and record it in the ticket as a stated assumption.
+
+When a ticket depends on a source passage that is ambiguous, leaves a choice, or is overridden by the ticket, state the binding decision in the ticket. Cover the applicable values, the variant that applies, and what is deferred. Keep plain source references when the source is unambiguous. Quote source text when its wording helps explain the binding decision.
 
 Describe verification evidence without prescribing the implementation. A practical verification path can use an observed result, a test, a command, a stable interface, a configuration value, or a document inspection when that evidence directly demonstrates the criterion. Use exact technical text when changing it would change the meaning.
 
