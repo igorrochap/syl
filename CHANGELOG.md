@@ -2,6 +2,25 @@
 
 <!-- version list -->
 
+## v1.53.0 (2026-11-28)
+
+### Documentation
+
+- **tickets**: Update guidelines for behavior-based sizing
+  ([#324](https://github.com/igorrochap/syl/pull/324),
+  [`e410ced`](https://github.com/igorrochap/syl/commit/e410ced3a307d2c574446852bae0a849961d498a))
+
+- **tickets**: Update guidelines for source quotes
+  ([#324](https://github.com/igorrochap/syl/pull/324),
+  [`e410ced`](https://github.com/igorrochap/syl/commit/e410ced3a307d2c574446852bae0a849961d498a))
+
+### Features
+
+- **tickets**: Update guidelines for behavior-based sizing
+  ([#324](https://github.com/igorrochap/syl/pull/324),
+  [`e410ced`](https://github.com/igorrochap/syl/commit/e410ced3a307d2c574446852bae0a849961d498a))
+
+
 ## v1.52.2 (2026-11-28)
 
 ### Bug Fixes
