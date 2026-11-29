@@ -17,6 +17,7 @@ import (
 	commitgenadapter "github.com/igorrochap/syl/internal/adapters/commitgen"
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/harness"
+	"github.com/igorrochap/syl/internal/harness/claude"
 	"github.com/igorrochap/syl/internal/harness/codex"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/usage"
@@ -2394,6 +2395,104 @@ func TestImplementWorktreeLeavesOriginUntouchedAndReviewsDiffInsideWorktree(t *t
 	wantNotification := "[project: " + filepath.Base(fixture.root) + " | branch: feat/add-resilient-workflow] implement #42 finished: approve"
 	if len(notifier.messages) != 1 || notifier.messages[0] != wantNotification {
 		t.Fatalf("notifications = %v, want %q", notifier.messages, wantNotification)
+	}
+}
+
+func TestImplementWorktreeTrustFailureNamesWorkRoot(t *testing.T) {
+	for _, test := range []struct {
+		harnessName  string
+		harnessLabel string
+		command      string
+		trustText    string
+	}{
+		{
+			harnessName:  "codex",
+			harnessLabel: "Codex",
+			command:      "codex",
+			trustText:    "Not inside a trusted directory and --skip-git-repo-check was not specified.",
+		},
+		{
+			harnessName:  "claude",
+			harnessLabel: "Claude Code",
+			command:      "claude",
+			trustText:    "Quick safety check: Is this a project you created or one you trust?",
+		},
+	} {
+		t.Run(test.harnessName, func(t *testing.T) {
+			fixture := newImplementLoopFixture(t)
+			if test.harnessName == "claude" {
+				configPath := filepath.Join(fixture.root, ".syl", "config.toml")
+				contents, err := os.ReadFile(configPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				updated := strings.Replace(string(contents), `harness = "codex"`, `harness = "claude"`, 1)
+				updated = strings.Replace(updated, `model = "gpt-5.6-luna"`, `model = "claude-sonnet-5"`, 1)
+				if err := os.WriteFile(configPath, []byte(updated), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			worktreeRoot := filepath.Join(t.TempDir(), "worktrees")
+			configureWorktreeRoot(t, fixture.root, worktreeRoot)
+
+			binDir := t.TempDir()
+			callLog := filepath.Join(t.TempDir(), test.command+"-calls.log")
+			commandPath := filepath.Join(binDir, test.command)
+			script := "#!/bin/sh\n" +
+				"printf 'run\\n' >> " + shellQuote(callLog) + "\n" +
+				"printf '%s\\n' \"$@\" >> " + shellQuote(callLog) + "\n"
+			if test.harnessName == "codex" {
+				script += "printf '%s\\n' " + shellQuote(test.trustText) + " >&2\nexec sleep 10\n"
+			} else {
+				script += "printf '%s\\n' " + shellQuote(test.trustText) + "\n" +
+					"trap 'exit 0' TERM\nwhile :; do sleep 0.05; done\n"
+			}
+			if err := os.WriteFile(commandPath, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			var workRoot string
+			fixture.app.deps.Harnesses = func(root string) map[string]harness.Adapter {
+				workRoot = root
+				return map[string]harness.Adapter{
+					"codex":  codex.New(root, t.TempDir()),
+					"claude": claude.New(root),
+				}
+			}
+			fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+
+			code := fixture.app.Run(context.Background(), []string{"implement", "#42", "--worktree"}, &fixture.stdout, &fixture.stderr)
+			if code == 0 {
+				t.Fatalf("implement worktree code = 0, stderr = %q; want workspace trust failure", fixture.stderr.String())
+			}
+			if workRoot == "" || workRoot == fixture.root || !strings.HasPrefix(workRoot, worktreeRoot+string(filepath.Separator)) {
+				t.Fatalf("%s work root = %q, want a dedicated worktree below %q", test.harnessName, workRoot, worktreeRoot)
+			}
+			for _, want := range []string{
+				test.harnessLabel + " requires workspace trust",
+				workRoot,
+				"`" + test.command + "`",
+				"confirm trust if appropriate",
+				"retry the `syl` command",
+			} {
+				if !strings.Contains(fixture.stderr.String(), want) {
+					t.Errorf("stderr = %q, want %q", fixture.stderr.String(), want)
+				}
+			}
+			calls, err := os.ReadFile(callLog)
+			if err != nil {
+				t.Fatalf("read %s invocation log: %v", test.harnessName, err)
+			}
+			if strings.Count(string(calls), "run\n") != 1 {
+				t.Fatalf("%s invocation log = %q, want exactly one launch and no resume", test.harnessName, calls)
+			}
+			if test.harnessName == "codex" && !strings.Contains(string(calls), "--cd\n"+workRoot+"\n") {
+				t.Fatalf("Codex invocation log = %q, want worktree root passed with --cd", calls)
+			}
+			if strings.Contains(string(calls), "resume") {
+				t.Fatalf("%s invocation log = %q, want no resume attempt after trust prompt", test.harnessName, calls)
+			}
+		})
 	}
 }
 

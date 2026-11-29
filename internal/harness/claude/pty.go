@@ -237,8 +237,12 @@ func (a *PTYAdapter) runSession(
 		processDone <- process.Wait()
 	}()
 	idleSignals := make(chan struct{}, 1)
+	terminalOutputDone := make(chan struct{})
 	output := &terminalOutput{}
-	go watchClaudeTerminal(terminal, idleSignals, output)
+	go func() {
+		defer close(terminalOutputDone)
+		watchClaudeTerminal(terminal, idleSignals, output)
+	}()
 
 	events <- harness.Event{Type: harness.EventSession, SessionID: session.sessionID}
 	processExited, monitorErr := a.monitorSession(
@@ -246,6 +250,7 @@ func (a *PTYAdapter) runSession(
 		session,
 		events,
 		idleSignals,
+		terminalOutputDone,
 		processDone,
 		output,
 	)
@@ -262,6 +267,7 @@ func (a *PTYAdapter) monitorSession(
 	session sessionParams,
 	events chan<- harness.Event,
 	idleSignals <-chan struct{},
+	terminalOutputDone <-chan struct{},
 	processDone <-chan error,
 	output *terminalOutput,
 ) (bool, error) {
@@ -290,33 +296,73 @@ func (a *PTYAdapter) monitorSession(
 		noProgressLimit:     noProgressLimit,
 		seenEntries:         session.seenEntries,
 		completion:          session.completion,
+		startupTrustPrompt:  true,
+	}
+	signals := sessionMonitorSignals{
+		poll:               poll.C,
+		idle:               idleSignals,
+		terminalOutputDone: terminalOutputDone,
+		processDone:        processDone,
+		noProgress:         noProgress.C,
 	}
 
 	for {
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case waitErr := <-processDone:
-			return true, transcripts.checkProcessExit(waitErr)
-		case <-poll.C:
-			// Polling also catches a terminal escape that arrived before the
-			// transcript reached disk, or never arrived at all.
-			finished, err := transcripts.checkCompletion()
-			if finished {
-				return false, err
-			}
-		case <-idleSignals:
-			finished, err := transcripts.checkCompletion()
-			if finished {
-				return false, err
-			}
-		case <-noProgress.C:
-			finished, err := transcripts.checkNoProgressLimit()
-			if finished {
-				return false, err
-			}
+		outcome := waitForSessionSignal(ctx, signals, pollInterval, &transcripts)
+		if outcome.finished {
+			return outcome.processExited, outcome.err
 		}
 	}
+}
+
+type sessionMonitorSignals struct {
+	poll               <-chan time.Time
+	idle               <-chan struct{}
+	terminalOutputDone <-chan struct{}
+	processDone        <-chan error
+	noProgress         <-chan time.Time
+}
+
+type sessionMonitorOutcome struct {
+	finished      bool
+	processExited bool
+	err           error
+}
+
+func waitForSessionSignal(
+	ctx context.Context,
+	signals sessionMonitorSignals,
+	pollInterval time.Duration,
+	transcripts *transcriptMonitor,
+) sessionMonitorOutcome {
+	select {
+	case <-ctx.Done():
+		return sessionMonitorOutcome{finished: true, err: ctx.Err()}
+	case waitErr := <-signals.processDone:
+		return checkExitedProcess(waitErr, signals.terminalOutputDone, pollInterval, transcripts)
+	case <-signals.poll:
+		return completionOutcome(transcripts.checkCompletion())
+	case <-signals.idle:
+		return completionOutcome(transcripts.checkCompletion())
+	case <-signals.noProgress:
+		return completionOutcome(transcripts.checkNoProgressLimit())
+	}
+}
+
+func completionOutcome(finished bool, err error) sessionMonitorOutcome {
+	return sessionMonitorOutcome{finished: finished, err: err}
+}
+
+func checkExitedProcess(
+	waitErr error,
+	terminalOutputDone <-chan struct{},
+	pollInterval time.Duration,
+	transcripts *transcriptMonitor,
+) sessionMonitorOutcome {
+	select {
+	case <-terminalOutputDone:
+	case <-time.After(pollInterval):
+	}
+	return sessionMonitorOutcome{finished: true, processExited: true, err: transcripts.checkProcessExit(waitErr)}
 }
 
 func (a *PTYAdapter) sessionTiming() (time.Duration, time.Duration, time.Duration) {
@@ -359,6 +405,7 @@ type transcriptMonitor struct {
 	completion          harness.CompletionSignal
 	// Completion stays latched across later polls that contain no new entries.
 	complete              bool
+	startupTrustPrompt    bool
 	noProgress            *time.Timer
 	stallWindow           time.Duration
 	stallSince            time.Time
@@ -475,6 +522,9 @@ func sessionStateCanStall(state SessionState) bool {
 }
 
 func (m *transcriptMonitor) describeSessionFailure(err error) error {
+	if errors.Is(err, harness.ErrWorkspaceTrustRequired) {
+		return err
+	}
 	status := ""
 	if _, statErr := os.Stat(m.path); errors.Is(statErr, os.ErrNotExist) {
 		status = " (missing: file does not exist)"
@@ -506,18 +556,12 @@ func (m *transcriptMonitor) describeSessionFailure(err error) error {
 }
 
 func (m *transcriptMonitor) checkProgress() (transcriptProgress, error) {
-	entryCount, complete, err := readTranscript(
-		m.reader, m.path, m.seenEntries, m.events, m.completion, m.linkSubagent,
-	)
+	mainEntry, complete, err := m.readMainTranscriptProgress()
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return transcriptProgress{}, err
-		}
-		entryCount = m.seenEntries
+		return transcriptProgress{}, err
 	}
-	newMainEntries := entryCount > m.seenEntries
-	if newMainEntries {
-		m.seenEntries = entryCount
+	if err := m.checkStartupTrustPrompt(mainEntry); err != nil {
+		return transcriptProgress{}, err
 	}
 	if complete {
 		m.complete = true
@@ -533,8 +577,8 @@ func (m *transcriptMonitor) checkProgress() (transcriptProgress, error) {
 	newTerminalActivity := terminalActivityCount > m.terminalActivityCount
 	m.terminalActivityCount = terminalActivityCount
 	progress := transcriptProgress{
-		hasProgress:      newMainEntries || newSubagentActivity || newTerminalActivity,
-		mainEntry:        newMainEntries,
+		hasProgress:      mainEntry || newSubagentActivity || newTerminalActivity,
+		mainEntry:        mainEntry,
 		terminalActivity: newTerminalActivity,
 		complete:         m.complete,
 	}
@@ -542,6 +586,37 @@ func (m *transcriptMonitor) checkProgress() (transcriptProgress, error) {
 		resetTimer(m.noProgress, m.noProgressLimit)
 	}
 	return progress, nil
+}
+
+func (m *transcriptMonitor) readMainTranscriptProgress() (bool, bool, error) {
+	entryCount, complete, err := readTranscript(
+		m.reader, m.path, m.seenEntries, m.events, m.completion, m.linkSubagent,
+	)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	mainEntry := entryCount > m.seenEntries
+	if mainEntry {
+		m.seenEntries = entryCount
+	}
+	return mainEntry, complete, nil
+}
+
+func (m *transcriptMonitor) checkStartupTrustPrompt(mainEntry bool) error {
+	if mainEntry {
+		m.startupTrustPrompt = false
+	}
+	shouldCheckStartupTrust := m.startupTrustPrompt && m.output != nil
+	if !shouldCheckStartupTrust {
+		return nil
+	}
+	if !m.output.workspaceTrustRequired() {
+		return nil
+	}
+	return workspaceTrustRequiredError(m.projectRoot)
 }
 
 func (m *transcriptMonitor) checkSubagentProgress() (bool, error) {
@@ -965,6 +1040,16 @@ func (o *terminalOutput) describeTail() string {
 	// A byte bound can split a UTF-8 rune at either end; omit partial runes.
 	tail := bytes.ToValidUTF8(o.tail, nil)
 	return fmt.Sprintf("Last terminal output (at most %d bytes):\n%s", terminalTailLimit, tail)
+}
+
+func (o *terminalOutput) workspaceTrustRequired() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return harness.IsWorkspaceTrustRequiredDiagnostic(string(o.tail))
+}
+
+func workspaceTrustRequiredError(workRoot string) error {
+	return harness.NewWorkspaceTrustRequiredError("Claude Code", "claude", workRoot)
 }
 
 func watchClaudeTerminal(terminal io.Reader, idleSignals chan<- struct{}, output *terminalOutput) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/igorrochap/syl/internal/config"
@@ -15,6 +16,84 @@ const StalledSessionReportTextLimit = 64 * 1024
 
 // ErrSessionStalled matches a session that reached a Claude session limit.
 var ErrSessionStalled = errors.New("session stalled")
+
+// ErrWorkspaceTrustRequired identifies a Harness that cannot start unattended
+// until the user reviews and accepts its workspace trust prompt.
+var ErrWorkspaceTrustRequired = errors.New("workspace trust required")
+
+var workspaceTrustDiagnosticSignals = [...]string{
+	"do you trust the files in this folder",
+	"is this a project you created or one you trust",
+	"yes, i trust this folder",
+	"workspace trust is required",
+	"workspace trust required",
+	"workspace must be trusted",
+	"workspace not trusted",
+	"workspace is not trusted",
+	"workspace is untrusted",
+	"trusted workspace is required",
+	"not inside a trusted directory",
+	"not in a trusted directory",
+	"not a trusted directory",
+	"directory must be trusted",
+	"directory is not trusted",
+	"directory is untrusted",
+	"project is not trusted",
+	"project is untrusted",
+	"folder is not trusted",
+}
+
+// WorkspaceTrustRequiredError gives the user the interactive command needed to
+// review a Harness workspace trust prompt.
+type WorkspaceTrustRequiredError struct {
+	Harness  string
+	Command  string
+	WorkRoot string
+}
+
+// NewWorkspaceTrustRequiredError creates an actionable workspace trust error.
+func NewWorkspaceTrustRequiredError(harnessName, command, workRoot string) *WorkspaceTrustRequiredError {
+	root := strings.TrimSpace(workRoot)
+	if root == "" {
+		root = "."
+	}
+	absoluteRoot, err := filepath.Abs(root)
+	if err == nil {
+		root = absoluteRoot
+	}
+	return &WorkspaceTrustRequiredError{
+		Harness:  harnessName,
+		Command:  command,
+		WorkRoot: root,
+	}
+}
+
+func (e *WorkspaceTrustRequiredError) Error() string {
+	return fmt.Sprintf(
+		"%s requires workspace trust for work root %s. Run `%s` from that directory, "+
+			"review the trust prompt, confirm trust if appropriate, then retry the `syl` command.",
+		e.Harness,
+		e.WorkRoot,
+		e.Command,
+	)
+}
+
+// Is reports whether the error matches ErrWorkspaceTrustRequired.
+func (e *WorkspaceTrustRequiredError) Is(target error) bool {
+	return target == ErrWorkspaceTrustRequired
+}
+
+// IsWorkspaceTrustRequiredDiagnostic reports whether output carries a known
+// startup workspace trust prompt or diagnostic from a supported Harness.
+func IsWorkspaceTrustRequiredDiagnostic(output string) bool {
+	output = strings.ToLower(output)
+	for _, signal := range workspaceTrustDiagnosticSignals {
+		if strings.Contains(output, signal) {
+			return true
+		}
+	}
+	return false
+}
 
 // SessionStallLimit names the timer that ended a silent Claude session.
 type SessionStallLimit string

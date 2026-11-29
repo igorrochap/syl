@@ -20,9 +20,15 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/harness"
+)
+
+const (
+	codexExitFailureMessage           = "Codex exited unsuccessfully"
+	workspaceTrustDiagnosticTailLimit = 256
 )
 
 type Adapter struct {
@@ -102,7 +108,7 @@ func (a *Adapter) runInteractive(ctx context.Context, args []string) error {
 	process.Stdout = os.Stdout
 	process.Stderr = os.Stderr
 	if err := process.Run(); err != nil {
-		return fmt.Errorf("Codex exited unsuccessfully: %w", err)
+		return fmt.Errorf("%s: %w", codexExitFailureMessage, err)
 	}
 	return nil
 }
@@ -194,51 +200,142 @@ func (a *Adapter) start(ctx context.Context, args []string) (harness.Stream, err
 	if err != nil {
 		return nil, fmt.Errorf("prepare Codex output: %w", err)
 	}
-	var stderr bytes.Buffer
-	process.Stderr = &stderr
+	monitor := newCodexProcessMonitor(process)
+	process.Stderr = monitor
 	if err := process.Start(); err != nil {
 		return nil, fmt.Errorf("start Codex: %w", err)
 	}
 
 	events := make(chan harness.Event, 16)
 	done := make(chan error, 1)
-	go func() {
-		defer close(events)
-		decoder := &codexDecoder{}
-		reader := bufio.NewReader(stdout)
-		var streamErr error
-		for {
-			raw, readErr := reader.ReadString('\n')
-			if raw != "" {
-				for _, event := range decoder.decodeLine(raw) {
-					events <- event
-				}
-			}
-			if readErr != nil {
-				if !errors.Is(readErr, io.EOF) {
-					streamErr = fmt.Errorf("read Codex output: %w", readErr)
-				}
-				break
-			}
-		}
-		waitErr := process.Wait()
-		if waitErr != nil {
-			if message := strings.TrimSpace(stderr.String()); message != "" {
-				waitErr = fmt.Errorf("%w: %s", waitErr, message)
-			}
-		}
-		if streamErr != nil {
-			done <- streamErr
-			return
-		}
-		if waitErr != nil {
-			done <- fmt.Errorf("Codex exited unsuccessfully: %w", waitErr)
-			return
-		}
-		done <- nil
-	}()
+	go a.streamProcess(process, stdout, events, done, monitor)
 
 	return processStream{events: events, done: done}, nil
+}
+
+func (a *Adapter) streamProcess(
+	process *exec.Cmd,
+	stdout io.Reader,
+	events chan harness.Event,
+	done chan error,
+	monitor *codexProcessMonitor,
+) {
+	defer close(events)
+	streamErr := streamCodexOutput(stdout, events, monitor)
+	waitErr := process.Wait()
+	done <- monitor.processError(a.projectRoot, waitErr, streamErr)
+}
+
+func streamCodexOutput(stdout io.Reader, events chan<- harness.Event, monitor *codexProcessMonitor) error {
+	decoder := &codexDecoder{}
+	reader := bufio.NewReader(stdout)
+	for {
+		raw, readErr := reader.ReadString('\n')
+		if raw != "" {
+			for _, event := range decoder.decodeLine(raw) {
+				if monitor.observeEvent(event) {
+					continue
+				}
+				events <- event
+			}
+		}
+		if readErr == nil {
+			continue
+		}
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		}
+		return fmt.Errorf("read Codex output: %w", readErr)
+	}
+}
+
+type codexProcessMonitor struct {
+	process        *exec.Cmd
+	mu             sync.Mutex
+	stderr         bytes.Buffer
+	diagnosticTail string
+	startup        bool
+	trustRequired  bool
+}
+
+func newCodexProcessMonitor(process *exec.Cmd) *codexProcessMonitor {
+	return &codexProcessMonitor{process: process, startup: true}
+}
+
+func (m *codexProcessMonitor) Write(value []byte) (int, error) {
+	m.mu.Lock()
+	written, err := m.stderr.Write(value)
+	combined := ""
+	trustRequired := false
+	if m.startup {
+		combined = m.diagnosticTail + string(value)
+		trustRequired = !m.trustRequired && harness.IsWorkspaceTrustRequiredDiagnostic(combined)
+	}
+	if trustRequired {
+		m.trustRequired = true
+	}
+	switch {
+	case !m.startup:
+		m.diagnosticTail = ""
+	case len(combined) > workspaceTrustDiagnosticTailLimit:
+		m.diagnosticTail = combined[len(combined)-workspaceTrustDiagnosticTailLimit:]
+	default:
+		m.diagnosticTail = combined
+	}
+	m.mu.Unlock()
+	if trustRequired && m.process.Process != nil {
+		_ = m.process.Process.Kill()
+	}
+	return written, err
+}
+
+func (m *codexProcessMonitor) observeEvent(event harness.Event) bool {
+	m.mu.Lock()
+	if isWorkspaceTrustEvent(event) && m.startup {
+		m.trustRequired = true
+		m.mu.Unlock()
+		if m.process.Process != nil {
+			_ = m.process.Process.Kill()
+		}
+		return true
+	}
+	agentOutputStarted := event.Type == harness.EventAssistantText || event.Type == harness.EventToolUse
+	if agentOutputStarted {
+		m.startup = false
+		m.diagnosticTail = ""
+	}
+	m.mu.Unlock()
+	return false
+}
+
+func (m *codexProcessMonitor) processError(workRoot string, waitErr, streamErr error) error {
+	m.mu.Lock()
+	trustRequired := m.trustRequired
+	stderr := m.stderr.String()
+	m.mu.Unlock()
+	if trustRequired {
+		return harness.NewWorkspaceTrustRequiredError("Codex", "codex", workRoot)
+	}
+	if streamErr != nil {
+		return streamErr
+	}
+	if waitErr == nil {
+		return nil
+	}
+	if message := strings.TrimSpace(stderr); message != "" {
+		waitErr = fmt.Errorf("%w: %s", waitErr, message)
+	}
+	return fmt.Errorf("%s: %w", codexExitFailureMessage, waitErr)
+}
+
+func isWorkspaceTrustEvent(event harness.Event) bool {
+	if event.Type == harness.EventResult && event.IsError {
+		return harness.IsWorkspaceTrustRequiredDiagnostic(event.Text)
+	}
+	if event.Type == harness.EventRaw {
+		return harness.IsWorkspaceTrustRequiredDiagnostic(event.Raw)
+	}
+	return false
 }
 
 type processStream struct {

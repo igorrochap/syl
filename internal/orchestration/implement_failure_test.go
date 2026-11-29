@@ -51,6 +51,52 @@ func TestRunImplementFailureReportsUncommittedWork(t *testing.T) {
 	}
 }
 
+func TestImplementWorkspaceTrustFailureDoesNotResumeOrRetry(t *testing.T) {
+	trustError := harness.NewWorkspaceTrustRequiredError("Claude Code", "claude", t.TempDir())
+	for _, test := range []struct {
+		name             string
+		initialSessionID string
+		runs             [][]harness.Event
+		resumes          [][]harness.Event
+		runWaitErrors    []error
+		resumeWaitErrors []error
+		wantRuns         int
+		wantResumeCalls  int
+	}{
+		{
+			name:          "startup before transcript",
+			runs:          [][]harness.Event{{{Type: harness.EventSession, SessionID: "new-session"}}},
+			runWaitErrors: []error{trustError},
+			wantRuns:      1,
+		},
+		{
+			name:             "trust error while resuming",
+			initialSessionID: "existing-session",
+			resumes:          [][]harness.Event{{{Type: harness.EventSession, SessionID: "existing-session"}}},
+			resumeWaitErrors: []error{trustError},
+			wantResumeCalls:  1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			adapter := &scriptedConversationAdapter{
+				runs: test.runs, resumes: test.resumes,
+				runWaitErrors: test.runWaitErrors, resumeWaitErrors: test.resumeWaitErrors,
+			}
+			_, err := runImplementRoleWithResumeFallback(context.Background(), adapter, implementExecutionOptions{
+				request: harness.Request{}, output: io.Discard, mode: ParsedHarnessOutput,
+				initialSessionID: test.initialSessionID,
+			})
+			if !errors.Is(err, harness.ErrWorkspaceTrustRequired) {
+				t.Fatalf("runImplementRoleWithResumeFallback() error = %v, want workspace trust error", err)
+			}
+			if adapter.runCalls != test.wantRuns || len(adapter.resumeCalls) != test.wantResumeCalls {
+				t.Fatalf("adapter calls = (%d runs, %d resumes), want (%d, %d)",
+					adapter.runCalls, len(adapter.resumeCalls), test.wantRuns, test.wantResumeCalls)
+			}
+		})
+	}
+}
+
 func TestRunImplementCancellationReportsUncommittedWork(t *testing.T) {
 	options, git := failedImplementOptions(t)
 	var output bytes.Buffer
