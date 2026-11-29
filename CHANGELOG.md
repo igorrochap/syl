@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.54.0 (2026-11-29)
+
+### Features
+
+- **harness**: Fail early when harness requires workspace trust
+  ([#325](https://github.com/igorrochap/syl/pull/325),
+  [`9da3219`](https://github.com/igorrochap/syl/commit/9da32190d834f111e0863255e3903ec8c4c0ccfd))
+
+
 ## v1.53.0 (2026-11-28)
 
 ### Documentation
