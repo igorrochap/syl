@@ -1227,6 +1227,9 @@ func runImplementRoleWithResumeFallback(ctx context.Context, adapter harness.Ada
 	if err == nil {
 		return result, nil
 	}
+	if errors.Is(err, harness.ErrWorkspaceTrustRequired) {
+		return result, err
+	}
 
 	var resumeErr *implementResumeError
 	if !errors.As(err, &resumeErr) {

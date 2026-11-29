@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/harness"
@@ -71,6 +73,167 @@ func TestRunInvokesCodexWithModelEffortAndComposedSkillPrompt(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotArgs, wantArgs) {
 		t.Fatalf("Codex args = %#v, want %#v", gotArgs, wantArgs)
+	}
+}
+
+func TestRunFailsPromptlyWhenCodexRequiresWorkspaceTrust(t *testing.T) {
+	workRoot := filepath.Join(t.TempDir(), "worktree")
+	if err := os.MkdirAll(workRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name             string
+		script           string
+		wantSessionEvent bool
+	}{
+		{
+			name: "stderr diagnostic",
+			script: "printf '%s\\n' 'Not inside a trusted directory and --skip-git-repo-check was not specified.' >&2\n" +
+				"exec sleep 10\n",
+		},
+		{
+			name: "JSON error event",
+			script: "printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"session-1\"}'\n" +
+				"printf '%s\\n' '{\"type\":\"error\",\"message\":\"Workspace not trusted\"}'\n" +
+				"exec sleep 10\n",
+			wantSessionEvent: true,
+		},
+		{
+			name: "stderr diagnostic after session starts",
+			script: "printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"session-1\"}'\n" +
+				"sleep 0.05\n" +
+				"printf '%s\\n' 'Not inside a trusted directory and --skip-git-repo-check was not specified.' >&2\n" +
+				"exec sleep 10\n",
+			wantSessionEvent: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command := filepath.Join(t.TempDir(), "codex")
+			if err := os.WriteFile(command, []byte("#!/bin/sh\n"+test.script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			adapter := New(workRoot, t.TempDir())
+			adapter.command = command
+
+			started := time.Now()
+			stream, err := adapter.Run(context.Background(), harness.Request{
+				Model: "gpt-5.6-luna", Effort: config.EffortMedium, Prompt: "implement the ticket",
+			})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			events := collectEvents(stream)
+			if test.wantSessionEvent {
+				if len(events) != 1 || events[0].Type != harness.EventSession {
+					t.Fatalf("Events() = %#v, want only the startup session event", events)
+				}
+			} else if len(events) != 0 {
+				t.Fatalf("Events() = %#v, want trust diagnostic handled without a resume event", events)
+			}
+			err = stream.Wait()
+			if !errors.Is(err, harness.ErrWorkspaceTrustRequired) {
+				t.Fatalf("Wait() error = %v, want workspace trust error", err)
+			}
+			if elapsed := time.Since(started); elapsed >= 2*time.Second {
+				t.Fatalf("Wait() returned after %s, want prompt failure", elapsed)
+			}
+			for _, want := range []string{"Codex", workRoot, "`codex`", "confirm trust if appropriate", "retry the `syl` command"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Wait() error = %q, want %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestRunKeepsUnrelatedStartupFailure(t *testing.T) {
+	root := t.TempDir()
+	command := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(command, []byte("#!/bin/sh\nprintf '%s\\n' 'Could not load project configuration.' >&2\nexit 7\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	adapter := New(root, t.TempDir())
+	adapter.command = command
+
+	stream, err := adapter.Run(context.Background(), harness.Request{
+		Model: "gpt-5.6-luna", Effort: config.EffortMedium, Prompt: "implement the ticket",
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if events := collectEvents(stream); len(events) != 0 {
+		t.Fatalf("Events() = %#v, want unrelated startup failure without events", events)
+	}
+	err = stream.Wait()
+	if err == nil || errors.Is(err, harness.ErrWorkspaceTrustRequired) ||
+		!strings.Contains(err.Error(), "Codex exited unsuccessfully") ||
+		!strings.Contains(err.Error(), "Could not load project configuration") {
+		t.Fatalf("Wait() error = %v, want existing unrelated startup error", err)
+	}
+}
+
+func TestRunDoesNotTreatPostStartupTrustPhrasesAsDiagnostics(t *testing.T) {
+	for _, test := range []struct {
+		name               string
+		script             string
+		wantRawOutputEvent bool
+	}{
+		{
+			name: "raw output after assistant output",
+			script: "printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"session-1\"}'\n" +
+				"printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"id\":\"item-1\",\"type\":\"agent_message\",\"text\":\"Working normally\"}}'\n" +
+				"printf '%s\\n' 'workspace not trusted'\n" +
+				"printf '%s\\n' '{\"type\":\"turn.completed\"}'\n",
+			wantRawOutputEvent: true,
+		},
+		{
+			name: "stderr output after assistant output",
+			script: "printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"session-1\"}'\n" +
+				"printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"id\":\"item-1\",\"type\":\"agent_message\",\"text\":\"Working normally\"}}'\n" +
+				"sleep 0.05\n" +
+				"printf '%s\\n' 'workspace not trusted' >&2\n" +
+				"printf '%s\\n' '{\"type\":\"turn.completed\"}'\n",
+		},
+		{
+			name: "raw output after tool output",
+			script: "printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"session-1\"}'\n" +
+				"printf '%s\\n' '{\"type\":\"item.started\",\"item\":{\"id\":\"command-1\",\"type\":\"command_execution\",\"command\":\"echo started\"}}'\n" +
+				"printf '%s\\n' 'workspace not trusted'\n" +
+				"printf '%s\\n' '{\"type\":\"turn.completed\"}'\n",
+			wantRawOutputEvent: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command := filepath.Join(t.TempDir(), "codex")
+			if err := os.WriteFile(command, []byte("#!/bin/sh\n"+test.script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			adapter := New(t.TempDir(), t.TempDir())
+			adapter.command = command
+			stream, err := adapter.Run(context.Background(), harness.Request{
+				Model: "gpt-5.6-luna", Effort: config.EffortMedium, Prompt: "implement the ticket",
+			})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			events := collectEvents(stream)
+			waitErr := stream.Wait()
+			if waitErr != nil {
+				t.Fatalf("stream.Wait() error = %v, want success", waitErr)
+			}
+			if errors.Is(waitErr, harness.ErrWorkspaceTrustRequired) {
+				t.Fatal("stream.Wait() unexpectedly reported workspace trust")
+			}
+			if len(events) < 3 || events[0].Type != harness.EventSession {
+				t.Fatalf("Events() = %#v, want session, agent/tool output, and subsequent output", events)
+			}
+			if test.wantRawOutputEvent {
+				lastEvent := events[len(events)-2]
+				if lastEvent.Type != harness.EventRaw || !strings.Contains(lastEvent.Raw, "workspace not trusted") {
+					t.Fatalf("post-startup output = %#v, want the trust phrase delivered as raw output", lastEvent)
+				}
+			}
+		})
 	}
 }
 

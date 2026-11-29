@@ -340,6 +340,204 @@ while :; do sleep 0.05; done
 	}
 }
 
+func TestPTYRunHandlesStartupTrustAndFailureSignals(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		script     string
+		trustError bool
+		want       []string
+	}{
+		{
+			name: "trust prompt stays open",
+			script: `
+printf 'Quick safety check: Is this a project you created or one you trust?\n'
+printf 'Yes, I trust this folder\n'
+trap 'exit 0' TERM
+while :; do sleep 0.05; done
+			`,
+			trustError: true,
+			want:       []string{"Claude Code", "`claude`", "confirm trust if appropriate", "retry the `syl` command"},
+		},
+		{
+			name:       "diagnostic before process exit",
+			script:     "printf 'Workspace not trusted.\\n'\nexit 7\n",
+			trustError: true,
+			want:       []string{"Claude Code", "`claude`"},
+		},
+		{
+			name:   "unrelated startup failure",
+			script: "printf 'Project configuration could not be loaded.\\n'\nexit 7\n",
+			want:   []string{"claude code exited unsuccessfully"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			workRoot := filepath.Join(t.TempDir(), "worktree")
+			if err := os.MkdirAll(workRoot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			command := writeClaudeTestDouble(t, test.script)
+			adapter := newPTYTestAdapter(command, workRoot, t.TempDir())
+			adapter.noProgressLimit = 5 * time.Second
+			adapter.pollInterval = 10 * time.Millisecond
+
+			started := time.Now()
+			stream, err := adapter.Run(context.Background(), harness.Request{
+				Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "implement the ticket",
+			})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			eventCount := 0
+			for range stream.Events() {
+				eventCount++
+			}
+			if eventCount == 0 {
+				t.Fatal("Run() emitted no session event")
+			}
+			err = stream.Wait()
+			if err == nil {
+				t.Fatal("Wait() error = nil, want startup failure")
+			}
+			if test.trustError != errors.Is(err, harness.ErrWorkspaceTrustRequired) {
+				t.Fatalf("Wait() error = %v, want trust error = %t", err, test.trustError)
+			}
+			if elapsed := time.Since(started); elapsed >= adapter.noProgressLimit {
+				t.Fatalf("Wait() returned after %s, want before no-progress limit %s", elapsed, adapter.noProgressLimit)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Wait() error = %q, want %q", err, want)
+				}
+			}
+			if test.trustError && !strings.Contains(err.Error(), workRoot) {
+				t.Errorf("Wait() error = %q, want work root %q", err, workRoot)
+			}
+		})
+	}
+}
+
+func TestPTYRunDoesNotTreatSessionTrustPhrasesAsStartupPrompts(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		startupEntry    string
+		terminalText    string
+		completionEntry string
+		wantText        string
+		wantToolUse     bool
+	}{
+		{
+			name:            "assistant text",
+			startupEntry:    `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The model asks: do you trust the files in this folder?"}]}}`,
+			terminalText:    "The model asks: do you trust the files in this folder?",
+			completionEntry: `{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Turn completed."}]}}`,
+			wantText:        "do you trust the files in this folder",
+		},
+		{
+			name:            "tool output",
+			startupEntry:    `{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"toolu-1","name":"Bash","input":{"command":"printf output"}}]}}`,
+			terminalText:    "Workspace not trusted",
+			completionEntry: `{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Tool completed."}]}}`,
+			wantText:        "Tool completed.",
+			wantToolUse:     true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, home := t.TempDir(), t.TempDir()
+			transcriptDir := claudeTranscriptDir(t, home, root)
+			script := fmt.Sprintf(`
+session_id=''
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = '--session-id' ]; then session_id="$2"; break; fi
+	shift
+done
+transcript=%q/"$session_id".jsonl
+mkdir -p %q
+trap 'exit 0' TERM
+printf '%%s\n' '%s' > "$transcript"
+sleep 0.1
+printf '%%s\n' '%s'
+sleep 0.1
+printf '%%s\n' '%s' >> "$transcript"
+printf '\033]9;Claude is waiting for your input\007'
+while :; do sleep 0.05; done
+			`, transcriptDir, transcriptDir, test.startupEntry, test.terminalText, test.completionEntry)
+			command := writeClaudeTestDouble(t, script)
+			adapter := newPTYTestAdapter(command, root, home)
+			adapter.pollInterval = 5 * time.Millisecond
+			stream, err := adapter.Run(context.Background(), harness.Request{
+				Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "implement the ticket",
+				Completion: harness.CompletionTurnEnd,
+			})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			events := collectHarnessEvents(t, stream)
+			if got := eventAssistantText(events); !strings.Contains(got, test.wantText) {
+				t.Fatalf("assistant text = %q, want %q from healthy session", got, test.wantText)
+			}
+			if test.wantToolUse && !containsHarnessEvent(events, harness.EventToolUse) {
+				t.Fatalf("events = %#v, want the tool call before its output", events)
+			}
+		})
+	}
+}
+
+func TestPTYRunPromptTrustPhraseDoesNotRemainStartupSignal(t *testing.T) {
+	const prompt = "workspace trust is required"
+	root, home := t.TempDir(), t.TempDir()
+	transcriptDir := claudeTranscriptDir(t, home, root)
+	argsPath := filepath.Join(t.TempDir(), "claude-prompt")
+	command := writeClaudeTestDouble(t, fmt.Sprintf(`
+session_id=''
+prompt=''
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = '--session-id' ]; then
+		session_id="$2"
+		shift 2
+	else
+		prompt="$1"
+		shift
+	fi
+done
+transcript=%q/"$session_id".jsonl
+mkdir -p %q
+trap 'exit 0' TERM
+printf '%%s\n' "$prompt" > %q
+printf '%%s\n' '{"type":"user","message":{"role":"user","content":"workspace trust is required"}}' > "$transcript"
+sleep 0.1
+printf '%%s\n' "$prompt"
+sleep 0.1
+printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Healthy response."}]}}' >> "$transcript"
+printf '\033]9;Claude is waiting for your input\007'
+while :; do sleep 0.05; done
+`, transcriptDir, transcriptDir, argsPath))
+	adapter := newPTYTestAdapter(command, root, home)
+	adapter.pollInterval = 5 * time.Millisecond
+	stream, err := adapter.Run(context.Background(), harness.Request{
+		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: prompt,
+		Completion: harness.CompletionTurnEnd,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	events := collectHarnessEvents(t, stream)
+	if got := strings.TrimSuffix(readClaudeFile(t, argsPath), "\n"); got != prompt {
+		t.Fatalf("prompt argument = %q, want %q", got, prompt)
+	}
+	if got := eventAssistantText(events); !strings.Contains(got, "Healthy response.") {
+		t.Fatalf("assistant text = %q, want healthy response after the prompt", got)
+	}
+}
+
+func containsHarnessEvent(events []harness.Event, eventType harness.EventType) bool {
+	for _, event := range events {
+		if event.Type == eventType {
+			return true
+		}
+	}
+	return false
+}
+
 func TestPTYResumeContinuesSameSessionTranscript(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
