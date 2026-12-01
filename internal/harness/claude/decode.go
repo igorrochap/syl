@@ -60,11 +60,12 @@ func attachSessionArgs(sessionID string, request harness.Request) ([]string, err
 }
 
 type claudeContentBlock struct {
-	Type  string          `json:"type"`
-	ID    string          `json:"id"`
-	Name  string          `json:"name"`
-	Text  string          `json:"text"`
-	Input json.RawMessage `json:"input"`
+	Type     string          `json:"type"`
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Text     string          `json:"text"`
+	Thinking string          `json:"thinking"`
+	Input    json.RawMessage `json:"input"`
 }
 
 func subagentToolLabel(input json.RawMessage) string {

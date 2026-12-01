@@ -19,6 +19,13 @@ type runStateTracker struct {
 	finalized        bool
 }
 
+type spanTranscriptMode bool
+
+const (
+	withoutSpanTranscript spanTranscriptMode = false
+	withSpanTranscript    spanTranscriptMode = true
+)
+
 func newRunState(spec RunSpec) runrecord.State {
 	iteration := 0
 	if spec.Kind == runrecord.Review {
@@ -51,7 +58,9 @@ func (r *runStateTracker) startActivitySpan(
 	if len(r.openSpans) > 0 {
 		parentSpanID = r.openSpans[len(r.openSpans)-1].SpanID
 	}
-	start, err := r.recordActivitySpanStart(parentSpanID, iteration, activity, label, startedAt)
+	start, err := r.recordActivitySpanStart(
+		parentSpanID, iteration, activity, label, startedAt, spanTranscriptModeFor(activity),
+	)
 	if err != nil {
 		return runrecord.ActivitySpanStart{}, fmt.Errorf("record Activity span start: %w", err)
 	}
@@ -71,6 +80,7 @@ func (r *runStateTracker) recordActivitySpanStart(
 	activity runrecord.Activity,
 	label string,
 	startedAt time.Time,
+	transcript spanTranscriptMode,
 ) (runrecord.ActivitySpanStart, error) {
 	if r.finalized {
 		return runrecord.ActivitySpanStart{}, errors.New("start Activity span after Run finished")
@@ -84,6 +94,9 @@ func (r *runStateTracker) recordActivitySpanStart(
 		SpanID: fmt.Sprintf("span-%06d", r.nextSpanID), ParentSpanID: parentSpanID,
 		Activity: activity, Iteration: iterationValue, Label: label, StartedAt: startedAt,
 	}
+	if transcript == withSpanTranscript {
+		start.TranscriptPath = runrecord.SpanTranscriptPath(start.SpanID)
+	}
 	if err := r.recorder.RecordActivityStart(start); err != nil {
 		return runrecord.ActivitySpanStart{}, err
 	}
@@ -96,6 +109,7 @@ func (r *runStateTracker) startChildActivitySpan(
 	activity runrecord.Activity,
 	label string,
 	startedAt time.Time,
+	transcript spanTranscriptMode,
 ) (runrecord.ActivitySpanStart, error) {
 	if r.finalized {
 		return runrecord.ActivitySpanStart{}, errors.New("start child Activity span after Run finished")
@@ -110,11 +124,29 @@ func (r *runStateTracker) startChildActivitySpan(
 	if !parentIsOpen {
 		return runrecord.ActivitySpanStart{}, fmt.Errorf("start child Activity span under closed parent %q", parentSpanID)
 	}
-	start, err := r.recordActivitySpanStart(parentSpanID, iteration, activity, label, startedAt)
+	start, err := r.recordActivitySpanStart(parentSpanID, iteration, activity, label, startedAt, transcript)
 	if err != nil {
 		return runrecord.ActivitySpanStart{}, fmt.Errorf("record child Activity span start: %w", err)
 	}
 	return start, nil
+}
+
+func isRoleActivity(activity runrecord.Activity) bool {
+	return activity == runrecord.Implementing || activity == runrecord.Reviewing
+}
+
+func spanTranscriptModeFor(activity runrecord.Activity) spanTranscriptMode {
+	if isRoleActivity(activity) {
+		return withSpanTranscript
+	}
+	return withoutSpanTranscript
+}
+
+func (r *runStateTracker) appendSpanTranscript(spanID string, contents []byte) error {
+	if err := r.recorder.AppendSpanTranscript(spanID, contents); err != nil {
+		return fmt.Errorf("append span transcript %q: %w", spanID, err)
+	}
+	return nil
 }
 
 func (r *runStateTracker) endChildActivitySpan(spanID string, outcome activitySpanOutcome, endedAt time.Time, answer string) error {

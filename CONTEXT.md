@@ -102,6 +102,10 @@ _Avoid_: progress line, activity entry
 The append-only file of Activity spans in a Run record.
 _Avoid_: activity transcript
 
+**Span transcript**:
+The live, harness-neutral record of the prose, tool lines, and available thinking text emitted during one agent span. It is stored under `spans/<span id>.transcript` in the Run record.
+_Avoid_: session transcript
+
 **Live-run marker**:
 A user-level pointer a Run creates when it starts and removes when it ends, so what is running right now can be found without walking any Project's history. Points to the Run; holds none of its state. A marker whose Run is Interrupted is an orphan, and dismissing it never touches the Run.
 _Avoid_: lock, active state, index

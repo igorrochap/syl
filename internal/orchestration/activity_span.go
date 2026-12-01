@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/ui"
 )
@@ -32,13 +33,36 @@ type activitySpan struct {
 	childOrder []string
 	question   *childActivitySpan
 	ended      bool
+	transcript *spanTranscriptWriter
 }
 
 type childActivitySpan struct {
-	start  runrecord.ActivitySpanStart
-	parent *activitySpan
-	viewID string
-	ended  bool
+	start      runrecord.ActivitySpanStart
+	parent     *activitySpan
+	viewID     string
+	ended      bool
+	transcript *spanTranscriptWriter
+}
+
+type spanTranscriptWriter struct {
+	state        *runStateTracker
+	spanID       string
+	atLineStart  bool
+	lastTextKind spanTranscriptTextKind
+}
+
+type spanTranscriptTextKind uint8
+
+const (
+	spanTranscriptProse spanTranscriptTextKind = iota + 1
+	spanTranscriptThinking
+)
+
+func newSpanTranscriptWriter(state *runStateTracker, start runrecord.ActivitySpanStart) *spanTranscriptWriter {
+	if start.TranscriptPath == "" {
+		return nil
+	}
+	return &spanTranscriptWriter{state: state, spanID: start.SpanID, atLineStart: true}
 }
 
 type timedActivityChild interface {
@@ -50,6 +74,11 @@ type subagentEventSink interface {
 	SubagentTool(id, name, gist string)
 	SubagentFinished(id string) error
 	startTimedChild(label string) (timedActivityChild, error)
+}
+
+type spanTranscriptSink interface {
+	SpanTranscriptEvent(event harness.Event) error
+	SubagentTranscriptEvent(event harness.Event) error
 }
 
 func startActivitySpan(
@@ -73,7 +102,7 @@ func startActivitySpan(
 	}
 	return &activitySpan{
 		start: start, view: view, clock: clock, state: state, iteration: iteration,
-		children: make(map[string]*childActivitySpan),
+		children: make(map[string]*childActivitySpan), transcript: newSpanTranscriptWriter(state, start),
 	}, nil
 }
 
@@ -155,7 +184,7 @@ func (span *activitySpan) SubagentStarted(id, label string) error {
 		return nil
 	}
 	startedAt := spanNow(span.clock)
-	child, err := span.registerChild(span.start.Activity, label, startedAt)
+	child, err := span.registerChild(span.start.Activity, label, startedAt, withSpanTranscript)
 	if err != nil {
 		return err
 	}
@@ -175,7 +204,9 @@ func (span *activitySpan) startAwaitingAnswer(question string) (*childActivitySp
 	if span == nil || span.state == nil {
 		return nil, nil
 	}
-	child, err := span.registerChild(runrecord.AwaitingAnswer, question, spanNow(span.clock))
+	child, err := span.registerChild(
+		runrecord.AwaitingAnswer, question, spanNow(span.clock), withoutSpanTranscript,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -183,14 +214,21 @@ func (span *activitySpan) startAwaitingAnswer(question string) (*childActivitySp
 	return child, nil
 }
 
-func (span *activitySpan) registerChild(activity runrecord.Activity, label string, startedAt time.Time) (*childActivitySpan, error) {
+func (span *activitySpan) registerChild(
+	activity runrecord.Activity,
+	label string,
+	startedAt time.Time,
+	transcript spanTranscriptMode,
+) (*childActivitySpan, error) {
 	start, err := span.state.startChildActivitySpan(
-		span.start.SpanID, span.iteration, activity, label, startedAt,
+		span.start.SpanID, span.iteration, activity, label, startedAt, transcript,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return &childActivitySpan{start: start, parent: span}, nil
+	return &childActivitySpan{
+		start: start, parent: span, transcript: newSpanTranscriptWriter(span.state, start),
+	}, nil
 }
 
 func (span *activitySpan) finishAwaitingAnswer(child *childActivitySpan, answer string, outcome activitySpanOutcome) error {
@@ -254,6 +292,79 @@ func (span *activitySpan) SubagentTool(id, name, gist string) {
 	span.view.SubagentTool(id, name, gist)
 }
 
+func (span *activitySpan) SpanTranscriptEvent(event harness.Event) error {
+	if span == nil || span.transcript == nil {
+		return nil
+	}
+	return span.transcript.append(event)
+}
+
+func (span *activitySpan) SubagentTranscriptEvent(event harness.Event) error {
+	if span == nil {
+		return nil
+	}
+	child, exists := span.children[event.SubagentID]
+	if !exists || child.transcript == nil {
+		return nil
+	}
+	return child.transcript.append(event)
+}
+
+func (writer *spanTranscriptWriter) append(event harness.Event) error {
+	switch event.Type {
+	case harness.EventAssistantText, harness.EventResult:
+		return writer.appendText(event.Text, spanTranscriptProse)
+	case harness.EventThinkingText:
+		return writer.appendText(event.Text, spanTranscriptThinking)
+	case harness.EventToolUse:
+		return writer.appendTool(event.ToolName, event.ArgumentGist)
+	default:
+		return nil
+	}
+}
+
+func (writer *spanTranscriptWriter) appendText(text string, kind spanTranscriptTextKind) error {
+	if writer == nil || text == "" {
+		return nil
+	}
+	contents := []byte(text)
+	startsOnNewLine := text[0] == '\n' || text[0] == '\r'
+	if !writer.atLineStart && writer.lastTextKind != kind && !startsOnNewLine {
+		contents = append([]byte{'\n'}, contents...)
+	}
+	if err := writer.state.appendSpanTranscript(writer.spanID, contents); err != nil {
+		return err
+	}
+	writer.atLineStart = endsWithLineBreak(contents)
+	writer.lastTextKind = kind
+	return nil
+}
+
+func (writer *spanTranscriptWriter) appendTool(name, gist string) error {
+	if writer == nil {
+		return nil
+	}
+	line := "tool: " + name
+	if gist != "" {
+		line += " — " + gist
+	}
+	if !writer.atLineStart {
+		line = "\n" + line
+	}
+	line += "\n"
+	if err := writer.state.appendSpanTranscript(writer.spanID, []byte(line)); err != nil {
+		return err
+	}
+	writer.atLineStart = true
+	writer.lastTextKind = 0
+	return nil
+}
+
+func endsWithLineBreak(contents []byte) bool {
+	last := contents[len(contents)-1]
+	return last == '\n' || last == '\r'
+}
+
 func (span *activitySpan) SubagentFinished(id string) error {
 	if span == nil || span.state == nil {
 		return nil
@@ -271,7 +382,7 @@ func (span *activitySpan) startTimedChild(label string) (timedActivityChild, err
 		return nil, nil
 	}
 	startedAt := spanNow(span.clock)
-	child, err := span.registerChild(span.start.Activity, label, startedAt)
+	child, err := span.registerChild(span.start.Activity, label, startedAt, withoutSpanTranscript)
 	if err != nil {
 		return nil, err
 	}
