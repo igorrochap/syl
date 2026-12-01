@@ -583,18 +583,22 @@ func flushHarnessStream(state *harnessStreamState, options streamEventOptions) e
 	if flush == "" {
 		return nil
 	}
+	flushEvent := harness.Event{Type: harness.EventAssistantText, Text: flush}
+	if err := recordSpanTranscriptEvent(options.childSpans, flushEvent, flush, true); err != nil {
+		return err
+	}
 	state.transcript.WriteString(flush)
 	if options.mode != RawHarnessOutput {
-		if err := writeParsedEvent(options.output, harness.Event{Type: harness.EventAssistantText, Text: flush}); err != nil {
+		if err := writeParsedEvent(options.output, flushEvent); err != nil {
 			return err
 		}
 	}
 	if options.artifact != nil && options.artifactMode != RawHarnessOutput {
-		if err := writeParsedEvent(options.artifact, harness.Event{Type: harness.EventAssistantText, Text: flush}); err != nil {
+		if err := writeParsedEvent(options.artifact, flushEvent); err != nil {
 			return err
 		}
 	}
-	return renderFailureTail(options.failureTail, harness.Event{Type: harness.EventAssistantText, Text: flush}, questionParseResult{VisibleText: flush})
+	return renderFailureTail(options.failureTail, flushEvent, questionParseResult{VisibleText: flush})
 }
 
 type streamEventOptions struct {
@@ -634,6 +638,12 @@ func (s *harnessStreamState) process(event harness.Event, options streamEventOpt
 	}
 	if err := processSubagentEvent(event, options.childSpans); err != nil {
 		return false, err
+	}
+	if err := recordSpanTranscriptEvent(options.childSpans, event, parsed.VisibleText, useEventText); err != nil {
+		return false, err
+	}
+	if event.SubagentID != "" && isSubagentContentEvent(event) {
+		return false, nil
 	}
 	if err := s.renderEvent(event, parsed, options); err != nil {
 		return false, err
@@ -726,10 +736,51 @@ func processSubagentTool(event harness.Event, spans subagentEventSink) {
 }
 
 func eventCarriesTranscriptText(event harness.Event, assistantTextSeen bool) bool {
+	if event.SubagentID != "" {
+		return false
+	}
 	if event.Type == harness.EventAssistantText {
 		return true
 	}
 	return event.Type == harness.EventResult && !assistantTextSeen
+}
+
+func recordSpanTranscriptEvent(
+	spans subagentEventSink,
+	event harness.Event,
+	visibleText string,
+	useEventText bool,
+) error {
+	sink, ok := spans.(spanTranscriptSink)
+	if !ok {
+		return nil
+	}
+	if event.SubagentID != "" {
+		if isSubagentContentEvent(event) {
+			return sink.SubagentTranscriptEvent(event)
+		}
+		return nil
+	}
+	if event.Type == harness.EventThinkingText {
+		return sink.SpanTranscriptEvent(event)
+	}
+	if useEventText {
+		event.Text = visibleText
+		return sink.SpanTranscriptEvent(event)
+	}
+	if event.Type == harness.EventToolUse {
+		return sink.SpanTranscriptEvent(event)
+	}
+	return nil
+}
+
+func isSubagentContentEvent(event harness.Event) bool {
+	switch event.Type {
+	case harness.EventAssistantText, harness.EventThinkingText, harness.EventToolUse:
+		return true
+	default:
+		return false
+	}
 }
 
 func harnessResultError(event harness.Event) error {

@@ -729,17 +729,17 @@ transcript=%q/"$session_id".jsonl
 mkdir -p %q
 trap 'exit 0' TERM
 printf '%%s\n' '{"type":"user","message":{"role":"user","content":"started"}}' >> "$transcript"
-sleep 0.4
+sleep 1.1
 printf '%%s\n' '{"type":"progress","message":{"role":"user","content":"subagent running"}}' >> "$transcript"
-sleep 0.4
+sleep 1.1
 printf '%%s\n' '{"type":"progress","message":{"role":"user","content":"subagent still running"}}' >> "$transcript"
-sleep 0.4
+sleep 1.1
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"VERDICT: approve\\nSUMMARY: complete\\nFINDINGS:\\n"}]}}' >> "$transcript"
 printf '\033]9;Claude is waiting for your input\007'
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = 750 * time.Millisecond
+	adapter.noProgressLimit = 2 * time.Second
 
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
@@ -813,11 +813,11 @@ subagents=%q/"$session_id"/subagents
 mkdir -p "$subagents"
 trap 'exit 0' TERM
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 1"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 0.3
+sleep 0.9
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 2"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 0.3
+sleep 0.9
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 3"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 0.3
+sleep 0.9
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 4"}]}}' >> "$subagents/agent-x.jsonl"
 sleep 0.3
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"VERDICT: approve\\nSUMMARY: complete\\nFINDINGS:\\n"}]}}' >> "$transcript"
@@ -825,7 +825,7 @@ printf '\033]9;Claude is waiting for your input\007'
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = 750 * time.Millisecond
+	adapter.noProgressLimit = 2 * time.Second
 
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
@@ -1301,15 +1301,15 @@ transcript=%q/"$session_id".jsonl
 subagents=%q/"$session_id"/subagents
 mkdir -p "$subagents"
 trap 'exit 0' TERM
-sleep 1.8
+sleep 2.5
 : > "$subagents/agent-x.jsonl"
-sleep 1.5
+sleep 3.5
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"VERDICT: approve"}]}}' >> "$transcript"
 printf '\033]9;Claude is waiting for your input\007'
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = 3 * time.Second
+	adapter.noProgressLimit = 5 * time.Second
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
 	})
@@ -1342,7 +1342,7 @@ printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":
 while :; do sleep 0.05; done
 `, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = time.Second
+	adapter.noProgressLimit = 5 * time.Second
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
 		Completion: harness.CompletionReviewVerdict,

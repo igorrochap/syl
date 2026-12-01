@@ -79,6 +79,34 @@ type memoryRunRecorder struct {
 
 var _ RunRecorder = (*memoryRunRecorder)(nil)
 
+type activityLogRunRecorder struct {
+	*memoryRunRecorder
+	writer *runrecord.Writer
+}
+
+var _ RunRecorder = (*activityLogRunRecorder)(nil)
+
+func (r *activityLogRunRecorder) RecordActivityStart(start runrecord.ActivitySpanStart) error {
+	if err := r.writer.AppendActivityStart(start); err != nil {
+		return err
+	}
+	return r.memoryRunRecorder.RecordActivityStart(start)
+}
+
+func (r *activityLogRunRecorder) RecordActivityEnd(end runrecord.ActivitySpanEnd) error {
+	if err := r.writer.AppendActivityEnd(end); err != nil {
+		return err
+	}
+	return r.memoryRunRecorder.RecordActivityEnd(end)
+}
+
+func (r *activityLogRunRecorder) AppendSpanTranscript(spanID string, contents []byte) error {
+	if err := r.writer.AppendSpanTranscript(spanID, contents); err != nil {
+		return err
+	}
+	return r.memoryRunRecorder.AppendSpanTranscript(spanID, contents)
+}
+
 func openDiskRecorder(originRoot string, spec RunSpec) (*diskRunRecorder, error) {
 	return openDiskRun(originRoot, sylhome.Dir{}, nil, spec)
 }
@@ -154,12 +182,21 @@ func (r *memoryRunRecorder) RecordState(state runrecord.State) {
 }
 
 func (r *memoryRunRecorder) RecordActivityStart(start runrecord.ActivitySpanStart) error {
+	if start.TranscriptPath != "" {
+		r.files[start.TranscriptPath] = ""
+	}
 	r.activities = append(r.activities, runrecord.ActivityEvent{Type: runrecord.ActivityStart, Start: &start})
 	return nil
 }
 
 func (r *memoryRunRecorder) RecordActivityEnd(end runrecord.ActivitySpanEnd) error {
 	r.activities = append(r.activities, runrecord.ActivityEvent{Type: runrecord.ActivityEnd, End: &end})
+	return nil
+}
+
+func (r *memoryRunRecorder) AppendSpanTranscript(spanID string, contents []byte) error {
+	path := runrecord.SpanTranscriptPath(spanID)
+	r.files[path] += string(contents)
 	return nil
 }
 

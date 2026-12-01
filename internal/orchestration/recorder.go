@@ -23,6 +23,7 @@ type RunRecorder interface {
 	RecordState(state runrecord.State)
 	RecordActivityStart(start runrecord.ActivitySpanStart) error
 	RecordActivityEnd(end runrecord.ActivitySpanEnd) error
+	AppendSpanTranscript(spanID string, contents []byte) error
 	RecordUsage(entry usage.Entry) error
 	RecordImplementTurn(iteration int, feed, transcript string) error
 	RecordImplementReviewFeed(iteration, turn int, feed string) (string, error)
@@ -141,6 +142,10 @@ func (recorder *diskRunRecorder) RecordActivityStart(start runrecord.ActivitySpa
 
 func (recorder *diskRunRecorder) RecordActivityEnd(end runrecord.ActivitySpanEnd) error {
 	return recorder.writer.AppendActivityEnd(end)
+}
+
+func (recorder *diskRunRecorder) AppendSpanTranscript(spanID string, contents []byte) error {
+	return recorder.writer.AppendSpanTranscript(spanID, contents)
 }
 
 func (recorder *diskRunRecorder) removeLiveRunMarker() {

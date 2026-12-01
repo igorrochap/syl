@@ -654,14 +654,14 @@ func (m *transcriptMonitor) processSubagentTranscript(path string, hasTranscript
 		return nil
 	}
 	if hasTranscriptChanges {
-		if err := m.emitSubagentToolEvents(path, roleSubagentID); err != nil {
+		if err := m.emitSubagentEvents(path, roleSubagentID); err != nil {
 			return err
 		}
 	}
 	return m.emitSubagentFinished(path, roleSubagentID)
 }
 
-func (m *transcriptMonitor) emitSubagentToolEvents(path, roleSubagentID string) error {
+func (m *transcriptMonitor) emitSubagentEvents(path, roleSubagentID string) error {
 	entries, err := m.reader.Read(path)
 	if err != nil {
 		return err
@@ -675,19 +675,24 @@ func (m *transcriptMonitor) emitSubagentToolEvents(path, roleSubagentID string) 
 		if decodeErr != nil {
 			return fmt.Errorf("decode Claude subagent transcript %s line %d: %w", path, entry.Line, decodeErr)
 		}
-		m.emitSubagentToolUses(decoded, roleSubagentID)
+		m.emitSubagentTranscriptEvents(decoded, roleSubagentID)
 	}
 	m.subagentSeenEntries[path] = len(entries)
 	return nil
 }
 
-func (m *transcriptMonitor) emitSubagentToolUses(events []harness.Event, roleSubagentID string) {
+func (m *transcriptMonitor) emitSubagentTranscriptEvents(events []harness.Event, roleSubagentID string) {
 	for _, event := range events {
-		if event.Type != harness.EventToolUse {
+		switch event.Type {
+		case harness.EventAssistantText, harness.EventThinkingText, harness.EventToolUse:
+			event.SubagentID = roleSubagentID
+		default:
+			// Child transcripts are scoped to their own span; nested spawns are not Role children.
 			continue
 		}
-		event.SubagentID = roleSubagentID
-		event.ArgumentGist = subagentToolGist(json.RawMessage(event.ArgumentGist))
+		if event.Type == harness.EventToolUse {
+			event.ArgumentGist = subagentToolGist(json.RawMessage(event.ArgumentGist))
+		}
 		event.Raw = ""
 		m.events <- event
 	}
@@ -1130,39 +1135,76 @@ func decodeTranscriptEntry(raw json.RawMessage) ([]harness.Event, error) {
 		return nil, err
 	}
 	rawLine := string(raw) + "\n"
-	events := make([]harness.Event, 0, len(message.Message.Content))
+	var events []harness.Event
 	if isAssistantTranscriptMessage(message) {
-		blocks, err := transcriptContentBlocks(message.Message.Content)
+		var err error
+		events, err = decodeAssistantTranscriptContent(message.Message.Content)
 		if err != nil {
-			return nil, err
-		}
-		for _, block := range blocks {
-			switch block.Type {
-			case "text":
-				events = append(events, harness.Event{
-					Type: harness.EventAssistantText,
-					Text: block.Text,
-				})
-			case "tool_use":
-				events = append(events, harness.Event{
-					Type:         harness.EventToolUse,
-					ToolName:     block.Name,
-					ArgumentGist: argumentGist(block.Input),
-				})
-				if isSubagentTool(block.Name) && block.ID != "" {
-					events = append(events, harness.Event{
-						Type: harness.EventSubagentStarted, SubagentID: block.ID,
-						SubagentLabel: subagentToolLabel(block.Input),
-					})
-				}
-			}
+			return nil, fmt.Errorf("decode assistant content: %w", err)
 		}
 	}
 	if len(events) == 0 {
 		return []harness.Event{{Type: harness.EventRaw, Raw: rawLine}}, nil
 	}
-	events[0].Raw = rawLine
+	return attachTranscriptRaw(events, rawLine), nil
+}
+
+func decodeAssistantTranscriptContent(raw json.RawMessage) ([]harness.Event, error) {
+	blocks, err := transcriptContentBlocks(raw)
+	if err != nil {
+		return nil, err
+	}
+	var events []harness.Event
+	for _, block := range blocks {
+		events = append(events, decodeTranscriptContentBlock(block)...)
+	}
 	return events, nil
+}
+
+func decodeTranscriptContentBlock(block claudeContentBlock) []harness.Event {
+	switch block.Type {
+	case "thinking":
+		thinking := block.Thinking
+		if thinking == "" {
+			thinking = block.Text
+		}
+		return []harness.Event{{Type: harness.EventThinkingText, Text: thinking}}
+	case "text":
+		return []harness.Event{{Type: harness.EventAssistantText, Text: block.Text}}
+	case "tool_use":
+		return decodeTranscriptToolUse(block)
+	default:
+		return nil
+	}
+}
+
+func decodeTranscriptToolUse(block claudeContentBlock) []harness.Event {
+	toolUse := harness.Event{
+		Type: harness.EventToolUse, ToolName: block.Name, ArgumentGist: argumentGist(block.Input),
+	}
+	if !isSubagentTool(block.Name) || block.ID == "" {
+		return []harness.Event{toolUse}
+	}
+	return []harness.Event{
+		toolUse,
+		harness.Event{
+			Type: harness.EventSubagentStarted, SubagentID: block.ID,
+			SubagentLabel: subagentToolLabel(block.Input),
+		},
+	}
+}
+
+func attachTranscriptRaw(events []harness.Event, rawLine string) []harness.Event {
+	for index, event := range events {
+		if event.Type == harness.EventThinkingText {
+			// Preserve legacy raw rendering on visible content instead of thinking-only events.
+			continue
+		}
+		events[index].Raw = rawLine
+		return events
+	}
+	events[0].Raw = rawLine
+	return events
 }
 
 func latestCompletedTurnIsComplete(entries []transcript.Entry, completion harness.CompletionSignal) bool {

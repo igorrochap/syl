@@ -1,0 +1,1 @@
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Read the relevant file first."},{"type":"text","text":"The child found the implementation."},{"type":"tool_use","id":"toolu-read","name":"Read","input":{"file_path":"internal/file.go"}}]}}
