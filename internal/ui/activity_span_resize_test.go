@@ -19,7 +19,10 @@ import (
 // can read the new size.
 type virtualTerminal struct {
 	mu             sync.Mutex
-	writes         int
+	writes         [][]byte
+	writeCh        chan int
+	sizeReads      int
+	sizeReadCh     chan int
 	width          int
 	reportedWidth  int
 	height         int
@@ -45,12 +48,13 @@ type terminalKind struct {
 	name                   string
 	reflows                bool
 	movesCursorToBottomRow bool
+	wrapsImmediately       bool
 }
 
 var terminalKinds = []terminalKind{
-	{name: "reflowing", reflows: true},
+	{name: "iTerm2 reflow", reflows: true, wrapsImmediately: true},
 	{name: "non-reflowing"},
-	{name: "reflowing, cursor moved to bottom row", reflows: true, movesCursorToBottomRow: true},
+	{name: "Terminal.app reflow", reflows: true, movesCursorToBottomRow: true},
 }
 
 func newVirtualTerminal(width int, kind terminalKind) *virtualTerminal {
@@ -61,6 +65,8 @@ func newVirtualTerminal(width int, kind terminalKind) *virtualTerminal {
 		reportedHeight: virtualTerminalHeight,
 		kind:           kind,
 		rows:           []virtualRow{{}},
+		writeCh:        make(chan int, 4096),
+		sizeReadCh:     make(chan int, 4096),
 	}
 }
 
@@ -68,15 +74,27 @@ func (terminal *virtualTerminal) Fd() uintptr { return 42 }
 
 func (terminal *virtualTerminal) Size() (int, int, error) {
 	terminal.mu.Lock()
-	defer terminal.mu.Unlock()
-	return terminal.reportedWidth, terminal.reportedHeight, nil
+	terminal.sizeReads++
+	read := terminal.sizeReads
+	width, height := terminal.reportedWidth, terminal.reportedHeight
+	terminal.mu.Unlock()
+	select {
+	case terminal.sizeReadCh <- read:
+	default:
+	}
+	return width, height, nil
 }
 
 func (terminal *virtualTerminal) Write(value []byte) (int, error) {
 	terminal.mu.Lock()
-	defer terminal.mu.Unlock()
-	terminal.writes++
+	terminal.writes = append(terminal.writes, append([]byte(nil), value...))
 	terminal.interpret(stripSGR(string(value)))
+	writes := len(terminal.writes)
+	terminal.mu.Unlock()
+	select {
+	case terminal.writeCh <- writes:
+	default:
+	}
 	return len(value), nil
 }
 
@@ -192,7 +210,14 @@ func (terminal *virtualTerminal) print(value rune) {
 	}
 	terminal.column++
 	if terminal.column >= terminal.width {
-		terminal.column, terminal.pending = terminal.width-1, true
+		if terminal.kind.wrapsImmediately {
+			terminal.rows[terminal.row].wrapped = true
+			terminal.row++
+			terminal.column, terminal.pending = 0, false
+			terminal.ensureRow()
+		} else {
+			terminal.column, terminal.pending = terminal.width-1, true
+		}
 	}
 }
 
@@ -206,6 +231,13 @@ func (terminal *virtualTerminal) reportSize() {
 	defer terminal.mu.Unlock()
 	terminal.reportedWidth = terminal.width
 	terminal.reportedHeight = terminal.height
+}
+
+func (terminal *virtualTerminal) reportSizeAs(width, height int) {
+	terminal.mu.Lock()
+	terminal.reportedWidth = width
+	terminal.reportedHeight = height
+	terminal.mu.Unlock()
 }
 
 func (terminal *virtualTerminal) resizeHeight(height int) {
@@ -313,23 +345,51 @@ func (harness *resizeHarness) start() {
 func (terminal *virtualTerminal) writeCount() int {
 	terminal.mu.Lock()
 	defer terminal.mu.Unlock()
-	return terminal.writes
+	return len(terminal.writes)
 }
 
-// redraw fires one ticker frame and waits until it is written, so the test
-// controls exactly which frames land between resizes.
+func (terminal *virtualTerminal) sizeReadCount() int {
+	terminal.mu.Lock()
+	defer terminal.mu.Unlock()
+	return terminal.sizeReads
+}
+
+func (terminal *virtualTerminal) writesSince(index int) [][]byte {
+	terminal.mu.Lock()
+	defer terminal.mu.Unlock()
+	writes := make([][]byte, len(terminal.writes)-index)
+	for writeIndex, value := range terminal.writes[index:] {
+		writes[writeIndex] = append([]byte(nil), value...)
+	}
+	return writes
+}
+
+// redraw fires one ticker frame and waits until the renderer finishes, so the
+// test controls exactly which frames land between resizes.
 func (harness *resizeHarness) redraw() {
+	harness.redrawAfter(time.Second)
+}
+
+func (harness *resizeHarness) redrawAfter(elapsed time.Duration) [][]byte {
 	harness.t.Helper()
-	before := harness.terminal.writeCount()
-	harness.clock.now = harness.clock.now.Add(time.Second)
+	beforeWrites := harness.terminal.writeCount()
+	beforeReads := harness.terminal.sizeReadCount()
+	harness.clock.now = harness.clock.now.Add(elapsed)
 	harness.clock.tick()
-	deadline := time.Now().Add(time.Second)
-	for harness.terminal.writeCount() == before && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for harness.terminal.sizeReadCount() <= beforeReads && harness.terminal.writeCount() <= beforeWrites {
+		select {
+		case <-harness.terminal.sizeReadCh:
+		case <-harness.terminal.writeCh:
+		case <-deadline.C:
+			harness.t.Fatal("ticker frame did not read terminal size")
+		}
 	}
-	if harness.terminal.writeCount() == before {
-		harness.t.Fatal("ticker frame was not drawn")
-	}
+	harness.span.renderMu.Lock()
+	writes := harness.terminal.writesSince(beforeWrites)
+	harness.span.renderMu.Unlock()
+	return writes
 }
 
 func (harness *resizeHarness) end() {
@@ -437,6 +497,332 @@ func TestActivitySpanRedrawsInPlaceAfterNarrowerResize(t *testing.T) {
 	})
 }
 
+func TestActivitySpanWaitsForWidthToSettleBeforeRedrawing(t *testing.T) {
+	harness := newResizeHarness(t, 120, terminalKinds[0])
+	harness.start()
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 1 {
+		t.Fatalf("baseline ticker writes = %d, want 1", len(writes))
+	}
+	before := activitySpanRow(t, harness.terminal.screen())
+	harness.terminal.resize(119)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("first unsettled ticker writes = %q, want no bytes", writes)
+	}
+	harness.terminal.resize(120)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("return-to-original ticker writes = %q, want no bytes", writes)
+	}
+	if writes := harness.redrawAfter(249 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("ticker before settle window writes = %q, want no bytes", writes)
+	}
+	writes := harness.redrawAfter(time.Millisecond)
+	if len(writes) != 1 {
+		t.Fatalf("first settled ticker writes = %d, want one redraw", len(writes))
+	}
+	if strings.Contains(string(writes[0]), "\x1b[2J") {
+		t.Fatalf("settled return-to-original redraw = %q, want in-place redraw", writes[0])
+	}
+	after := activitySpanRow(t, harness.terminal.screen())
+	assertHistoryKept(t, harness.terminal.screen())
+	if got := countRowsContaining(harness.terminal.screen(), "1/5 — implementing"); got != 1 {
+		t.Fatalf("live span rows = %d, want 1; screen = %q", got, harness.terminal.screen())
+	}
+	if spinnerOf(after) == spinnerOf(before) {
+		t.Fatalf("settled spinner = %q, want a frame different from %q", spinnerOf(after), spinnerOf(before))
+	}
+	if elapsedOf(after) == elapsedOf(before) {
+		t.Fatalf("settled elapsed time = %q, want a value different from %q", elapsedOf(after), elapsedOf(before))
+	}
+}
+
+func TestActivitySpanKeepsResizePauseAcrossQuestionFrameReset(t *testing.T) {
+	harness := newResizeHarness(t, 120, terminalKinds[0])
+	harness.start()
+	harness.redrawAfter(100 * time.Millisecond)
+	harness.terminal.resize(119)
+	harness.redrawAfter(100 * time.Millisecond)
+	harness.terminal.resize(120)
+	harness.redrawAfter(100 * time.Millisecond)
+	harness.redrawAfter(250 * time.Millisecond)
+
+	if err := harness.span.PauseForQuestion(); err != nil {
+		t.Fatalf("PauseForQuestion() error = %v", err)
+	}
+	if _, err := harness.terminal.Write([]byte("\rawaiting answer\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := harness.span.ResumeAfterQuestion(); err != nil {
+		t.Fatalf("ResumeAfterQuestion() error = %v", err)
+	}
+	row := liveActivitySpanRow(t, harness.terminal.screen())
+	if !strings.Contains(row, "(0.2s)") {
+		t.Fatalf("live span after question = %q, want elapsed time to exclude settled resize pause", row)
+	}
+}
+
+func TestActivitySpanEndAndChildTimersKeepResizePause(t *testing.T) {
+	harness := newResizeHarness(t, 120, terminalKinds[0])
+	harness.start()
+	harness.redrawAfter(100 * time.Millisecond)
+	if err := harness.span.SubagentStarted("child", "Child timer", harness.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	harness.terminal.resize(119)
+	harness.redrawAfter(100 * time.Millisecond)
+	harness.terminal.resize(120)
+	harness.redrawAfter(100 * time.Millisecond)
+	harness.redrawAfter(250 * time.Millisecond)
+
+	liveScreen := harness.terminal.screen()
+	if !strings.Contains(activitySpanRow(t, liveScreen), "(0.2s)") {
+		t.Fatalf("live parent row = %q, want 0.2s after the resize pause", activitySpanRow(t, liveScreen))
+	}
+	if rowIndexContaining(liveScreen, "Child timer (0.1s)") < 0 {
+		t.Fatalf("live children after resize pause = %q, want child elapsed time of 0.1s", liveScreen)
+	}
+
+	harness.end()
+	permanentScreen := harness.terminal.screen()
+	if rowIndexContaining(permanentScreen, "1/5 — implementing the resize-aware live region (0.2s)") < 0 {
+		t.Fatalf("permanent parent line = %q, want the same paused elapsed time as the live row", permanentScreen)
+	}
+	if rowIndexContaining(permanentScreen, "- Child timer (0.1s)") < 0 {
+		t.Fatalf("permanent child line = %q, want the same paused elapsed time as the live row", permanentScreen)
+	}
+}
+
+func TestActivitySpanDragWaitsForStableWidthOnReflowingTerminals(t *testing.T) {
+	for _, model := range []struct {
+		name string
+		kind terminalKind
+	}{
+		{name: "iTerm2 reflow", kind: terminalKinds[0]},
+		{name: "Terminal.app reflow", kind: terminalKinds[2]},
+	} {
+		t.Run(model.name, func(t *testing.T) {
+			kind := model.kind
+			harness := newResizeHarness(t, 120, kind)
+			harness.start()
+			for frame := range 10 {
+				harness.terminal.resize(119 - frame)
+				if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+					t.Fatalf("drag ticker %d writes = %q, want no bytes", frame+1, writes)
+				}
+			}
+			if writes := harness.redrawAfter(249 * time.Millisecond); len(writes) != 0 {
+				t.Fatalf("ticker before settle window writes = %q, want no bytes", writes)
+			}
+			writes := harness.redrawAfter(time.Millisecond)
+			if len(writes) != 1 {
+				t.Fatalf("first settled ticker writes = %d, want one redraw", len(writes))
+			}
+			if got := strings.Count(string(writes[0]), "\x1b[2J"); got != 1 {
+				t.Fatalf("settled resize clear count = %d, want 1; write = %q", got, writes[0])
+			}
+			screen := harness.terminal.screen()
+			if len(screen) != 1 || countRowsContaining(screen, "1/5 — implementing") != 1 {
+				t.Fatalf("screen after settled resize = %q, want exactly one live span row", screen)
+			}
+			assertRowsFit(t, screen, 110)
+		})
+	}
+}
+
+func TestActivitySpanUnanchoredHeightResizeDoesNotWaitOrClear(t *testing.T) {
+	harness := newResizeHarness(t, 80, terminalKinds[0])
+	harness.start()
+	harness.terminal.resizeHeight(10)
+	writes := harness.redrawAfter(100 * time.Millisecond)
+	if len(writes) != 1 {
+		t.Fatalf("height-only ticker writes = %d, want one immediate frame", len(writes))
+	}
+	if strings.Contains(string(writes[0]), "\x1b[2J") {
+		t.Fatalf("height-only redraw = %q, want no screen clear", writes[0])
+	}
+	assertHistoryKept(t, harness.terminal.screen())
+	if got := countRowsContaining(harness.terminal.screen(), "1/5 — implementing"); got != 1 {
+		t.Fatalf("live span rows = %d, want 1; screen = %q", got, harness.terminal.screen())
+	}
+}
+
+func TestActivitySpanLongLiveGistKeepsOneLabelRow(t *testing.T) {
+	for _, kind := range terminalKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			const width = 40
+			harness := newResizeHarness(t, width, kind)
+			harness.start()
+			harness.span.Tool("Bash", strings.Repeat("g", width*2))
+			for range 5 {
+				harness.redrawAfter(100 * time.Millisecond)
+			}
+
+			screen := harness.terminal.screen()
+			if got := countRowsContaining(screen, "1/5 — implementing"); got != 1 {
+				t.Fatalf("live span label rows = %d, want 1 after a near-width gist redraw; screen = %q", got, screen)
+			}
+			assertRowsFit(t, screen, width)
+		})
+	}
+}
+
+func TestActivitySpanZeroWidthDoesNotStartResizeSettle(t *testing.T) {
+	harness := newResizeHarness(t, 80, terminalKinds[0])
+	harness.start()
+	harness.terminal.reportSizeAs(0, virtualTerminalHeight)
+	writes := harness.redrawAfter(100 * time.Millisecond)
+	if len(writes) != 1 {
+		t.Fatalf("ticker after invalid size read writes = %d, want immediate frame using last known size", len(writes))
+	}
+	if strings.Contains(string(writes[0]), "\x1b[2J") {
+		t.Fatalf("invalid size read redraw = %q, want no resize clear", writes[0])
+	}
+	harness.terminal.resize(70)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("first valid changed size ticker writes = %q, want resize settle to start", writes)
+	}
+}
+
+func TestActivitySpanKeepsValidWidthWhenHeightReadIsZero(t *testing.T) {
+	harness := newResizeHarness(t, 90, terminalKinds[0])
+	harness.start()
+	harness.terminal.resize(70)
+	harness.terminal.resizeHeight(0)
+	harness.redrawAfter(100 * time.Millisecond)
+	harness.span.mu.Lock()
+	width, height := harness.span.caps.Width, harness.span.caps.Height
+	harness.span.mu.Unlock()
+	if width != 70 || height != virtualTerminalHeight {
+		t.Fatalf("remembered geometry after zero-height read = %dx%d, want 70x%d", width, height, virtualTerminalHeight)
+	}
+}
+
+func TestActivitySpanAnchoredWidthBounceRedrawsAtAnchorAfterSettle(t *testing.T) {
+	harness := newAnchoredResizeHarness(t, terminalKinds[0])
+	before := harness.terminal.screen()
+	beforeSpanRow := rowIndexContaining(before, "1/5 — implementing")
+	beforeProseRow := rowIndexContaining(before, "anchored prose")
+	harness.terminal.resize(89)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("first unsettled anchored ticker writes = %q, want no bytes", writes)
+	}
+	harness.terminal.resize(90)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("return-to-original anchored ticker writes = %q, want no bytes", writes)
+	}
+	if writes := harness.redrawAfter(249 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("anchored ticker before settle window writes = %q, want no bytes", writes)
+	}
+	writes := harness.redrawAfter(time.Millisecond)
+	if len(writes) != 1 {
+		t.Fatalf("first settled anchored ticker writes = %d, want one redraw", len(writes))
+	}
+	if strings.Contains(string(writes[0]), "\x1b[2J") {
+		t.Fatalf("anchored return-to-original redraw = %q, want in-place redraw", writes[0])
+	}
+	after := harness.terminal.screen()
+	if got := rowIndexContaining(after, "1/5 — implementing"); got != beforeSpanRow {
+		t.Fatalf("live span row = %d, want original anchor row %d; screen = %q", got, beforeSpanRow, after)
+	}
+	if got := rowIndexContaining(after, "anchored prose"); got != beforeProseRow {
+		t.Fatalf("prose row = %d, want original row %d; screen = %q", got, beforeProseRow, after)
+	}
+}
+
+func TestActivitySpanAnchoredSettledResizeUsesPostResizeFallback(t *testing.T) {
+	harness := newAnchoredResizeHarness(t, terminalKinds[2])
+	harness.terminal.resize(80)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("first unsettled anchored ticker writes = %q, want no bytes", writes)
+	}
+	if writes := harness.redrawAfter(250 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("settled anchored resize ticker writes = %q, want the existing fallback to defer output", writes)
+	}
+	harness.end()
+	screen := harness.terminal.screen()
+	proseRow := rowIndexContaining(screen, "anchored prose")
+	outcomeRow := rowIndexContaining(screen, "1/5 — implementing the resize-aware live region (0.1s)")
+	if proseRow < 0 || outcomeRow <= proseRow {
+		t.Fatalf("screen after anchored resize fallback = %q, want permanent span line below prose", screen)
+	}
+	assertRowsFit(t, screen, 80)
+}
+
+func TestActivitySpanAnchoredOutputDuringResizeBounceUsesFallback(t *testing.T) {
+	harness := newAnchoredResizeHarness(t, terminalKinds[0])
+	harness.terminal.resize(89)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("first unsettled anchored ticker writes = %q, want no bytes", writes)
+	}
+	harness.writeOutput("output recorded during resize")
+	harness.terminal.resize(90)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("return-to-original anchored ticker writes = %q, want no bytes", writes)
+	}
+	if writes := harness.redrawAfter(250 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("settled anchored resize with output writes = %q, want fallback without addressing the anchor", writes)
+	}
+	harness.end()
+	screen := harness.terminal.screen()
+	proseRow := rowIndexContaining(screen, "output recorded during resize")
+	outcomeRow := rowIndexContaining(screen, "1/5 — implementing the resize-aware live region (0.1s)")
+	if proseRow < 0 || outcomeRow <= proseRow {
+		t.Fatalf("screen after anchored output fallback = %q, want permanent span line below recorded output", screen)
+	}
+}
+
+func newAnchoredResizeHarness(t *testing.T, kind terminalKind) *resizeHarness {
+	t.Helper()
+	harness := newResizeHarness(t, 90, kind)
+	harness.start()
+	harness.span.Pause()
+	harness.writeOutput("anchored prose remains below the span")
+	harness.span.Resume()
+	return harness
+}
+
+func rowIndexContaining(screen []string, text string) int {
+	for index, row := range screen {
+		if strings.Contains(row, text) {
+			return index
+		}
+	}
+	return -1
+}
+
+func activitySpanRow(t *testing.T, screen []string) string {
+	t.Helper()
+	for _, row := range screen {
+		if strings.Contains(row, "1/5 — implementing") {
+			return row
+		}
+	}
+	t.Fatalf("screen = %q, want a live span row", screen)
+	return ""
+}
+
+func liveActivitySpanRow(t *testing.T, screen []string) string {
+	t.Helper()
+	for index := len(screen) - 1; index >= 0; index-- {
+		if strings.Contains(screen[index], "1/5 — implementing") && strings.Contains(screen[index], " (") {
+			return screen[index]
+		}
+	}
+	t.Fatalf("screen = %q, want a live span row with elapsed time", screen)
+	return ""
+}
+
+func spinnerOf(row string) string {
+	return strings.Fields(row)[0]
+}
+
+func elapsedOf(row string) string {
+	start := strings.LastIndex(row, " (")
+	if start == -1 {
+		return ""
+	}
+	return row[start+2:]
+}
+
 func TestActivitySpanShowsFullLabelAfterWiderResize(t *testing.T) {
 	eachTerminalKind(t, func(t *testing.T, kind terminalKind) {
 		harness := newResizeHarness(t, 30, kind)
@@ -475,6 +861,7 @@ func TestActivitySpanRedrawsMultiRowFrameInPlaceAfterResize(t *testing.T) {
 		harness.terminal.resize(60)
 		harness.redraw()
 		harness.terminal.resize(24)
+		harness.redraw()
 		harness.redraw()
 
 		screen := harness.terminal.screen()
@@ -586,6 +973,7 @@ func TestActivitySpanRedrawsInPlaceWhenTerminalReflowsBeforeReportingSize(t *tes
 		harness.redraw()
 		harness.redraw()
 		harness.terminal.reportSize()
+		harness.redraw()
 		harness.redraw()
 
 		screen := harness.terminal.screen()
