@@ -65,6 +65,7 @@ type ImplementOptions struct {
 	Verbose              bool
 	Raw                  bool
 	Clock                ui.Clock
+	CompactTranscript    *ui.CompactTranscript
 	PublishOnApprove     bool
 	GateRunner           GateRunner
 	ProvisionedWorktree  *Worktree
@@ -169,6 +170,7 @@ func executeImplementRun(ctx context.Context, options ImplementOptions, run impl
 		questions:            run.questions,
 		runState:             run.runState,
 		output:               options.Output,
+		transcript:           options.CompactTranscript,
 		additionalContext:    options.Context,
 		reviewContext:        options.ReviewContext,
 		verbose:              options.Verbose,
@@ -274,7 +276,7 @@ func prepareImplementRun(ctx context.Context, options ImplementOptions, originGi
 		return implementRunState{}, err
 	}
 	preparationSpan, err := startUnrecordedActivitySpan(
-		options.Output, harnessOutputMode(options.Verbose, options.Raw), options.Clock, "preparing worktree",
+		options.Output, harnessOutputMode(options.Verbose, options.Raw), options.Clock, "preparing worktree", options.CompactTranscript,
 	)
 	if err != nil {
 		return implementRunState{}, err
@@ -331,7 +333,7 @@ func prepareImplementRunWithWorktree(
 
 func prepareImplementWorktree(ctx context.Context, options ImplementOptions) (activitySpanTiming, error) {
 	mode := harnessOutputMode(options.Verbose, options.Raw)
-	span, err := startUnrecordedActivitySpan(options.Output, mode, options.Clock, "preparing worktree")
+	span, err := startUnrecordedActivitySpan(options.Output, mode, options.Clock, "preparing worktree", options.CompactTranscript)
 	if err != nil {
 		return activitySpanTiming{}, err
 	}
@@ -567,6 +569,7 @@ type implementIterationsParams struct {
 	questions            *QuestionHandler
 	runState             *runStateTracker
 	output               io.Writer
+	transcript           *ui.CompactTranscript
 	additionalContext    string
 	reviewContext        string
 	verbose              bool
@@ -647,7 +650,7 @@ func runImplementIterations(
 			return 0, verdict.Verdict{}, nil, publicationGateVerification{}, err
 		}
 		final = reviewResult.Verdict
-		renderer := ui.New(params.output, ui.DetectCaps(params.output))
+		renderer := ui.NewWithCompactTranscript(params.output, ui.DetectCaps(params.output), params.transcript)
 		if err := renderer.ReviewVerdict(ui.ReviewVerdict{
 			Status: string(final.Status), Summary: final.Summary, Findings: toUIFindings(final.Findings),
 		}); err != nil {
@@ -835,7 +838,7 @@ func ensureImplementRunState(params implementIterationsParams) *runStateTracker 
 func runImplementReview(ctx context.Context, params implementIterationsParams, reviewParams implementReviewParams) (ReviewExecution, error) {
 	label := fmt.Sprintf("%d/%d — reviewing", reviewParams.iteration, params.projectConfig.Loop.MaxIterations)
 	if reviewParams.mode != RawHarnessOutput {
-		if err := writeRoleSection(params.output, "Reviewer"); err != nil {
+		if err := writeRoleSection(params.output, "Reviewer", params.transcript); err != nil {
 			return ReviewExecution{}, err
 		}
 	}
@@ -878,7 +881,7 @@ func runImplementReview(ctx context.Context, params implementIterationsParams, r
 	}
 	span, err := startActivitySpan(
 		params.runState, params.output, reviewParams.mode, params.clock,
-		reviewParams.iteration, runrecord.Reviewing, label,
+		reviewParams.iteration, runrecord.Reviewing, label, params.transcript,
 	)
 	if err != nil {
 		return ReviewExecution{}, err
@@ -1058,11 +1061,11 @@ type implementerHarnessTurn struct {
 // and records its usage, whether or not the turn succeeds.
 func runImplementerHarnessTurn(ctx context.Context, params implementIterationsParams, turn implementerHarnessTurn) (implementExecution, error) {
 	if turn.mode != RawHarnessOutput {
-		if err := writeRoleSection(params.output, "Implementer"); err != nil {
+		if err := writeRoleSection(params.output, "Implementer", params.transcript); err != nil {
 			return implementExecution{}, err
 		}
 	}
-	span, err := startActivitySpan(params.runState, params.output, turn.mode, params.clock, turn.iteration, runrecord.Implementing, turn.label)
+	span, err := startActivitySpan(params.runState, params.output, turn.mode, params.clock, turn.iteration, runrecord.Implementing, turn.label, params.transcript)
 	if err != nil {
 		return implementExecution{}, err
 	}

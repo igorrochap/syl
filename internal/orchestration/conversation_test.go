@@ -624,7 +624,7 @@ func TestRunHarnessConversationQuestionOutputMatchesGolden(t *testing.T) {
 			span, err := startActivitySpan(
 				state, &output, test.mode,
 				fixedConversationClock{now: time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)},
-				1, runrecord.Implementing, "1/1 — implementing",
+				1, runrecord.Implementing, "1/1 — implementing", nil,
 			)
 			if err != nil {
 				t.Fatalf("start implementing Activity span: %v", err)
@@ -686,7 +686,7 @@ func TestVerboseQuestionAccountsForTerminalAnswerEchoBeforeResume(t *testing.T) 
 	recorder := newMemoryRunRecorder()
 	state := newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement}))
 	clock := fixedConversationClock{now: time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)}
-	span, err := startActivitySpan(state, terminal, ParsedHarnessOutput, clock, 1, runrecord.Implementing, "1/1 — implementing")
+	span, err := startActivitySpan(state, terminal, ParsedHarnessOutput, clock, 1, runrecord.Implementing, "1/1 — implementing", nil)
 	if err != nil {
 		t.Fatalf("start implementing Activity span: %v", err)
 	}
@@ -721,7 +721,7 @@ func TestQuestionSpanClosesWhenAnswerReadFailsOrContextIsCancelled(t *testing.T)
 			recorder := newMemoryRunRecorder()
 			state := newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement}))
 			clock := fixedConversationClock{now: time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)}
-			span, err := startActivitySpan(state, io.Discard, RawHarnessOutput, clock, 1, runrecord.Implementing, "1/1 — implementing")
+			span, err := startActivitySpan(state, io.Discard, RawHarnessOutput, clock, 1, runrecord.Implementing, "1/1 — implementing", nil)
 			if err != nil {
 				t.Fatalf("start implementing Activity span: %v", err)
 			}
