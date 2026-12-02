@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.54.2 (2026-12-02)
+
+### Bug Fixes
+
+- **ui**: Preserve transcript lines during terminal resize
+  ([#331](https://github.com/igorrochap/syl/pull/331),
+  [`24de40b`](https://github.com/igorrochap/syl/commit/24de40b1c19bb8dc2c3fea61379855076ae844fa))
+
+
 ## v1.54.1 (2026-12-02)
 
 ### Bug Fixes
