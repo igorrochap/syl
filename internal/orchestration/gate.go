@@ -235,7 +235,7 @@ func recordGateAttempt(
 	label := fmt.Sprintf("%d/%d — running Gates (attempt %d)", iteration, params.projectConfig.Loop.MaxIterations, attemptNumber)
 	span, err := startActivitySpan(
 		params.runState, params.output, harnessOutputMode(params.verbose, params.raw), params.clock,
-		iteration, runrecord.Gating, label,
+		iteration, runrecord.Gating, label, params.transcript,
 	)
 	if err != nil {
 		return gateAttemptFeedback{}, "", false, err

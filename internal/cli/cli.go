@@ -368,6 +368,7 @@ func (a *App) runImplementLoop(
 	if err != nil {
 		return a.cleanupProvisionedWorktree(cmd.Context(), provisionedWorktree, err)
 	}
+	transcript := ui.NewCompactTranscript()
 	return orchestration.RunImplement(cmd.Context(), orchestration.ImplementOptions{
 		OriginRoot: a.originRoot, WorkRoot: workRoot, OpenRun: orchestration.NewDiskRunOpener(a.originRoot, a.sylHome, cmd.ErrOrStderr()), ProjectConfig: projectConfig, IssueTracker: statusTracker, Ticket: ticket,
 		Implementer: implementer, Reviewer: reviewer, Git: a.gitRunner(workRoot), OriginGit: a.gitRunner(a.originRoot),
@@ -379,6 +380,7 @@ func (a *App) runImplementLoop(
 		Verbose:             commandOptions.verbose,
 		Raw:                 commandOptions.raw,
 		Clock:               a.deps.Clock,
+		CompactTranscript:   transcript,
 		PublishOnApprove:    commandOptions.publishOnApprove,
 		ProvisionedWorktree: provisionedWorktree,
 		WorktreeSetup:       projectConfig.Worktree.Setup,
@@ -405,7 +407,7 @@ func (a *App) runImplementLoop(
 			if worktreePath != "" {
 				rows = append(rows, ui.Field{Label: "worktree", Value: worktreePath})
 			}
-			if err := ui.New(cmd.OutOrStdout(), ui.DetectCaps(cmd.OutOrStdout())).Banner(ui.Banner{
+			if err := ui.NewWithCompactTranscript(cmd.OutOrStdout(), ui.DetectCaps(cmd.OutOrStdout()), transcript).Banner(ui.Banner{
 				Title: fmt.Sprintf("syl implement #%d — %s", ticket.Number, ticket.Title),
 				Rows:  rows,
 			}); err != nil {
@@ -551,17 +553,19 @@ func (a *App) reviewCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			transcript := ui.NewCompactTranscript()
 			return orchestration.RunReview(cmd.Context(), orchestration.ReviewOptions{
 				OriginRoot: a.originRoot, WorkRoot: a.workRoot, OpenRun: orchestration.NewDiskRunOpener(a.originRoot, a.sylHome, cmd.ErrOrStderr()), ProjectConfig: projectConfig, IssueTracker: issueTracker,
 				Ticket: ticket, TicketRef: ticketRef, Context: additionalContext, Adapter: adapter, Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(),
-				Raw: raw, Verbose: verbose, Clock: a.deps.Clock, Notifier: a.notifier(projectConfig.Notifications.Enabled), Git: a.gitRunner(a.workRoot),
+				Raw: raw, Verbose: verbose, Clock: a.deps.Clock, CompactTranscript: transcript,
+				Notifier: a.notifier(projectConfig.Notifications.Enabled), Git: a.gitRunner(a.workRoot),
 				TranscriptUsage: projectConfig.Roles.Review.Harness == config.HarnessClaude,
 				IdentificationBanner: func() error {
 					heading := "syl review — working tree"
 					if ticket != nil {
 						heading = fmt.Sprintf("syl review %s — %s", ticketRef, ticket.Title)
 					}
-					if err := ui.New(cmd.OutOrStdout(), ui.DetectCaps(cmd.OutOrStdout())).Banner(ui.Banner{
+					if err := ui.NewWithCompactTranscript(cmd.OutOrStdout(), ui.DetectCaps(cmd.OutOrStdout()), transcript).Banner(ui.Banner{
 						Title: heading,
 						Rows: []ui.Field{{Label: "reviewer", Value: fmt.Sprintf("%s · %s · effort %s%s",
 							projectConfig.Roles.Review.Harness, projectConfig.Roles.Review.Model, projectConfig.Roles.Review.Effort, contextIndicator(additionalContext))}},

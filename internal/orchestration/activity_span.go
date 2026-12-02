@@ -60,13 +60,14 @@ func startActivitySpan(
 	iteration int,
 	activity runrecord.Activity,
 	label string,
+	transcript *ui.CompactTranscript,
 ) (*activitySpan, error) {
 	startedAt := spanNow(clock)
 	start, err := state.startActivitySpan(iteration, activity, label, startedAt)
 	if err != nil {
 		return nil, err
 	}
-	view, err := startActivitySpanView(output, mode, clock, label, startedAt)
+	view, err := startActivitySpanView(output, mode, clock, label, startedAt, transcript)
 	if err != nil {
 		_ = state.endActivitySpan(start.SpanID, activitySpanFailed, spanNow(clock))
 		return nil, err
@@ -82,9 +83,10 @@ func startUnrecordedActivitySpan(
 	mode HarnessOutputMode,
 	clock ui.Clock,
 	label string,
+	transcript *ui.CompactTranscript,
 ) (*activitySpan, error) {
 	startedAt := spanNow(clock)
-	view, err := startActivitySpanView(output, mode, clock, label, startedAt)
+	view, err := startActivitySpanView(output, mode, clock, label, startedAt, transcript)
 	if err != nil {
 		return nil, err
 	}
@@ -100,11 +102,14 @@ func startActivitySpanView(
 	clock ui.Clock,
 	label string,
 	startedAt time.Time,
+	transcript *ui.CompactTranscript,
 ) (*ui.ActivitySpanView, error) {
 	if mode == RawHarnessOutput {
 		return nil, nil
 	}
-	view := ui.NewActivitySpanView(output, ui.DetectCaps(output), clock, ui.DefaultActivityTickerInterval)
+	view := ui.NewActivitySpanView(
+		output, ui.DetectCaps(output), clock, ui.DefaultActivityTickerInterval, ui.WithCompactTranscript(transcript),
+	)
 	if err := view.Start(label, startedAt); err != nil {
 		return nil, err
 	}
@@ -354,17 +359,18 @@ func finishStalledSessionRecoveryChild(
 }
 
 type activitySpanContext struct {
-	state     *runStateTracker
-	output    io.Writer
-	mode      HarnessOutputMode
-	clock     ui.Clock
-	iteration int
+	state      *runStateTracker
+	output     io.Writer
+	mode       HarnessOutputMode
+	clock      ui.Clock
+	iteration  int
+	transcript *ui.CompactTranscript
 }
 
 func newActivitySpanContext(options ImplementOptions, state *runStateTracker, iteration int) activitySpanContext {
 	return activitySpanContext{
 		state: state, output: options.Output, mode: harnessOutputMode(options.Verbose, options.Raw),
-		clock: options.Clock, iteration: iteration,
+		clock: options.Clock, iteration: iteration, transcript: options.CompactTranscript,
 	}
 }
 
@@ -375,7 +381,7 @@ func (spans activitySpanContext) run(
 	operation func() error,
 ) error {
 	span, err := startActivitySpan(
-		spans.state, spans.output, spans.mode, spans.clock, spans.iteration, activity, label,
+		spans.state, spans.output, spans.mode, spans.clock, spans.iteration, activity, label, spans.transcript,
 	)
 	if err != nil {
 		return err

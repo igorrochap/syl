@@ -181,6 +181,7 @@ func (terminal *virtualTerminal) eraseRowFromCursor() {
 
 func (terminal *virtualTerminal) lineFeed() {
 	terminal.row++
+	terminal.column = 0
 	terminal.pending = false
 	terminal.ensureRow()
 }
@@ -453,9 +454,198 @@ func assertRowsFit(t *testing.T, screen []string, width int) {
 
 const historyRow = "permanent history row"
 
-// assertScreenClearedForResize pins the trade-off accepted for #319: after
-// a resize the live region clears the visible screen, so earlier output is
-// gone and the frame starts on the top row.
+func newCompactTranscriptResizeHarness(t *testing.T, width int, kind terminalKind) (*resizeHarness, *CompactTranscript) {
+	t.Helper()
+	transcript := NewCompactTranscript()
+	harness := newResizeHarness(t, width, kind, WithCompactTranscript(transcript))
+	return harness, transcript
+}
+
+type compactTranscriptSeedOptions struct {
+	unicode                bool
+	placeLiveFrameAtBottom bool
+}
+
+func seedCompactTranscript(t *testing.T, harness *resizeHarness, transcript *CompactTranscript, options compactTranscriptSeedOptions) {
+	t.Helper()
+	started := harness.clock.Now()
+	if err := harness.span.Start("preparing worktree", started); err != nil {
+		t.Fatal(err)
+	}
+	if err := harness.span.End(started.Add(2900*time.Millisecond), activityChildOutcomeCompleted); err != nil {
+		t.Fatal(err)
+	}
+	harness.clock.now = started.Add(2900 * time.Millisecond)
+
+	caps := Caps{Color: true, Width: harness.terminal.width, Unicode: options.unicode}
+	renderer := NewWithCompactTranscript(harness.terminal, caps, transcript)
+	if err := renderer.Banner(Banner{
+		Title: "syl implement #329 — resize repaint",
+		Rows: []Field{
+			{Label: "implementer", Value: "codex"},
+			{Label: "reviewer", Value: "claude"},
+			{Label: "max iterations", Value: "3"},
+			{Label: "run artifacts", Value: ".syl/runs/329"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := renderer.Section("Implementer"); err != nil {
+		t.Fatal(err)
+	}
+
+	finishedAt := harness.clock.Now().Add(3 * time.Second)
+	if err := harness.span.Start("1/3 — finished preparation", finishedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := harness.span.SubagentStarted("child", "finished child activity", finishedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := harness.span.SubagentFinished("child", finishedAt.Add(1200*time.Millisecond), activityChildOutcomeCompleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := harness.span.End(finishedAt.Add(2*time.Second), activityChildOutcomeCompleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := renderer.ReviewVerdict(ReviewVerdict{
+		Status: "revise", Summary: strings.Repeat("a", 71) + " second summary row survives resizing",
+		Findings: []Finding{{Kind: "nit", Location: "activity span", Issue: "keep verdict lines in compact transcript"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	activeAt := finishedAt.Add(2 * time.Second)
+	harness.clock.now = activeAt
+	if options.placeLiveFrameAtBottom {
+		if _, err := harness.terminal.Write([]byte("shell prompt before Run\n")); err != nil {
+			t.Fatal(err)
+		}
+		for harness.terminal.row < harness.terminal.height-1 {
+			if _, err := harness.terminal.Write([]byte("\n")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := harness.span.Start("1/3 — implementing", activeAt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertCompactTranscriptScreen(t *testing.T, screen []string, transcript *CompactTranscript, width int, liveLabel string) {
+	t.Helper()
+	lines := transcript.render(liveActivityFrameWidth(width))
+	want := make([]string, len(lines))
+	for index, line := range lines {
+		want[index] = stripSGR(line)
+	}
+	if len(screen) != len(want)+1 {
+		t.Fatalf("screen rows = %q, want transcript rows %q followed by one live row", screen, want)
+	}
+	for index, row := range want {
+		if screen[index] != row {
+			t.Fatalf("transcript row %d = %q, want %q; screen = %q", index, screen[index], row, screen)
+		}
+	}
+	if !strings.Contains(screen[len(screen)-1], liveLabel) {
+		t.Fatalf("last row = %q, want live frame %q; screen = %q", screen[len(screen)-1], liveLabel, screen)
+	}
+	if got := countRowsContaining(screen, liveLabel); got != 1 {
+		t.Fatalf("live frame rows = %d, want 1; screen = %q", got, screen)
+	}
+	assertRowsFit(t, screen, width)
+}
+
+func assertCompactRepaintEscapes(t *testing.T, writes [][]byte) {
+	t.Helper()
+	if len(writes) != 1 {
+		t.Fatalf("repaint writes = %q, want one write", writes)
+	}
+	value := string(writes[0])
+	if !strings.Contains(value, clearScreenForRepaint) {
+		t.Fatalf("repaint = %q, want ESC[H ESC[J", value)
+	}
+	for _, forbidden := range []string{"\x1b[2J", "\x1b[3J"} {
+		if strings.Contains(value, forbidden) {
+			t.Fatalf("repaint = %q, must not contain %q", value, forbidden)
+		}
+	}
+}
+
+func TestActivitySpanRepaintsCompactTranscriptAfterFiveSettledResizes(t *testing.T) {
+	harness, transcript := newCompactTranscriptResizeHarness(t, 80, terminalKinds[0])
+	seedCompactTranscript(t, harness, transcript, compactTranscriptSeedOptions{unicode: true})
+
+	for _, width := range []int{45, 63, 38, 70, 34} {
+		harness.terminal.resize(width)
+		if writes := harness.redrawAfter(time.Millisecond); len(writes) != 0 {
+			t.Fatalf("first resize ticker at width %d writes = %q, want no bytes", width, writes)
+		}
+		writes := harness.redrawAfter(250 * time.Millisecond)
+		assertCompactRepaintEscapes(t, writes)
+		if !strings.Contains(string(writes[0]), "\x1b[1;38;2;125;211;252m") {
+			t.Fatalf("repaint = %q, want the original styled header line", writes[0])
+		}
+		screen := harness.terminal.screen()
+		assertCompactTranscriptScreen(t, screen, transcript, width, "1/3 — implementing")
+		if got := countRowsContaining(screen, "second summary"); got != 1 {
+			t.Fatalf("second summary rows = %d, want 1; screen = %q", got, screen)
+		}
+		if got := countRowsContaining(screen, "Implementer"); got != 1 {
+			t.Fatalf("Role rows = %d, want 1; screen = %q", got, screen)
+		}
+		if got := countRowsContaining(screen, "finished child activity"); got != 1 {
+			t.Fatalf("finished child rows = %d, want 1; screen = %q", got, screen)
+		}
+		if got := countRowsContaining(screen, "VERDICT: revise"); got != 1 {
+			t.Fatalf("review verdict rows = %d, want 1; screen = %q", got, screen)
+		}
+	}
+}
+
+func TestActivitySpanReturnedWidthRepaintsFrameAtBottomAfterReflow(t *testing.T) {
+	harness, transcript := newCompactTranscriptResizeHarness(t, 80, terminalKinds[0])
+	seedCompactTranscript(t, harness, transcript, compactTranscriptSeedOptions{unicode: true, placeLiveFrameAtBottom: true})
+	if harness.terminal.row != harness.terminal.height-1 {
+		t.Fatalf("initial live frame row = %d, want bottom row %d", harness.terminal.row, harness.terminal.height-1)
+	}
+
+	harness.terminal.resize(28)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("first narrow ticker writes = %q, want no bytes", writes)
+	}
+	harness.terminal.resize(80)
+	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("returned-width ticker writes = %q, want no bytes", writes)
+	}
+	if writes := harness.redrawAfter(249 * time.Millisecond); len(writes) != 0 {
+		t.Fatalf("ticker before settle writes = %q, want no bytes", writes)
+	}
+	writes := harness.redrawAfter(time.Millisecond)
+	assertCompactRepaintEscapes(t, writes)
+	if screen := harness.terminal.screen(); countRowsContaining(screen, "shell prompt before Run") != 0 {
+		t.Fatalf("screen after returned-width repaint = %q, want prompt and stale bottom frame erased", screen)
+	}
+	assertCompactTranscriptScreen(t, harness.terminal.screen(), transcript, 80, "1/3 — implementing")
+}
+
+func TestActivitySpanCompactTranscriptKeepsASCIIRoleGlyphFallback(t *testing.T) {
+	harness, transcript := newCompactTranscriptResizeHarness(t, 80, terminalKinds[0])
+	harness.span.mu.Lock()
+	harness.span.caps.Unicode = false
+	harness.span.mu.Unlock()
+	seedCompactTranscript(t, harness, transcript, compactTranscriptSeedOptions{})
+	harness.terminal.resize(40)
+	harness.redrawAfter(time.Millisecond)
+	writes := harness.redrawAfter(250 * time.Millisecond)
+	assertCompactRepaintEscapes(t, writes)
+	if got := countRowsContaining(harness.terminal.screen(), "* Implementer"); got != 1 {
+		t.Fatalf("ASCII Role rows = %d, want 1; screen = %q", got, harness.terminal.screen())
+	}
+	assertCompactTranscriptScreen(t, harness.terminal.screen(), transcript, 40, "1/3 — implementing")
+}
+
+// assertScreenClearedForResize checks the repaint when the test has no saved
+// compact transcript, so the live frame starts at the top row.
 func assertScreenClearedForResize(t *testing.T, screen []string) {
 	t.Helper()
 	if countRowsContaining(screen, historyRow) != 0 || len(screen) == 0 || !strings.Contains(screen[0], "1/5 — ") {
@@ -478,7 +668,7 @@ func eachTerminalKind(t *testing.T, test func(t *testing.T, kind terminalKind)) 
 	}
 }
 
-func TestActivitySpanRedrawsInPlaceAfterNarrowerResize(t *testing.T) {
+func TestActivitySpanRepaintsAfterNarrowerResize(t *testing.T) {
 	eachTerminalKind(t, func(t *testing.T, kind terminalKind) {
 		harness := newResizeHarness(t, 80, kind)
 		harness.start()
@@ -519,11 +709,9 @@ func TestActivitySpanWaitsForWidthToSettleBeforeRedrawing(t *testing.T) {
 	if len(writes) != 1 {
 		t.Fatalf("first settled ticker writes = %d, want one redraw", len(writes))
 	}
-	if strings.Contains(string(writes[0]), "\x1b[2J") {
-		t.Fatalf("settled return-to-original redraw = %q, want in-place redraw", writes[0])
-	}
+	assertCompactRepaintEscapes(t, writes)
 	after := activitySpanRow(t, harness.terminal.screen())
-	assertHistoryKept(t, harness.terminal.screen())
+	assertScreenClearedForResize(t, harness.terminal.screen())
 	if got := countRowsContaining(harness.terminal.screen(), "1/5 — implementing"); got != 1 {
 		t.Fatalf("live span rows = %d, want 1; screen = %q", got, harness.terminal.screen())
 	}
@@ -622,9 +810,7 @@ func TestActivitySpanDragWaitsForStableWidthOnReflowingTerminals(t *testing.T) {
 			if len(writes) != 1 {
 				t.Fatalf("first settled ticker writes = %d, want one redraw", len(writes))
 			}
-			if got := strings.Count(string(writes[0]), "\x1b[2J"); got != 1 {
-				t.Fatalf("settled resize clear count = %d, want 1; write = %q", got, writes[0])
-			}
+			assertCompactRepaintEscapes(t, writes)
 			screen := harness.terminal.screen()
 			if len(screen) != 1 || countRowsContaining(screen, "1/5 — implementing") != 1 {
 				t.Fatalf("screen after settled resize = %q, want exactly one live span row", screen)
@@ -851,7 +1037,7 @@ func TestActivitySpanShowsFullLabelAfterWiderResize(t *testing.T) {
 	})
 }
 
-func TestActivitySpanRedrawsMultiRowFrameInPlaceAfterResize(t *testing.T) {
+func TestActivitySpanRepaintsMultiRowFrameAfterResize(t *testing.T) {
 	eachTerminalKind(t, func(t *testing.T, kind terminalKind) {
 		harness := newResizeHarness(t, 90, kind)
 		harness.start()
@@ -968,7 +1154,7 @@ func TestActivitySpanRendersUntruncatedWhenNoSizeIsKnown(t *testing.T) {
 	}
 }
 
-func TestActivitySpanRedrawsInPlaceWhenTerminalReflowsBeforeReportingSize(t *testing.T) {
+func TestActivitySpanRepaintsWhenTerminalReflowsBeforeReportingSize(t *testing.T) {
 	eachTerminalKind(t, func(t *testing.T, kind terminalKind) {
 		harness := newResizeHarness(t, 90, kind)
 		harness.start()

@@ -112,7 +112,19 @@ func (r *Renderer) writeUnwrappedLines(lines []outputLine) error {
 		builder.WriteString(line.style.Render(line.text))
 		builder.WriteByte('\n')
 	}
-	return writeString(r.output, builder.String())
+	if err := writeString(r.output, builder.String()); err != nil {
+		return err
+	}
+	if r.transcript != nil {
+		var transcriptLines []outputLine
+		for _, line := range lines {
+			for _, physicalLine := range splitTerminalLine(line.text, r.caps.Width) {
+				transcriptLines = append(transcriptLines, outputLine{text: physicalLine, style: line.style})
+			}
+		}
+		r.transcript.record(transcriptLines)
+	}
+	return nil
 }
 
 func rendererOutputAtLineStart(output interface{}) bool {

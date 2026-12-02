@@ -76,6 +76,7 @@ type ReviewOptions struct {
 	Git                  GitRunner
 	IdentificationBanner func() error
 	Clock                ui.Clock
+	CompactTranscript    *ui.CompactTranscript
 }
 
 type reviewPreparation struct {
@@ -148,7 +149,7 @@ func completeStandaloneReview(ctx context.Context, options ReviewOptions, prepar
 	}
 	reviewVerdict := run.review.Verdict
 	if !options.Raw {
-		renderer := ui.New(options.Output, ui.DetectCaps(options.Output))
+		renderer := ui.NewWithCompactTranscript(options.Output, ui.DetectCaps(options.Output), options.CompactTranscript)
 		if err := renderer.ReviewVerdict(ui.ReviewVerdict{
 			Status: string(reviewVerdict.Status), Summary: reviewVerdict.Summary, Findings: toUIFindings(reviewVerdict.Findings),
 		}); err != nil {
@@ -215,12 +216,12 @@ func runStandaloneReview(ctx context.Context, options ReviewOptions, preparation
 	preparation.runState.setIteration(1)
 	mode := harnessOutputMode(options.Verbose, options.Raw)
 	if mode != RawHarnessOutput {
-		if err := writeRoleSection(options.Output, "Reviewer"); err != nil {
+		if err := writeRoleSection(options.Output, "Reviewer", options.CompactTranscript); err != nil {
 			return standaloneReviewRun{}, fmt.Errorf("write review role: %w", err)
 		}
 	}
 	span, err := startActivitySpan(
-		preparation.runState, options.Output, mode, options.Clock, 0, runrecord.Reviewing, "reviewing",
+		preparation.runState, options.Output, mode, options.Clock, 0, runrecord.Reviewing, "reviewing", options.CompactTranscript,
 	)
 	if err != nil {
 		return standaloneReviewRun{}, err
