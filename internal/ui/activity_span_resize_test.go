@@ -535,8 +535,9 @@ func TestActivitySpanWaitsForWidthToSettleBeforeRedrawing(t *testing.T) {
 	}
 }
 
-func TestActivitySpanKeepsResizePauseAcrossQuestionFrameReset(t *testing.T) {
+func TestActivitySpanElapsedAfterQuestionIncludesResizeSettle(t *testing.T) {
 	harness := newResizeHarness(t, 120, terminalKinds[0])
+	started := harness.clock.Now()
 	harness.start()
 	harness.redrawAfter(100 * time.Millisecond)
 	harness.terminal.resize(119)
@@ -555,16 +556,19 @@ func TestActivitySpanKeepsResizePauseAcrossQuestionFrameReset(t *testing.T) {
 		t.Fatalf("ResumeAfterQuestion() error = %v", err)
 	}
 	row := liveActivitySpanRow(t, harness.terminal.screen())
-	if !strings.Contains(row, "(0.2s)") {
-		t.Fatalf("live span after question = %q, want elapsed time to exclude settled resize pause", row)
+	want := "(" + formatElapsed(harness.clock.Now().Sub(started)) + ")"
+	if !strings.Contains(row, want) {
+		t.Fatalf("live span after question = %q, want wall-clock elapsed %s", row, want)
 	}
 }
 
-func TestActivitySpanEndAndChildTimersKeepResizePause(t *testing.T) {
+func TestActivitySpanEndAndChildTimersIncludeResizeSettle(t *testing.T) {
 	harness := newResizeHarness(t, 120, terminalKinds[0])
+	started := harness.clock.Now()
 	harness.start()
 	harness.redrawAfter(100 * time.Millisecond)
-	if err := harness.span.SubagentStarted("child", "Child timer", harness.clock.Now()); err != nil {
+	childStarted := harness.clock.Now()
+	if err := harness.span.SubagentStarted("child", "Child timer", childStarted); err != nil {
 		t.Fatal(err)
 	}
 	harness.terminal.resize(119)
@@ -573,21 +577,23 @@ func TestActivitySpanEndAndChildTimersKeepResizePause(t *testing.T) {
 	harness.redrawAfter(100 * time.Millisecond)
 	harness.redrawAfter(250 * time.Millisecond)
 
+	parentElapsed := formatElapsed(harness.clock.Now().Sub(started))
+	childElapsed := formatElapsed(harness.clock.Now().Sub(childStarted))
 	liveScreen := harness.terminal.screen()
-	if !strings.Contains(activitySpanRow(t, liveScreen), "(0.2s)") {
-		t.Fatalf("live parent row = %q, want 0.2s after the resize pause", activitySpanRow(t, liveScreen))
+	if !strings.Contains(activitySpanRow(t, liveScreen), "("+parentElapsed+")") {
+		t.Fatalf("live parent row = %q, want wall-clock elapsed %s", activitySpanRow(t, liveScreen), parentElapsed)
 	}
-	if rowIndexContaining(liveScreen, "Child timer (0.1s)") < 0 {
-		t.Fatalf("live children after resize pause = %q, want child elapsed time of 0.1s", liveScreen)
+	if rowIndexContaining(liveScreen, "Child timer ("+childElapsed+")") < 0 {
+		t.Fatalf("live children = %q, want wall-clock child elapsed %s", liveScreen, childElapsed)
 	}
 
 	harness.end()
 	permanentScreen := harness.terminal.screen()
-	if rowIndexContaining(permanentScreen, "1/5 — implementing the resize-aware live region (0.2s)") < 0 {
-		t.Fatalf("permanent parent line = %q, want the same paused elapsed time as the live row", permanentScreen)
+	if rowIndexContaining(permanentScreen, resizeSpanLabel+" ("+parentElapsed+")") < 0 {
+		t.Fatalf("permanent parent line = %q, want ended - started = %s", permanentScreen, parentElapsed)
 	}
-	if rowIndexContaining(permanentScreen, "- Child timer (0.1s)") < 0 {
-		t.Fatalf("permanent child line = %q, want the same paused elapsed time as the live row", permanentScreen)
+	if rowIndexContaining(permanentScreen, "- Child timer ("+childElapsed+")") < 0 {
+		t.Fatalf("permanent child line = %q, want ended - started = %s", permanentScreen, childElapsed)
 	}
 }
 
@@ -730,6 +736,7 @@ func TestActivitySpanAnchoredWidthBounceRedrawsAtAnchorAfterSettle(t *testing.T)
 
 func TestActivitySpanAnchoredSettledResizeUsesPostResizeFallback(t *testing.T) {
 	harness := newAnchoredResizeHarness(t, terminalKinds[2])
+	started := harness.clock.Now()
 	harness.terminal.resize(80)
 	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
 		t.Fatalf("first unsettled anchored ticker writes = %q, want no bytes", writes)
@@ -740,7 +747,7 @@ func TestActivitySpanAnchoredSettledResizeUsesPostResizeFallback(t *testing.T) {
 	harness.end()
 	screen := harness.terminal.screen()
 	proseRow := rowIndexContaining(screen, "anchored prose")
-	outcomeRow := rowIndexContaining(screen, "1/5 — implementing the resize-aware live region (0.1s)")
+	outcomeRow := rowIndexContaining(screen, resizeSpanLabel+" ("+formatElapsed(harness.clock.Now().Sub(started))+")")
 	if proseRow < 0 || outcomeRow <= proseRow {
 		t.Fatalf("screen after anchored resize fallback = %q, want permanent span line below prose", screen)
 	}
@@ -749,6 +756,7 @@ func TestActivitySpanAnchoredSettledResizeUsesPostResizeFallback(t *testing.T) {
 
 func TestActivitySpanAnchoredOutputDuringResizeBounceUsesFallback(t *testing.T) {
 	harness := newAnchoredResizeHarness(t, terminalKinds[0])
+	started := harness.clock.Now()
 	harness.terminal.resize(89)
 	if writes := harness.redrawAfter(100 * time.Millisecond); len(writes) != 0 {
 		t.Fatalf("first unsettled anchored ticker writes = %q, want no bytes", writes)
@@ -764,7 +772,7 @@ func TestActivitySpanAnchoredOutputDuringResizeBounceUsesFallback(t *testing.T) 
 	harness.end()
 	screen := harness.terminal.screen()
 	proseRow := rowIndexContaining(screen, "output recorded during resize")
-	outcomeRow := rowIndexContaining(screen, "1/5 — implementing the resize-aware live region (0.1s)")
+	outcomeRow := rowIndexContaining(screen, resizeSpanLabel+" ("+formatElapsed(harness.clock.Now().Sub(started))+")")
 	if proseRow < 0 || outcomeRow <= proseRow {
 		t.Fatalf("screen after anchored output fallback = %q, want permanent span line below recorded output", screen)
 	}

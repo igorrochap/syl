@@ -135,7 +135,7 @@ func TestActivitySpanViewKeepsFinishedChildrenAndPrintsFinalTree(t *testing.T) {
 		{id: "standards", label: "Standards review", gist: "Read internal/ui/stream.go", started: started},
 		{id: "spec", label: "Spec review", started: started.Add(10 * time.Second), ended: started.Add(2 * time.Minute), outcome: activityChildOutcomeCompleted},
 	}
-	live := renderActivitySpanFrame("1/5 — reviewing", "", 2*time.Minute+31*time.Second, 4, 100, children, nil, clock.Now())
+	live := renderActivitySpanFrame("1/5 — reviewing", "", 2*time.Minute+31*time.Second, 4, 100, children, clock.Now())
 	wantLive := []string{
 		"⠼ 1/5 — reviewing (2m31s)",
 		"    ⠼ Standards review — Read internal/ui/stream.go (2m31s)",
@@ -155,7 +155,7 @@ func TestActivitySpanViewKeepsFinishedChildrenAndPrintsFinalTree(t *testing.T) {
 	}
 	children[0].ended = ended
 	children[0].outcome = activityChildOutcomeCompleted
-	permanent := permanentActivitySpanLines("1/5 — reviewing", started, ended, activityChildOutcomeCompleted, children, nil)
+	permanent := permanentActivitySpanLines("1/5 — reviewing", started, ended, activityChildOutcomeCompleted, children)
 	wantPermanent := []string{
 		"1/5 — reviewing (3m02s)",
 		"    - Standards review (3m02s)",
@@ -179,7 +179,7 @@ func TestActivitySpanLiveRegionCollapsesFinishedChildren(t *testing.T) {
 		{id: "d", label: "Open D", gist: "Read file.go", started: started},
 		{id: "e", label: "Open E", started: started},
 	}
-	got := renderActivitySpanFrame("reviewing", "", time.Second, 0, 80, children, nil, started.Add(5*time.Second))
+	got := renderActivitySpanFrame("reviewing", "", time.Second, 0, 80, children, started.Add(5*time.Second))
 	want := []string{
 		"⠋ reviewing (1.0s)",
 		"    ⠋ Open D — Read file.go (5.0s)",
@@ -227,7 +227,7 @@ func TestActivitySpanPermanentBlockIncludesCollapsedChildren(t *testing.T) {
 			children[index].outcome = activityChildOutcomeCompleted
 		}
 	}
-	permanent := permanentActivitySpanLines("reviewing", started, started.Add(20*time.Second), activityChildOutcomeCompleted, children, nil)
+	permanent := permanentActivitySpanLines("reviewing", started, started.Add(20*time.Second), activityChildOutcomeCompleted, children)
 	wantPermanent := []string{
 		"reviewing (20.0s)",
 		"    - Done A (1.0s)",
