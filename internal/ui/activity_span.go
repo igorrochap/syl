@@ -21,7 +21,11 @@ const (
 	activitySpanOutcomeRed        = "red"
 )
 
-const activitySpanResizeSettleWindow = 250 * time.Millisecond
+const (
+	activitySpanResizeSettleWindow   = 250 * time.Millisecond
+	activitySpanBoundarySettleCap    = time.Second
+	activitySpanBoundaryPollInterval = 10 * time.Millisecond
+)
 
 type activitySpanChild struct {
 	id      string
@@ -65,6 +69,20 @@ type resizeSettle struct {
 	candidateSince   time.Time
 	anchorOutputSeen bool
 	repaint          bool
+}
+
+type boundaryResizeWait struct {
+	pending  bool
+	settled  bool
+	timedOut bool
+}
+
+type terminalSpanFinish struct {
+	width      int
+	anchored   bool
+	anchor     anchoredSpanEnd
+	resized    bool
+	resizeWait boundaryResizeWait
 }
 
 func (settle *resizeSettle) resetPending() {
@@ -359,18 +377,40 @@ func (view *ActivitySpanView) Pause() {
 		return
 	}
 	view.refreshTerminalSizeLocked()
-	firstPause := !view.anchored
+	if view.anchored {
+		view.paused = true
+		view.mu.Unlock()
+		return
+	}
 	view.paused = true
-	if firstPause {
-		view.anchored = true
-		view.rowsBelow = max(1, view.renderedRows)
-		view.outputColumn = 0
-		view.anchorVisible = view.caps.Width > 0 && view.caps.Height > view.rowsBelow
-	}
 	view.mu.Unlock()
-	if firstPause {
-		view.recordWriteError(view.writeTerminal("\n"))
+
+	settle := view.waitForBoundaryResizeSettle()
+	if settle.settled {
+		view.drawSettledFrameForPause()
 	}
+	view.mu.Lock()
+	if settle.timedOut {
+		view.markAnchorResizedLocked()
+	}
+	view.anchorLiveRegionLocked(!settle.timedOut)
+	view.mu.Unlock()
+	view.recordWriteError(view.writeTerminal("\n"))
+}
+
+func (view *ActivitySpanView) anchorLiveRegionLocked(canAddress bool) {
+	view.anchored = true
+	view.rowsBelow = max(1, view.renderedRows)
+	view.outputColumn = 0
+	view.anchorVisible = canAddress && view.caps.Width > 0 && view.caps.Height > view.rowsBelow
+}
+
+func (view *ActivitySpanView) drawSettledFrameForPause() {
+	view.mu.Lock()
+	view.refreshTerminalSizeLocked()
+	frame := view.nextLiveFrameLocked(view.clock.Now())
+	view.mu.Unlock()
+	view.drawLiveFrame(frame)
 }
 
 // PauseForQuestion clears the live frame and leaves a static Role label before
@@ -390,14 +430,41 @@ func (view *ActivitySpanView) PauseForQuestion() error {
 		view.mu.Unlock()
 		return nil
 	}
-	if view.anchored && (view.anchorResizeDetected || view.terminalSizeChangedUnderFrameLocked()) {
-		return view.pauseForQuestionAfterAnchorResizeLocked()
+	view.mu.Unlock()
+
+	settle := view.waitForBoundaryResizeSettle()
+	view.mu.Lock()
+	view.refreshTerminalSizeLocked()
+	if view.anchored {
+		anchorNeedsFallback := settle.timedOut || view.anchorResizeDetected || view.terminalSizeChangedUnderFrameLocked()
+		if anchorNeedsFallback {
+			return view.pauseForQuestionAfterAnchorResizeLocked()
+		}
+		// Preserve verbose output that the compact transcript does not retain.
+		return view.pauseForQuestionInPlaceLocked()
+	}
+	if settle.timedOut {
+		return view.pauseForQuestionBelowOldFrameLocked()
+	}
+	if settle.settled {
+		return view.pauseForQuestionAfterSettledResizeLocked()
 	}
 	return view.pauseForQuestionInPlaceLocked()
 }
 
-// pauseForQuestionAfterAnchorResizeLocked writes below the output because
-// reflow has made the anchored row counts unsafe.
+func (view *ActivitySpanView) pauseForQuestionBelowOldFrameLocked() error {
+	label := truncateActivityLine(view.label, view.caps.Width)
+	return view.writeQuestionReplacementLocked("\r\n" + label + "\n")
+}
+
+func (view *ActivitySpanView) pauseForQuestionAfterSettledResizeLocked() error {
+	label := truncateActivityLine(view.label, view.caps.Width)
+	value := view.repaintCompactTranscript(view.caps.Width, []string{label})
+	return view.writeQuestionReplacementLocked(value)
+}
+
+// pauseForQuestionAfterAnchorResizeLocked writes below verbose output because
+// that output is not part of the compact transcript.
 func (view *ActivitySpanView) pauseForQuestionAfterAnchorResizeLocked() error {
 	view.markAnchorResizedLocked()
 	label := truncateActivityLine(view.label, view.caps.Width)
@@ -405,23 +472,14 @@ func (view *ActivitySpanView) pauseForQuestionAfterAnchorResizeLocked() error {
 	if view.outputColumn != 0 {
 		lineBreak = "\r\n"
 	}
-	view.mu.Unlock()
-	if err := view.writeTerminal(lineBreak + label + "\n"); err != nil {
-		return err
-	}
-	view.mu.Lock()
-	view.resetLiveRegionLocked()
-	view.mu.Unlock()
-	return nil
+	return view.writeQuestionReplacementLocked(lineBreak + label + "\n")
 }
 
-// pauseForQuestionInPlaceLocked clears the current frame with its known rows.
 func (view *ActivitySpanView) pauseForQuestionInPlaceLocked() error {
 	label := view.label
 	renderedRows := max(1, view.renderedRows)
 	anchored := view.anchored
 	rowsBelow := view.rowsBelow
-	view.mu.Unlock()
 
 	start := renderedRows - 1
 	if anchored {
@@ -431,14 +489,22 @@ func (view *ActivitySpanView) pauseForQuestionInPlaceLocked() error {
 	for range max(0, renderedRows-1) {
 		value += "\r\x1b[K\n"
 	}
+	return view.writeQuestionReplacementLocked(value)
+}
+
+func (view *ActivitySpanView) writeQuestionReplacementLocked(value string) error {
+	view.mu.Unlock()
 	if err := view.writeTerminal(value); err != nil {
 		return err
 	}
-
 	view.mu.Lock()
 	view.resetLiveRegionLocked()
 	view.mu.Unlock()
 	return nil
+}
+
+func (view *ActivitySpanView) repaintCompactTranscript(width int, lines []string) string {
+	return view.transcript.repaint(width, lines) + "\r\n"
 }
 
 // Resume redraws the live region after verbose output.
@@ -536,12 +602,13 @@ func (view *ActivitySpanView) finishTerminalSpan(stopCh chan struct{}, doneCh ch
 	view.renderMu.Lock()
 	defer view.renderMu.Unlock()
 
+	settle := view.waitForBoundaryResizeSettle()
 	view.mu.Lock()
 	view.refreshTerminalSizeLocked()
 	caps := view.caps
 	anchored := view.anchored
 	sizeChanged := view.terminalSizeChangedUnderFrameLocked()
-	if anchored && sizeChanged {
+	if anchored && (sizeChanged || settle.timedOut) {
 		view.markAnchorResizedLocked()
 	}
 	anchoredEnd := anchoredSpanEnd{
@@ -559,17 +626,43 @@ func (view *ActivitySpanView) finishTerminalSpan(stopCh chan struct{}, doneCh ch
 	if caps.Color {
 		lines = styleActivitySpanFrame(lines, 0, finishedActivitySpanStyle(label, outcome))
 	}
-	if !anchored {
-		view.finishUnanchoredTerminalSpan(lines, anchoredEnd.renderedRows, resized)
-	} else {
-		view.finishAnchoredTerminalSpan(lines, anchoredEnd)
+	finish := terminalSpanFinish{
+		width: caps.Width, anchored: anchored, anchor: anchoredEnd, resized: resized, resizeWait: settle,
 	}
+	view.finishTerminalSpanOutput(lines, finish)
 	view.mu.Lock()
 	writeErr := view.writeErr
 	view.mu.Unlock()
 	if writeErr == nil {
 		view.transcript.record(transcriptLines)
 	}
+}
+
+func (view *ActivitySpanView) finishTerminalSpanOutput(lines []string, finish terminalSpanFinish) {
+	if finish.anchored {
+		// Anchored verbose output is not in the compact transcript; keep it visible.
+		view.finishAnchoredTerminalSpan(lines, finish.anchor)
+		return
+	}
+	if finish.resizeWait.timedOut {
+		view.finishUnanchoredResizeTimeout(lines)
+		return
+	}
+	if finish.resizeWait.settled {
+		view.finishUnanchoredResizeSettle(lines, finish.width)
+		return
+	}
+	view.finishUnanchoredTerminalSpan(lines, finish.anchor.renderedRows, finish.resized)
+}
+
+func (view *ActivitySpanView) finishUnanchoredResizeSettle(lines []string, width int) {
+	value := view.repaintCompactTranscript(width, lines)
+	view.recordWriteError(view.writeTerminal(value))
+}
+
+func (view *ActivitySpanView) finishUnanchoredResizeTimeout(lines []string) {
+	value := "\r\n" + strings.Join(lines, "\r\n") + "\r\n"
+	view.recordWriteError(view.writeTerminal(value))
 }
 
 func (view *ActivitySpanView) finishUnanchoredTerminalSpan(lines []string, renderedRows int, resized bool) {
@@ -723,6 +816,86 @@ func (view *ActivitySpanView) waitForResizeSettleLocked(now time.Time) bool {
 	}
 	view.finishResizeSettleLocked()
 	return false
+}
+
+// waitForBoundaryResizeSettle serializes a boundary write against terminal
+// reflow. The ticker supplies Clock time so tests can drive the full wait.
+func (view *ActivitySpanView) waitForBoundaryResizeSettle() boundaryResizeWait {
+	status, waitStarted := view.startBoundaryResizeWait()
+	if !status.pending {
+		return status
+	}
+
+	ticker := view.clock.NewTicker(activitySpanBoundaryPollInterval)
+	defer ticker.Stop()
+	tickerEvents := ticker.C()
+	for {
+		if _, open := <-tickerEvents; !open {
+			return boundaryResizeWait{timedOut: true}
+		}
+		status = view.checkBoundaryResizeSettle(waitStarted)
+		if !status.pending {
+			return status
+		}
+	}
+}
+
+func (view *ActivitySpanView) startBoundaryResizeWait() (boundaryResizeWait, time.Time) {
+	view.mu.Lock()
+	if view.renderedRows == 0 {
+		view.mu.Unlock()
+		return boundaryResizeWait{}, time.Time{}
+	}
+	view.refreshTerminalSizeLocked()
+	waitStarted := view.clock.Now()
+	resizePending := view.resizeSettle.unsettled
+	if !resizePending {
+		resizePending = view.liveGeometryChangedLocked()
+	}
+	if !resizePending {
+		view.mu.Unlock()
+		return boundaryResizeWait{}, waitStarted
+	}
+	candidateChanged := view.updateBoundaryResizeCandidateLocked(waitStarted)
+	candidateStable := !candidateChanged
+	settleWindowElapsed := waitStarted.Sub(view.resizeSettle.candidateSince) >= activitySpanResizeSettleWindow
+	settledAtCall := candidateStable && settleWindowElapsed
+	if settledAtCall {
+		view.finishResizeSettleLocked()
+		view.mu.Unlock()
+		return boundaryResizeWait{settled: true}, waitStarted
+	}
+	view.mu.Unlock()
+	return boundaryResizeWait{pending: true}, waitStarted
+}
+
+func (view *ActivitySpanView) checkBoundaryResizeSettle(waitStarted time.Time) boundaryResizeWait {
+	view.mu.Lock()
+	view.refreshTerminalSizeLocked()
+	now := view.clock.Now()
+	view.updateBoundaryResizeCandidateLocked(now)
+	settled := now.Sub(view.resizeSettle.candidateSince) >= activitySpanResizeSettleWindow
+	capped := now.Sub(waitStarted) >= activitySpanBoundarySettleCap
+	if capped {
+		view.mu.Unlock()
+		return boundaryResizeWait{timedOut: true}
+	}
+	if settled {
+		view.finishResizeSettleLocked()
+		view.mu.Unlock()
+		return boundaryResizeWait{settled: true}
+	}
+	view.mu.Unlock()
+	return boundaryResizeWait{pending: true}
+}
+
+func (view *ActivitySpanView) updateBoundaryResizeCandidateLocked(now time.Time) bool {
+	candidateChanged := view.resizeSettle.unsettled && view.resizeCandidateChangedLocked()
+	if !view.resizeSettle.unsettled || candidateChanged {
+		view.resizeSettle.unsettled = true
+		view.setResizeCandidateLocked(now)
+	}
+	return candidateChanged
 }
 
 func (view *ActivitySpanView) startResizeSettleLocked(now time.Time) bool {
