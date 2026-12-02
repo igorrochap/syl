@@ -294,7 +294,7 @@ func TestActivitySpanViewRedrawsThenLeavesPermanentTerminalLine(t *testing.T) {
 	if !strings.HasSuffix(got, "\x1b[1A\r\x1b[K1/2 — implementing (4.1s)\n\r\x1b[K") {
 		t.Fatalf("terminal output = %q, want permanent duration line after clearing live region", got)
 	}
-	if !strings.Contains(got, "\n\r\x1b[K  └ Bash — a very long tool gis…") {
+	if !strings.Contains(got, "\n\r\x1b[K  └ Bash — a very long tool gi…") {
 		t.Fatalf("terminal output = %q, want the truncated tool gist below the Activity label", got)
 	}
 	visible := stripANSI(strings.ReplaceAll(got, "\r", "\n"))

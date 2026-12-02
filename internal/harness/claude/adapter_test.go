@@ -739,7 +739,9 @@ printf '\033]9;Claude is waiting for your input\007'
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = 750 * time.Millisecond
+	// The limit exceeds each transcript entry gap but stays below the full
+	// 1.2-second sequence, so missing timer resets still fail this test.
+	adapter.noProgressLimit = 1150 * time.Millisecond
 
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
@@ -1342,7 +1344,8 @@ printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":
 while :; do sleep 0.05; done
 `, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = time.Second
+	// Give the test double time to create its subagent transcript under coverage.
+	adapter.noProgressLimit = 5 * time.Second
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
 		Completion: harness.CompletionReviewVerdict,
@@ -1524,6 +1527,9 @@ printf '\033]9;Claude is waiting for your input\007'
 while :; do :; done
 `, pidPath, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
+	// This test checks the SIGTERM/SIGKILL path; leave time for the PTY child
+	// to start under coverage instrumentation before the no-progress guard fires.
+	adapter.noProgressLimit = 30 * time.Second
 	adapter.terminateWait = 100 * time.Millisecond
 
 	stream, err := adapter.Run(context.Background(), harness.Request{
