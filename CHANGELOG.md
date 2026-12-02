@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v1.54.1 (2026-12-02)
+
+### Bug Fixes
+
+- **ui**: Keep activity span elapsed times on the wall clock
+  ([#330](https://github.com/igorrochap/syl/pull/330),
+  [`410a9ae`](https://github.com/igorrochap/syl/commit/410a9aec22a97ec4c9b47b01b49656da192eb7e6))
+
+- **ui**: Wait for terminal size to settle before redrawing activity span
+  ([#330](https://github.com/igorrochap/syl/pull/330),
+  [`410a9ae`](https://github.com/igorrochap/syl/commit/410a9aec22a97ec4c9b47b01b49656da192eb7e6))
+
+
 ## v1.54.0 (2026-11-29)
 
 ### Features
