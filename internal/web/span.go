@@ -87,6 +87,14 @@ func (s *Server) buildSpanPanel(runDir string, details readmodel.ActivitySpanDet
 		return buildPreparationSpanPanel(runDir, details.Metadata, data)
 	case runrecord.Gating:
 		return buildGateSpanPanel(runDir, start, data)
+	default:
+		return buildFinalizedSpanPanel(details, data)
+	}
+}
+
+func buildFinalizedSpanPanel(details readmodel.ActivitySpanDetails, data spanPanelData) (spanPanelData, error) {
+	start, end := details.Start, details.End
+	switch start.Activity {
 	case runrecord.Committing:
 		data.ContentLabel = "Commit"
 		if end != nil {
@@ -260,11 +268,22 @@ func validSpanID(spanID string) bool {
 		return false
 	}
 	for _, character := range spanID {
-		isLetter := character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
-		isDigit := character >= '0' && character <= '9'
-		if !isLetter && !isDigit && character != '-' && character != '_' {
+		if !spanIDCharacterAllowed(character) {
 			return false
 		}
 	}
 	return true
+}
+
+func spanIDCharacterAllowed(character rune) bool {
+	if character == '-' || character == '_' {
+		return true
+	}
+	return isASCIIAlphaNumeric(character)
+}
+
+func isASCIIAlphaNumeric(character rune) bool {
+	return character >= 'a' && character <= 'z' ||
+		character >= 'A' && character <= 'Z' ||
+		character >= '0' && character <= '9'
 }
