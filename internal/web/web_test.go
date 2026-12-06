@@ -24,6 +24,7 @@ import (
 	"github.com/igorrochap/syl/internal/readmodel"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/sylhome"
+	"github.com/igorrochap/syl/internal/testutil"
 	"github.com/igorrochap/syl/internal/usage"
 	"github.com/igorrochap/syl/internal/web"
 )
@@ -505,6 +506,140 @@ func TestRunPageShowsPublicationOutcomes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRunPageShowsActivitySpansInTheirSections(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "20260920T195033.518469000Z-173")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Date(2026, time.September, 20, 19, 50, 0, 0, time.UTC)
+	endedAt := startedAt.Add(time.Minute)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Approved, Iteration: 1, MaxIterations: 1,
+		StartedAt: startedAt, EndedAt: &endedAt, Kind: runrecord.Implement, TicketRef: "#173",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/activity-spans\nPublish on approve: true\n")
+	writeWebArtifact(t, runDir, "sessions.txt", "iteration 1 implement: implement-session\niteration 1 review: review-session\n")
+	writeWebArtifact(t, runDir, "summary.txt", "Iterations: 1\nFinal verdict: approve\nSummary: Ready\nPublication: published\nPull request: https://example.com/pull/173\nDiff stat:\n")
+	writeWebArtifact(t, runDir, "iteration-01-verdict.txt", "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n- [blocking] file.go:1 — Fix this\n")
+	writeWebArtifact(t, runDir, "activities.jsonl", strings.TrimSpace(`
+{"type":"start","span_id":"span-setup","activity":"preparing","iteration":"","label":"preparing worktree","started_at":"2026-09-20T19:50:00Z"}
+{"type":"end","span_id":"span-setup","ended_at":"2026-09-20T19:50:02Z","outcome":"completed"}
+{"type":"start","span_id":"span-implement","activity":"implementing","iteration":"1","label":"implementing","started_at":"2026-09-20T19:50:03Z"}
+{"type":"end","span_id":"span-implement","ended_at":"2026-09-20T19:50:13Z","outcome":"completed"}
+{"type":"start","span_id":"span-gates","parent_span_id":"span-implement","activity":"gating","iteration":"1","label":"running Gates","started_at":"2026-09-20T19:50:05Z"}
+{"type":"end","span_id":"span-gates","ended_at":"2026-09-20T19:50:07Z","outcome":"green"}
+{"type":"start","span_id":"span-review","activity":"reviewing","iteration":"1","label":"reviewing","started_at":"2026-09-20T19:50:14Z"}
+{"type":"end","span_id":"span-review","ended_at":"2026-09-20T19:50:19Z","outcome":"completed"}
+{"type":"start","span_id":"span-commit","activity":"committing","iteration":"1","label":"committing","started_at":"2026-09-20T19:50:20Z"}
+{"type":"end","span_id":"span-commit","ended_at":"2026-09-20T19:50:21Z","outcome":"completed"}
+{"type":"start","span_id":"span-push","activity":"pushing","iteration":"1","label":"pushing","started_at":"2026-09-20T19:50:21Z"}
+{"type":"end","span_id":"span-push","ended_at":"2026-09-20T19:50:22Z","outcome":"completed"}
+{"type":"start","span_id":"span-pr","activity":"publishing","iteration":"1","label":"opening PR","started_at":"2026-09-20T19:50:22Z"}
+{"type":"end","span_id":"span-pr","ended_at":"2026-09-20T19:50:24Z","outcome":"completed"}
+`)+"\n")
+
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := serveRun(t, server.Handler(), runDir, "/runs")
+	setup := strings.Index(body, `<h2 id="setup-heading">Setup</h2>`)
+	iterations := strings.Index(body, `<h2 id="iterations-heading">Iterations</h2>`)
+	publication := strings.Index(body, `<h2 id="publication-heading">Publication</h2>`)
+	if setup < 0 || iterations < 0 || setup > iterations || publication < 0 {
+		t.Fatalf("Setup, Publication, and Iterations sections are not in the expected order: %s", body)
+	}
+	for _, want := range []string{
+		"preparing worktree", "running Gates", "opening PR", "1m", "10s", "2s",
+		`id="activity-span-span-setup"`, `id="activity-span-span-implement"`,
+		`id="activity-span-span-gates"`, `id="activity-span-span-pr"`,
+		`<span class="status-pill green" data-span-field="outcome" data-span-status="green">green</span>`,
+		`<span class="status-pill completed" data-span-field="outcome" data-span-status="completed">completed</span>`,
+		`<div class="activity-span-children"><div class="activity-span-list">`,
+		`<div class="verdict-card green">`, "Fix this",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Run page is missing %q", want)
+		}
+	}
+	role := strings.Index(body, `<div class="role-row"><span class="role-name">implement</span>`)
+	parent := strings.Index(body, `id="activity-span-span-implement"`)
+	verdictCard := strings.Index(body, `<div class="verdict-card green">`)
+	if role < 0 || parent < 0 || verdictCard < 0 || role >= parent || parent >= verdictCard {
+		t.Fatalf("iteration span is not between its Role row and Verdict card: %s", body)
+	}
+}
+
+func TestRunPageShowsInterruptedActivityAndLeavesRunDirectoryUnchanged(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "interrupted-173")
+	transcriptPath := filepath.Join(runDir, "spans", "span-open.transcript")
+	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Implementing, Iteration: 1, MaxIterations: 1,
+		PID: testDeadPID, Hostname: testHostname(t), StartedAt: startedAt,
+		Kind: runrecord.Implement, TicketRef: "#173",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/activity-spans\n")
+	writeWebArtifact(t, runDir, "sessions.txt", "iteration 1 implement: implement-session\n")
+	writeWebArtifact(t, runDir, "activities.jsonl", `{"type":"start","span_id":"span-open","activity":"implementing","iteration":"1","label":"implementing","transcript_path":"spans/span-open.transcript","started_at":"`+startedAt.Format(time.RFC3339)+`"}`+"\n")
+	writeWebArtifact(t, filepath.Dir(transcriptPath), filepath.Base(transcriptPath), "last transcript output\n")
+	lastWrite := startedAt.Add(time.Minute)
+	if err := os.Chtimes(transcriptPath, lastWrite, lastWrite); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotFiles(t, runDir)
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := serveRun(t, server.Handler(), runDir, "/runs")
+	if !strings.Contains(body, `<span class="status-pill red" data-span-field="outcome" data-span-status="red">interrupted</span>`) ||
+		!strings.Contains(body, `<span class="activity-span-duration" data-span-field="duration">1m</span>`) {
+		t.Fatalf("interrupted Activity row = %s, want interrupted outcome and last transcript write duration", body)
+	}
+	if after := snapshotFiles(t, runDir); !reflect.DeepEqual(after, before) {
+		t.Fatalf("rendering changed the Run directory: before %#v, after %#v", before, after)
+	}
+}
+
+func TestRunPageShowsOpenActivityAsRunningForLiveRun(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "live-span-173")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC().Add(-time.Minute)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Implementing, Iteration: 1, MaxIterations: 1,
+		PID: testAlivePID, Hostname: testHostname(t), StartedAt: startedAt,
+		Kind: runrecord.Implement, TicketRef: "#173",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/activity-spans\n")
+	writeWebArtifact(t, runDir, "sessions.txt", "iteration 1 implement: implement-session\n")
+	writeWebArtifact(t, runDir, "activities.jsonl", `{"type":"start","span_id":"span-live","activity":"implementing","iteration":"1","label":"implementing","started_at":"`+startedAt.Format(time.RFC3339Nano)+`"}`+"\n")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := serveRun(t, server.Handler(), runDir, "/runs")
+	if !strings.Contains(body, `hx-trigger="every 3s [document.visibilityState === 'visible']"`) ||
+		!strings.Contains(body, `<span class="status-pill running">running</span>`) ||
+		!strings.Contains(body, `<div class="activity-span-row" id="activity-span-span-live" hx-preserve>`) {
+		t.Fatalf("live Activity row = %s, want running outcome and live refresh", body)
 	}
 }
 
@@ -1139,27 +1274,44 @@ func rawMutation(t *testing.T, handler http.Handler, method, route, body, token 
 	return recorder
 }
 
+func TestLiveRunPageInstallsSpanReconciliationBeforeSpansAppear(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "live-without-spans")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Implementing, Iteration: 1, MaxIterations: 1,
+		PID: testAlivePID, Hostname: testHostname(t), StartedAt: time.Now().UTC(),
+		Kind: runrecord.Implement, TicketRef: "#173",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := serveRun(t, server.Handler(), runDir, "/runs")
+	for _, required := range []string{
+		`document.body.addEventListener('htmx:beforeSwap'`,
+		`incoming.querySelectorAll('.activity-span-row[hx-preserve][id]')`,
+		`function syncSpanRow(current,incoming)`, `function syncSpanChildren(current,incoming)`,
+		`if(current){syncSpanRow(current,row);}`, `currentList.insertBefore(currentRow,reference)`,
+		`currentOutcome.textContent=incomingOutcome.textContent;`,
+		`event.detail.serverResponse=template.innerHTML;`, `function field(row,name)`,
+	} {
+		if !strings.Contains(body, required) {
+			t.Fatalf("live Run page without spans is missing refresh behavior %q", required)
+		}
+	}
+	if strings.Contains(body, `isEqualNode`) {
+		t.Fatal("live Run span reconciliation compares full rows and would discard client state")
+	}
+}
+
 func snapshotFiles(t *testing.T, root string) map[string][]byte {
 	t.Helper()
-	snapshot := map[string][]byte{}
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		contents, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		snapshot[relative] = contents
-		return nil
-	})
+	snapshot, err := testutil.SnapshotFiles(root)
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", root, err)
 	}
