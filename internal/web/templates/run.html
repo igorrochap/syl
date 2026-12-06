@@ -1,4 +1,68 @@
-{{define "run"}}{{template "layout-start" .}}{{template "run-content" .}}{{template "layout-end" .}}{{end}}
+{{define "activity-spans"}}<div class="activity-span-list">{{range .}}<div class="activity-span-row" id="{{.ElementID}}" hx-preserve><div class="activity-span-heading"><span class="activity-span-label" data-span-field="label">{{.Label}}</span><span class="status-pill {{.OutcomeClass}}" data-span-field="outcome" data-span-status="{{.OutcomeClass}}">{{.Outcome}}</span><span class="activity-span-duration" data-span-field="duration">{{.Duration}}</span></div>{{if .Children}}<div class="activity-span-children">{{template "activity-spans" .Children}}</div>{{end}}</div>{{end}}</div>{{end}}
+
+{{define "run"}}{{template "layout-start" .}}{{template "run-content" .}}{{if .Page.Run.Refreshing}}<script>
+(function(){
+  if(window.sylActivitySpanRefresh){return;}
+  window.sylActivitySpanRefresh=true;
+  function directSpanRows(container){
+    return Array.prototype.filter.call(container.children,function(child){return child.classList.contains('activity-span-row');});
+  }
+  function field(row,name){return row.querySelector('[data-span-field="'+name+'"]');}
+  function syncField(current,incoming,name){
+    var currentField=field(current,name);
+    var incomingField=field(incoming,name);
+    if(currentField&&incomingField){currentField.textContent=incomingField.textContent;}
+  }
+  function syncSpanChildren(current,incoming){
+    var currentChildren=current.querySelector(':scope > .activity-span-children');
+    var incomingChildren=incoming.querySelector(':scope > .activity-span-children');
+    if(!incomingChildren){if(currentChildren){currentChildren.remove();}return;}
+    if(!currentChildren){current.appendChild(incomingChildren.cloneNode(true));return;}
+    var currentList=currentChildren.querySelector(':scope > .activity-span-list');
+    var incomingList=incomingChildren.querySelector(':scope > .activity-span-list');
+    if(!currentList||!incomingList){return;}
+    var existing=new Map(directSpanRows(currentList).map(function(row){return [row.id,row];}));
+    var retained=new Set();
+    var position=0;
+    directSpanRows(incomingList).forEach(function(incomingRow){
+      var currentRow=existing.get(incomingRow.id);
+      if(currentRow){syncSpanRow(currentRow,incomingRow);}else{currentRow=incomingRow.cloneNode(true);}
+      var reference=currentList.children[position]||null;
+      if(reference!==currentRow){currentList.insertBefore(currentRow,reference);}
+      retained.add(currentRow);
+      position++;
+    });
+    directSpanRows(currentList).forEach(function(row){if(!retained.has(row)){row.remove();}});
+  }
+  function syncSpanRow(current,incoming){
+    syncField(current,incoming,'label');
+    syncField(current,incoming,'duration');
+    var currentOutcome=field(current,'outcome');
+    var incomingOutcome=field(incoming,'outcome');
+    if(currentOutcome&&incomingOutcome){
+      var previousStatus=currentOutcome.getAttribute('data-span-status');
+      var nextStatus=incomingOutcome.getAttribute('data-span-status');
+      if(previousStatus){currentOutcome.classList.remove(previousStatus);}
+      if(nextStatus){currentOutcome.classList.add(nextStatus);}
+      currentOutcome.setAttribute('data-span-status',nextStatus||'');
+      currentOutcome.textContent=incomingOutcome.textContent;
+    }
+    syncSpanChildren(current,incoming);
+  }
+  document.body.addEventListener('htmx:beforeSwap',function(event){
+    if(!event.detail.target||event.detail.target.id!=='run-content'){return;}
+    var template=document.createElement('template');
+    template.innerHTML=event.detail.serverResponse;
+    var incoming=template.content.querySelector('#run-content');
+    if(!incoming){return;}
+    incoming.querySelectorAll('.activity-span-row[hx-preserve][id]').forEach(function(row){
+      var current=document.getElementById(row.id);
+      if(current){syncSpanRow(current,row);}
+    });
+    event.detail.serverResponse=template.innerHTML;
+  });
+}());
+</script>{{end}}{{template "layout-end" .}}{{end}}
 
 {{define "run-content"}}
 <div id="run-content"{{if .Page.Run.Refreshing}} hx-get="/runs/content?path={{urlquery .Page.Run.RunDir}}" hx-trigger="every 3s [document.visibilityState === 'visible']" hx-target="#run-content" hx-swap="outerHTML"{{end}}>
@@ -15,13 +79,13 @@
 <section class="section run-card" aria-labelledby="summary-heading"><h2 id="summary-heading">Summary</h2><p class="run-summary">{{.Page.Summary}}</p></section>
 {{end}}
 
-{{if .Page.PublicationStatus}}
-<section class="section run-card" aria-labelledby="publication-heading"><h2 id="publication-heading">Publication</h2><p>Outcome: {{.Page.PublicationStatus}}</p>
+{{if or .Page.PublicationStatus .Page.PublicationSpans}}
+<section class="section run-card" aria-labelledby="publication-heading"><h2 id="publication-heading">Publication</h2>{{if .Page.PublicationStatus}}<p>Outcome: {{.Page.PublicationStatus}}</p>{{end}}
 {{if .Page.PublicationURL}}<p>Pull request: <a href="{{.Page.PublicationURL}}">{{.Page.PublicationURL}}</a></p>{{end}}
 {{if .Page.PublicationStep}}<p>Failed at: {{.Page.PublicationStep}}</p>{{end}}
-{{if .Page.PublicationError}}<p>Error: {{.Page.PublicationError}}</p>{{end}}
+{{if .Page.PublicationError}}<p>Error: {{.Page.PublicationError}}</p>{{end}}{{if .Page.PublicationSpans}}{{template "activity-spans" .Page.PublicationSpans}}{{end}}
 </section>
-{{end}}
+{{end}}{{if .Page.SetupSpans}}<section class="section run-card" aria-labelledby="setup-heading"><h2 id="setup-heading">Setup</h2>{{template "activity-spans" .Page.SetupSpans}}</section>{{end}}
 
 <section class="section run-card" aria-labelledby="iterations-heading"><h2 id="iterations-heading">Iterations</h2>
 {{if .Page.Iterations}}
@@ -37,7 +101,7 @@
 {{end}}
 </div>
 {{end}}
-{{if .Activity}}<div class="run-activity">Activity: {{.Activity}}</div>{{end}}
+{{if .Activity}}<div class="run-activity">Activity: {{.Activity}}</div>{{end}}{{if .Spans}}{{template "activity-spans" .Spans}}{{end}}
 {{if .HasVerdict}}
 <div class="verdict-card {{.VerdictClass}}"><div class="verdict-heading"><span class="status-pill {{.VerdictClass}}">{{.VerdictStatus}}</span><span>{{.VerdictSummary}}</span><span class="finding-counts">{{.BlockingCount}} blocking · {{.NitCount}} nits</span></div>
 {{if .FindingGroups}}<div class="finding-groups">{{range .FindingGroups}}<div class="finding-group"><h3>{{.Label}} · {{.Count}}</h3>{{range .Findings}}<div class="finding"><code>{{.Location}}</code><span>{{.Issue}}</span></div>{{end}}</div>{{end}}</div>{{else}}<span class="no-findings">No findings</span>{{end}}
