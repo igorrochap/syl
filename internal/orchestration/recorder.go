@@ -20,6 +20,7 @@ type RunRecorder interface {
 	RecordGateScript(contents []byte, executable bool) (string, error)
 	RecordGateAttempt(iteration int, attempt runrecord.GateAttempt) (runrecord.GateAttemptPaths, error)
 	RecordNoGate(iteration int) (string, error)
+	RecordWorktreeSetupOutput(contents []byte) error
 	RecordState(state runrecord.State)
 	RecordActivityStart(start runrecord.ActivitySpanStart) error
 	RecordActivityEnd(end runrecord.ActivitySpanEnd) error
@@ -188,6 +189,10 @@ func (recorder *diskRunRecorder) RecordGateAttempt(iteration int, attempt runrec
 
 func (recorder *diskRunRecorder) RecordNoGate(iteration int) (string, error) {
 	return recorder.writer.WriteNoGate(iteration)
+}
+
+func (recorder *diskRunRecorder) RecordWorktreeSetupOutput(contents []byte) error {
+	return recorder.writer.WriteWorktreeSetupOutput(contents)
 }
 
 func (recorder *diskRunRecorder) RecordImplementTurn(iteration int, feed, transcript string) error {

@@ -95,24 +95,24 @@ func commitApprovedImplementationWithActivity(
 ) (bool, string, error) {
 	var hasChanges bool
 	var notice string
-	err := spans.run(
+	err := spans.runWithDetails(
 		ctx, runrecord.Committing, "approved — committing",
-		func() error {
+		func() (string, error) {
 			var stagingErr error
 			hasChanges, stagingErr = stageApprovedImplementation(ctx, setup)
 			if stagingErr != nil || !hasChanges {
-				return stagingErr
+				return "", stagingErr
 			}
 			message, messageErr := implementationCommitMessage(options, setup.branch)
 			if messageErr != nil {
-				return messageErr
+				return "", messageErr
 			}
 			var commitErr error
 			notice, commitErr = commitApprovedImplementation(ctx, options, setup, message)
 			if commitErr != nil {
-				return fmt.Errorf("commit approved implementation: %w", commitErr)
+				return "", fmt.Errorf("commit approved implementation: %w", commitErr)
 			}
-			return nil
+			return committedRevisionDetails(ctx, setup.git), nil
 		},
 	)
 	return hasChanges, notice, err
@@ -123,15 +123,25 @@ func pushApprovedImplementationWithActivity(
 	setup implementSetup,
 	spans activitySpanContext,
 ) error {
-	return spans.run(
+	return spans.runWithDetails(
 		ctx, runrecord.Pushing, "approved — pushing",
-		func() error {
-			if _, err := setup.git.Run(ctx, "push", "-u", "origin", setup.branch); err != nil {
-				return fmt.Errorf("push implementation branch %q: %w", setup.branch, err)
+		func() (string, error) {
+			output, err := setup.git.Run(ctx, "push", "-u", "origin", setup.branch)
+			if err != nil {
+				details := pushFailureDetails(output, err)
+				return details, fmt.Errorf("push implementation branch %q: %w", setup.branch, err)
 			}
-			return nil
+			return "", nil
 		},
 	)
+}
+
+func pushFailureDetails(output string, err error) string {
+	details := strings.TrimSpace(output)
+	if details != "" {
+		details += "\n"
+	}
+	return details + err.Error()
 }
 
 func openApprovedPullRequestWithActivity(
@@ -143,25 +153,37 @@ func openApprovedPullRequestWithActivity(
 	notices []string,
 ) (runrecord.Publication, []string) {
 	var publication runrecord.Publication
-	openingErr := spans.run(
+	openingErr := spans.runWithDetails(
 		ctx, runrecord.Publishing, "approved — opening PR",
-		func() error {
+		func() (string, error) {
 			pullRequest, notice := commitgenPullRequest(ctx, options, setup, summary)
 			if notice != "" {
 				notices = append(notices, notice)
 			}
 			pullRequestURL, err := createDraftPullRequest(ctx, options, pullRequest)
 			if err != nil {
-				return err
+				return err.Error(), err
 			}
 			publication = runrecord.Publication{Status: runrecord.PublicationPublished, URL: pullRequestURL}
-			return nil
+			return pullRequestURL, nil
 		},
 	)
 	if openingErr != nil {
 		return failedPublication(runrecord.PublicationStepPullRequest, openingErr), notices
 	}
 	return publication, notices
+}
+
+func committedRevisionDetails(ctx context.Context, git GitRunner) string {
+	sha, err := git.Run(ctx, "rev-parse", "HEAD")
+	if err != nil || strings.TrimSpace(sha) == "" {
+		return ""
+	}
+	message, messageErr := git.Run(ctx, "show", "-s", "--format=%B", "HEAD")
+	if messageErr != nil {
+		return "Commit SHA: " + strings.TrimSpace(sha)
+	}
+	return "Commit SHA: " + strings.TrimSpace(sha) + "\nCommit message:\n" + strings.TrimSpace(message)
 }
 
 func stageApprovedImplementation(ctx context.Context, setup implementSetup) (bool, error) {

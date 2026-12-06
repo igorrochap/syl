@@ -11,6 +11,9 @@ import (
 	"github.com/igorrochap/syl/internal/verdict"
 )
 
+// WorktreeSetupOutputFile is the Run-relative file containing setup command output.
+const WorktreeSetupOutputFile = "worktree-setup.output.txt"
+
 // Spec supplies the metadata used to create a Run record.
 type Spec struct {
 	Kind               Kind
@@ -145,7 +148,7 @@ func (writer *Writer) WriteGateAttempt(iteration int, attempt GateAttempt) (Gate
 		return GateAttemptPaths{}, fmt.Errorf("invalid Gate attempt %d in iteration %d", attempt.Number, iteration)
 	}
 	resultName := fmt.Sprintf("iteration-%02d-gate-attempt-%02d.txt", iteration, attempt.Number)
-	outputName := fmt.Sprintf("iteration-%02d-gate-attempt-%02d.output.txt", iteration, attempt.Number)
+	outputName := GateAttemptOutputFilename(iteration, attempt.Number)
 	if err := writer.writeFile(outputName, []byte(attempt.Output)); err != nil {
 		return GateAttemptPaths{}, err
 	}
@@ -173,6 +176,11 @@ func (writer *Writer) WriteGateAttempt(iteration int, attempt GateAttempt) (Gate
 	}, nil
 }
 
+// GateAttemptOutputFilename returns the artifact name that stores one Gate attempt's full output.
+func GateAttemptOutputFilename(iteration, attempt int) string {
+	return fmt.Sprintf("iteration-%02d-gate-attempt-%02d.output.txt", iteration, attempt)
+}
+
 // WriteNoGate records that the branch point does not define a Gate script.
 func (writer *Writer) WriteNoGate(iteration int) (string, error) {
 	if iteration <= 0 {
@@ -183,6 +191,11 @@ func (writer *Writer) WriteNoGate(iteration int) (string, error) {
 		return "", err
 	}
 	return filepath.Join(writer.directory, name), nil
+}
+
+// WriteWorktreeSetupOutput stores the output of the worktree dependency setup command.
+func (writer *Writer) WriteWorktreeSetupOutput(contents []byte) error {
+	return writer.writeFile(WorktreeSetupOutputFile, contents)
 }
 
 // WriteArtifact writes one named-by-kind Run artifact.

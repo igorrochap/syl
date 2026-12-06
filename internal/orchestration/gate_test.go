@@ -73,9 +73,13 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 	}
 	var activityLabels []string
 	var spanOutcomes []string
+	var gateAttempts []int
 	for _, event := range recorder.activities {
 		if event.Start != nil {
 			activityLabels = append(activityLabels, event.Start.Label)
+			if event.Start.Activity == runrecord.Gating {
+				gateAttempts = append(gateAttempts, event.Start.Attempt)
+			}
 		}
 		if event.End != nil {
 			spanOutcomes = append(spanOutcomes, event.End.Outcome)
@@ -86,6 +90,9 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 	}
 	if got, want := strings.Join(spanOutcomes, "|"), "completed|red|completed|red|completed|green|completed"; got != want {
 		t.Fatalf("Activity outcomes = %q, want %q", got, want)
+	}
+	if got, want := fmt.Sprint(gateAttempts), "[1 2 3]"; got != want {
+		t.Fatalf("recorded Gate attempt numbers = %s, want %s", got, want)
 	}
 	gateFailureTranscriptPaths := assertGateFailureTranscripts(t, recorder.activities, func(transcriptPath string) (string, error) {
 		contents, exists := recorder.files[transcriptPath]

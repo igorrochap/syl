@@ -351,6 +351,75 @@ func TestReaderDerivesOpenActivitySpanStatusWithoutWritingRunRecord(t *testing.T
 	}
 }
 
+func TestReaderReadsActivitySpanDetailsAndInfersGateAttemptFromActivityOrder(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "span-details")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC().Truncate(time.Second)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Gating, Iteration: 1, MaxIterations: 2,
+		PID: testAlivePID, Hostname: hostname(t), StartedAt: startedAt, Kind: runrecord.Implement, TicketRef: "#305",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "metadata.txt"), []byte("Branch: feat/details\nBranch point: abc123\nWork root: /worktrees/details\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "summary.txt"), []byte("Publication: published\nPull request: https://example.test/pull/305\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeActivities(t, runDir, `
+{"type":"start","span_id":"gate-1","activity":"gating","iteration":"1","label":"Gates 1","started_at":"2026-12-06T15:00:00Z"}
+{"type":"start","span_id":"gate-2","activity":"gating","iteration":"1","label":"Gates 2","started_at":"2026-12-06T15:00:01Z"}
+{"type":"start","span_id":"gate-other-iteration","activity":"gating","iteration":"2","label":"Gates 1","started_at":"2026-12-06T15:00:02Z"}
+{"type":"start","span_id":"commit","activity":"committing","iteration":"1","label":"committing","started_at":"2026-12-06T15:00:03Z"}
+{"type":"end","span_id":"commit","outcome":"completed","details":"Commit SHA: abc123","ended_at":"2026-12-06T15:00:04Z"}`)
+
+	reader := newReader(t, t.TempDir())
+	gate, err := reader.ReadActivitySpan(runDir, "gate-2")
+	if err != nil {
+		t.Fatalf("ReadActivitySpan(gate-2) error = %v", err)
+	}
+	if gate.Start.Attempt != 2 || !gate.Live || gate.End != nil {
+		t.Fatalf("Gate span details = %#v, want inferred attempt 2 and a live open span", gate)
+	}
+	if gate.Metadata.Branch != "feat/details" || gate.Metadata.BranchPoint != "abc123" || gate.Metadata.WorkRoot != "/worktrees/details" {
+		t.Fatalf("Gate span metadata = %#v, want worktree details", gate.Metadata)
+	}
+	if gate.Publication.URL != "https://example.test/pull/305" {
+		t.Fatalf("Gate span publication = %#v, want the recorded pull request URL", gate.Publication)
+	}
+	commit, err := reader.ReadActivitySpan(runDir, "commit")
+	if err != nil {
+		t.Fatalf("ReadActivitySpan(commit) error = %v", err)
+	}
+	if commit.Live || commit.End == nil || commit.End.Details != "Commit SHA: abc123" {
+		t.Fatalf("commit span details = %#v, want its end details and not live", commit)
+	}
+}
+
+func TestReaderReportsMissingRunAndActivitySpanDetails(t *testing.T) {
+	reader := newReader(t, t.TempDir())
+	if _, err := reader.ReadActivitySpan(filepath.Join(t.TempDir(), "missing-run"), "span-1"); !errors.Is(err, readmodel.ErrRunNotFound) {
+		t.Fatalf("ReadActivitySpan(missing Run) error = %v, want ErrRunNotFound", err)
+	}
+	runDir := filepath.Join(t.TempDir(), "existing-run")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Approved, StartedAt: time.Now().UTC(), Kind: runrecord.Implement,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeActivities(t, runDir, `{"type":"start","span_id":"known-span","activity":"implementing","label":"implementing","started_at":"2026-12-06T15:00:00Z"}`)
+	if _, err := reader.ReadActivitySpan(runDir, "missing-span"); !errors.Is(err, readmodel.ErrActivitySpanNotFound) {
+		t.Fatalf("ReadActivitySpan(missing span) error = %v, want ErrActivitySpanNotFound", err)
+	}
+}
+
 func writeActivities(t *testing.T, runDir, contents string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(runDir, "activities.jsonl"), []byte(strings.TrimSpace(contents)+"\n"), 0o644); err != nil {

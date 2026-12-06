@@ -19,6 +19,9 @@ import (
 // ErrRunNotFound means the requested Run directory cannot be read.
 var ErrRunNotFound = errors.New("run not found")
 
+// ErrActivitySpanNotFound means the requested Activity span is absent from a Run.
+var ErrActivitySpanNotFound = errors.New("activity span not found")
+
 // RunPage is the complete read model for one Run page.
 type RunPage struct {
 	Run              RunDetail
@@ -90,11 +93,21 @@ type ActivitySpan struct {
 	ID            string
 	Activity      runrecord.Activity
 	Label         string
+	HasTranscript bool
 	Outcome       ActivitySpanOutcome
 	OutcomeLabel  string
 	Duration      time.Duration
 	DurationKnown bool
 	Children      []ActivitySpan
+}
+
+// ActivitySpanDetails contains details loaded only when a Run span panel opens.
+type ActivitySpanDetails struct {
+	Start       runrecord.ActivitySpanStart
+	End         *runrecord.ActivitySpanEnd
+	Metadata    runrecord.Metadata
+	Publication runrecord.Publication
+	Live        bool
 }
 
 // ActivitySpanOutcome is a normalized Activity span result for presentation.
@@ -199,6 +212,65 @@ func runPublication(kind runrecord.Kind, requested bool, publication runrecord.P
 // ReadRun reads one Run directory using a fresh operating-system reader.
 func ReadRun(sylHome sylhome.Dir, runDir string) (RunPage, error) {
 	return NewReader(sylHome).ReadRun(runDir)
+}
+
+// ReadActivitySpan reads the selected span and current Run liveness for its detail panel.
+func (reader *Reader) ReadActivitySpan(runDir, spanID string) (ActivitySpanDetails, error) {
+	path, err := filepath.Abs(filepath.Clean(runDir))
+	if err != nil {
+		return ActivitySpanDetails{}, fmt.Errorf("resolve Run directory: %w", err)
+	}
+	record, err := reader.runs.Read(path)
+	if err != nil {
+		return ActivitySpanDetails{}, fmt.Errorf("%w: %s: %v", ErrRunNotFound, path, err)
+	}
+	start, end, found := findActivitySpan(record.Activities, spanID)
+	if !found {
+		return ActivitySpanDetails{}, ErrActivitySpanNotFound
+	}
+	if start.Activity == runrecord.Gating && start.Attempt <= 0 {
+		start.Attempt = gateAttemptFromActivityOrder(record.Activities, start)
+	}
+	status := reader.runs.ObserveStatus(path, reader.markerHostForRun(path), currentHostname())
+	return ActivitySpanDetails{
+		Start: start, End: end, Metadata: record.Metadata,
+		Publication: record.Summary.Publication,
+		Live:        end == nil && status == runrecord.ObservedRunning,
+	}, nil
+}
+
+func gateAttemptFromActivityOrder(events []runrecord.ActivityEvent, selected runrecord.ActivitySpanStart) int {
+	attempt := 0
+	for _, event := range events {
+		if event.Start == nil || event.Start.Activity != runrecord.Gating || event.Start.Iteration != selected.Iteration {
+			continue
+		}
+		attempt++
+		if event.Start.SpanID == selected.SpanID {
+			return attempt
+		}
+	}
+	return 0
+}
+
+func findActivitySpan(
+	events []runrecord.ActivityEvent,
+	spanID string,
+) (runrecord.ActivitySpanStart, *runrecord.ActivitySpanEnd, bool) {
+	var start *runrecord.ActivitySpanStart
+	var end *runrecord.ActivitySpanEnd
+	for _, event := range events {
+		if event.Start != nil && event.Start.SpanID == spanID {
+			start = event.Start
+		}
+		if event.End != nil && event.End.SpanID == spanID {
+			end = event.End
+		}
+	}
+	if start == nil {
+		return runrecord.ActivitySpanStart{}, nil, false
+	}
+	return *start, end, true
 }
 
 func readRunSessions(records []runrecord.Session) []Session {
@@ -335,6 +407,7 @@ func collectActivitySpanNodes(
 			node := &activitySpanNode{
 				span: ActivitySpan{
 					ID: start.SpanID, Activity: start.Activity, Label: start.Label,
+					HasTranscript: start.TranscriptPath != "",
 				},
 				start:     start,
 				iteration: iteration,

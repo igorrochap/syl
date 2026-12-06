@@ -47,6 +47,28 @@ func TestActivitySpanRecordsFailedAndCancelledOutcomes(t *testing.T) {
 	}
 }
 
+func TestActivitySpanContextRunDelegatesToDetails(t *testing.T) {
+	recorder := newMemoryRunRecorder()
+	state := newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement}))
+	spans := newActivitySpanContext(ImplementOptions{Output: io.Discard, Raw: true}, state, 1)
+	called := false
+	if err := spans.run(context.Background(), runrecord.Pushing, "approved — pushing", func() error {
+		called = true
+		return nil
+	}); err != nil {
+		t.Fatalf("activitySpanContext.run() error = %v", err)
+	}
+	if !called {
+		t.Fatal("activitySpanContext.run() did not invoke the operation")
+	}
+	if len(recorder.activities) != 2 || recorder.activities[0].Start == nil || recorder.activities[1].End == nil {
+		t.Fatalf("Activity events = %#v, want one completed span", recorder.activities)
+	}
+	if recorder.activities[0].Start.Activity != runrecord.Pushing || recorder.activities[1].End.Outcome != string(activitySpanCompleted) {
+		t.Fatalf("Activity span = %#v/%#v, want completed pushing span", recorder.activities[0].Start, recorder.activities[1].End)
+	}
+}
+
 func TestRoleSpanTranscriptIsLiveAndDeterministicSpanHasNone(t *testing.T) {
 	originRoot := t.TempDir()
 	recorder, err := openDiskRecorder(originRoot, RunSpec{

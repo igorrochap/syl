@@ -87,7 +87,135 @@
 </aside>
 </div>
 </div>
-
+<script>
+(function(){
+  if(window.sylSpanPanels){return;}
+  window.sylSpanPanels=true;
+  var pendingRow=null;
+  var pendingTimer=null;
+  var activeRow=null;
+  var requestController=null;
+  var pollTimer=null;
+  var lastTouch=0;
+  var skipFocusRow=null;
+  function cancelPending(){
+    if(pendingTimer){window.clearTimeout(pendingTimer);pendingTimer=null;}
+    pendingRow=null;
+  }
+  function stopPolling(){
+    if(pollTimer){window.clearTimeout(pollTimer);pollTimer=null;}
+  }
+  function closePanel(row,restoreFocus){
+    if(!row){return;}
+    if(row===activeRow){
+      stopPolling();
+      if(requestController){requestController.abort();requestController=null;}
+      activeRow=null;
+    }
+    row.setAttribute('aria-expanded','false');
+    var panel=row.querySelector(':scope > .span-panel');
+    if(panel){panel.remove();}
+    var loading=row.querySelector(':scope > .span-panel-loading');
+    if(loading){loading.remove();}
+    if(restoreFocus&&document.activeElement!==row){skipFocusRow=row;row.focus();skipFocusRow=null;}
+  }
+  function closeActivePanel(restoreFocus){
+    closePanel(activeRow,restoreFocus);
+  }
+  function alignPanel(row,panel){
+    panel.classList.remove('align-right');
+    if(panel.getBoundingClientRect().right>window.innerWidth-12){panel.classList.add('align-right');}
+  }
+  function updatePanel(row,html){
+    if(row!==activeRow){return;}
+    var parsed=new DOMParser().parseFromString(html,'text/html');
+    var incoming=parsed.querySelector('.span-panel');
+    if(!incoming){closePanel(row,false);return;}
+    var loading=row.querySelector(':scope > .span-panel-loading');
+    if(loading){loading.remove();}
+    var current=row.querySelector(':scope > .span-panel');
+    if(!current){row.appendChild(incoming);current=incoming;}
+    var currentContent=current.querySelector('.span-panel-content');
+    var incomingContent=incoming.querySelector('.span-panel-content');
+    if(currentContent&&incomingContent){
+      var previousScroll=currentContent.scrollTop;
+      var wasAtBottom=previousScroll+currentContent.clientHeight>=currentContent.scrollHeight-4;
+      currentContent.textContent=incomingContent.textContent;
+      currentContent.scrollTop=wasAtBottom?currentContent.scrollHeight:previousScroll;
+    }
+    current.setAttribute('data-live',incoming.getAttribute('data-live')||'false');
+    alignPanel(row,current);
+    if(current.getAttribute('data-live')==='true'){pollTimer=window.setTimeout(function(){fetchPanel(row,true);},1000);}
+  }
+  function fetchPanel(row,refresh){
+    if(row!==activeRow){return;}
+    if(requestController){requestController.abort();}
+    var controller=new AbortController();
+    requestController=controller;
+    fetch(row.getAttribute('data-span-url'),{signal:controller.signal,headers:{'X-Requested-With':'span-panel'}})
+      .then(function(response){if(!response.ok){throw new Error('panel unavailable');}return response.text();})
+      .then(function(html){if(row===activeRow){updatePanel(row,html);}})
+      .catch(function(error){if(error.name!=='AbortError'&&row===activeRow){closePanel(row,false);}})
+      .finally(function(){if(requestController===controller){requestController=null;}});
+  }
+  function openPanel(row){
+    cancelPending();
+    if(row.getAttribute('data-panel-available')==='false'){return;}
+    if(activeRow===row){return;}
+    closeActivePanel(false);
+    activeRow=row;
+    row.setAttribute('aria-expanded','true');
+    var loading=document.createElement('div');
+    loading.className='span-panel-loading';
+    loading.textContent='Loading details…';
+    row.appendChild(loading);
+    alignPanel(row,loading);
+    fetchPanel(row,false);
+  }
+  function schedulePanel(row){
+    if(activeRow===row){return;}
+    cancelPending();
+    pendingRow=row;
+    pendingTimer=window.setTimeout(function(){openPanel(row);},150);
+  }
+  document.body.addEventListener('pointerdown',function(event){
+    if(event.pointerType==='touch'){lastTouch=Date.now();}
+  });
+  document.body.addEventListener('pointerover',function(event){
+    if(event.pointerType==='touch'){return;}
+    var row=event.target.closest('.activity-span-row');
+    if(!row||row.contains(event.relatedTarget)){return;}
+    schedulePanel(row);
+  });
+  document.body.addEventListener('pointerout',function(event){
+    if(event.pointerType==='touch'){return;}
+    var row=event.target.closest('.activity-span-row');
+    if(!row||row.contains(event.relatedTarget)){return;}
+    if(pendingRow===row){cancelPending();}
+    if(activeRow===row){closePanel(row,false);}
+  });
+  document.body.addEventListener('focusin',function(event){
+    var row=event.target.closest('.activity-span-row');
+    if(!row||row===skipFocusRow||Date.now()-lastTouch<800){return;}
+    openPanel(row);
+  });
+  document.body.addEventListener('click',function(event){
+    if(event.target.closest('.span-panel-close')){closeActivePanel(true);lastTouch=0;return;}
+    if(event.target.closest('.span-panel')){lastTouch=0;return;}
+    var row=event.target.closest('.activity-span-row');
+    if(!row){lastTouch=0;return;}
+    if(Date.now()-lastTouch>=800){return;}
+    if(activeRow===row){closePanel(row,false);lastTouch=0;return;}
+    openPanel(row);
+    lastTouch=0;
+  });
+  document.body.addEventListener('keydown',function(event){
+    if(event.key!=='Escape'||!activeRow){return;}
+    event.preventDefault();
+    closeActivePanel(true);
+  });
+}());
+</script>
 </main>
 <script src="/assets/htmx.min.js"></script>
 <script>
