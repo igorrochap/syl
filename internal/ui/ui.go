@@ -88,9 +88,10 @@ type KeyValue = Row
 
 // Renderer appends consistently spaced, sized, colored, and glyph-aware output.
 type Renderer struct {
-	output io.Writer
-	caps   Caps
-	style  styleSet
+	output     io.Writer
+	caps       Caps
+	style      styleSet
+	transcript *CompactTranscript
 }
 
 type styleSet struct {
@@ -151,6 +152,14 @@ func New(output io.Writer, caps Caps) *Renderer {
 			italic:   lipglossRenderer.NewStyle().Italic(true),
 		},
 	}
+}
+
+// NewWithCompactTranscript constructs a Renderer that records permanent lines
+// in transcript for later live-region repaints.
+func NewWithCompactTranscript(output io.Writer, caps Caps, transcript *CompactTranscript) *Renderer {
+	renderer := New(output, caps)
+	renderer.transcript = transcript
+	return renderer
 }
 
 // Banner writes a heading and aligned label/value rows.
@@ -351,13 +360,24 @@ func (r *Renderer) promptOptionLines(options []PromptOption) []outputLine {
 
 func (r *Renderer) writeLines(lines []outputLine) error {
 	var builder strings.Builder
+	var transcriptLines []outputLine
 	for _, line := range lines {
 		for _, wrapped := range wrapText(line.text, r.caps.Width) {
-			builder.WriteString(line.style.Render(wrapped))
+			styledLine := line.style.Render(wrapped)
+			if r.transcript != nil {
+				transcriptLines = append(transcriptLines, outputLine{text: wrapped, style: line.style})
+			}
+			builder.WriteString(styledLine)
 			builder.WriteByte('\n')
 		}
 	}
-	return writeString(r.output, builder.String())
+	if err := writeString(r.output, builder.String()); err != nil {
+		return err
+	}
+	if r.transcript != nil {
+		r.transcript.record(transcriptLines)
+	}
+	return nil
 }
 
 func (r *Renderer) glyph(unicode, ascii string) string {
@@ -412,6 +432,29 @@ func wrapText(text string, width int) []string {
 		wrapped = append(wrapped, wrapLine(line, width)...)
 	}
 	return wrapped
+}
+
+func splitTerminalLine(line string, width int) []string {
+	if width <= 0 || lipgloss.Width(line) <= width {
+		return []string{line}
+	}
+	physicalLines := make([]string, 0, lipgloss.Width(line)/width+1)
+	var current strings.Builder
+	currentWidth := 0
+	for _, character := range line {
+		characterWidth := lipgloss.Width(string(character))
+		if currentWidth > 0 && currentWidth+characterWidth > width {
+			physicalLines = append(physicalLines, current.String())
+			current.Reset()
+			currentWidth = 0
+		}
+		current.WriteRune(character)
+		currentWidth += characterWidth
+	}
+	if current.Len() > 0 {
+		physicalLines = append(physicalLines, current.String())
+	}
+	return physicalLines
 }
 
 func wrapLine(line string, width int) []string {

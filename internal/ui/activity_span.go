@@ -21,6 +21,12 @@ const (
 	activitySpanOutcomeRed        = "red"
 )
 
+const (
+	activitySpanResizeSettleWindow   = 250 * time.Millisecond
+	activitySpanBoundarySettleCap    = time.Second
+	activitySpanBoundaryPollInterval = 10 * time.Millisecond
+)
+
 type activitySpanChild struct {
 	id      string
 	label   string
@@ -37,18 +43,84 @@ type anchoredSpanEnd struct {
 	renderedRows  int
 }
 
+type terminalGeometry struct {
+	width  int
+	height int
+}
+
+func (geometry terminalGeometry) differsFrom(other terminalGeometry) bool {
+	return geometry != other
+}
+
+func (geometry terminalGeometry) differsForLiveFrame(other terminalGeometry, anchored bool) bool {
+	if geometry.width != other.width {
+		return true
+	}
+	return anchored && geometry.height != other.height
+}
+
+func (geometry terminalGeometry) differsOnWidth(other terminalGeometry) bool {
+	return geometry.width != other.width
+}
+
+type resizeSettle struct {
+	unsettled        bool
+	candidate        terminalGeometry
+	candidateSince   time.Time
+	anchorOutputSeen bool
+	repaint          bool
+}
+
+type boundaryResizeWait struct {
+	pending  bool
+	settled  bool
+	timedOut bool
+}
+
+type terminalSpanFinish struct {
+	width      int
+	anchored   bool
+	anchor     anchoredSpanEnd
+	resized    bool
+	resizeWait boundaryResizeWait
+}
+
+func (settle *resizeSettle) resetPending() {
+	settle.unsettled = false
+	settle.candidate = terminalGeometry{}
+	settle.candidateSince = time.Time{}
+	settle.anchorOutputSeen = false
+	settle.repaint = false
+}
+
+type activitySpanFrame struct {
+	label         string
+	gist          string
+	spinnerFrame  int
+	children      []activitySpanChild
+	anchored      bool
+	anchorVisible bool
+	rowsBelow     int
+	renderedRows  int
+	caps          Caps
+	elapsed       time.Duration
+	now           time.Time
+	repaint       bool
+}
+
 func (child activitySpanChild) finished() bool {
 	return !child.ended.IsZero()
 }
 
 // ActivitySpanView renders one recorded Activity span in the terminal.
 type ActivitySpanView struct {
-	output   io.Writer
-	terminal io.Writer
-	caps     Caps
-	clock    Clock
-	size     TerminalSize
-	interval time.Duration
+	output     io.Writer
+	terminal   io.Writer
+	caps       Caps
+	clock      Clock
+	size       TerminalSize
+	interval   time.Duration
+	transcript *CompactTranscript
 
 	mu            sync.Mutex
 	renderMu      sync.Mutex
@@ -59,9 +131,9 @@ type ActivitySpanView struct {
 	rowsBelow     int
 	outputColumn  int
 	renderedRows  int
-	// renderedWidth and renderedHeight are the geometry of the last live frame.
-	renderedWidth  int
-	renderedHeight int
+	// renderedGeometry is the terminal size of the last live frame.
+	renderedGeometry terminalGeometry
+	resizeSettle     resizeSettle
 	// anchorResizeDetected keeps the safe fallback active through End even if
 	// another redraw has already observed the new terminal geometry.
 	anchorResizeDetected bool
@@ -96,9 +168,22 @@ func (option terminalSizeOption) apply(view *ActivitySpanView) {
 	view.size = option.size
 }
 
+type compactTranscriptOption struct {
+	transcript *CompactTranscript
+}
+
+func (option compactTranscriptOption) apply(view *ActivitySpanView) {
+	view.transcript = option.transcript
+}
+
 // WithTerminalSize replaces the terminal size source of the live region.
 func WithTerminalSize(size TerminalSize) ActivitySpanOption {
 	return terminalSizeOption{size: size}
+}
+
+// WithCompactTranscript records finished Activity lines for settled resizes.
+func WithCompactTranscript(transcript *CompactTranscript) ActivitySpanOption {
+	return compactTranscriptOption{transcript: transcript}
 }
 
 type fileTerminalSize struct {
@@ -178,6 +263,7 @@ func (view *ActivitySpanView) Start(label string, started time.Time) error {
 	view.frame = 0
 	view.paused = false
 	view.resetLiveRegionLocked()
+	view.resizeSettle = resizeSettle{}
 	if view.terminal == nil {
 		view.mu.Unlock()
 		return view.writeLine("starting " + label)
@@ -197,8 +283,8 @@ func (view *ActivitySpanView) resetLiveRegionLocked() {
 	view.rowsBelow = 0
 	view.outputColumn = 0
 	view.renderedRows = 0
-	view.renderedWidth = 0
-	view.renderedHeight = 0
+	view.renderedGeometry = terminalGeometry{}
+	view.resizeSettle.resetPending()
 	view.anchorResizeDetected = false
 }
 
@@ -291,18 +377,40 @@ func (view *ActivitySpanView) Pause() {
 		return
 	}
 	view.refreshTerminalSizeLocked()
-	firstPause := !view.anchored
+	if view.anchored {
+		view.paused = true
+		view.mu.Unlock()
+		return
+	}
 	view.paused = true
-	if firstPause {
-		view.anchored = true
-		view.rowsBelow = max(1, view.renderedRows)
-		view.outputColumn = 0
-		view.anchorVisible = view.caps.Width > 0 && view.caps.Height > view.rowsBelow
-	}
 	view.mu.Unlock()
-	if firstPause {
-		view.recordWriteError(view.writeTerminal("\n"))
+
+	settle := view.waitForBoundaryResizeSettle()
+	if settle.settled {
+		view.drawSettledFrameForPause()
 	}
+	view.mu.Lock()
+	if settle.timedOut {
+		view.markAnchorResizedLocked()
+	}
+	view.anchorLiveRegionLocked(!settle.timedOut)
+	view.mu.Unlock()
+	view.recordWriteError(view.writeTerminal("\n"))
+}
+
+func (view *ActivitySpanView) anchorLiveRegionLocked(canAddress bool) {
+	view.anchored = true
+	view.rowsBelow = max(1, view.renderedRows)
+	view.outputColumn = 0
+	view.anchorVisible = canAddress && view.caps.Width > 0 && view.caps.Height > view.rowsBelow
+}
+
+func (view *ActivitySpanView) drawSettledFrameForPause() {
+	view.mu.Lock()
+	view.refreshTerminalSizeLocked()
+	frame := view.nextLiveFrameLocked(view.clock.Now())
+	view.mu.Unlock()
+	view.drawLiveFrame(frame)
 }
 
 // PauseForQuestion clears the live frame and leaves a static Role label before
@@ -322,14 +430,41 @@ func (view *ActivitySpanView) PauseForQuestion() error {
 		view.mu.Unlock()
 		return nil
 	}
-	if view.anchored && (view.anchorResizeDetected || view.terminalSizeChangedUnderFrameLocked()) {
-		return view.pauseForQuestionAfterAnchorResizeLocked()
+	view.mu.Unlock()
+
+	settle := view.waitForBoundaryResizeSettle()
+	view.mu.Lock()
+	view.refreshTerminalSizeLocked()
+	if view.anchored {
+		anchorNeedsFallback := settle.timedOut || view.anchorResizeDetected || view.terminalSizeChangedUnderFrameLocked()
+		if anchorNeedsFallback {
+			return view.pauseForQuestionAfterAnchorResizeLocked()
+		}
+		// Preserve verbose output that the compact transcript does not retain.
+		return view.pauseForQuestionInPlaceLocked()
+	}
+	if settle.timedOut {
+		return view.pauseForQuestionBelowOldFrameLocked()
+	}
+	if settle.settled {
+		return view.pauseForQuestionAfterSettledResizeLocked()
 	}
 	return view.pauseForQuestionInPlaceLocked()
 }
 
-// pauseForQuestionAfterAnchorResizeLocked writes below the output because
-// reflow has made the anchored row counts unsafe.
+func (view *ActivitySpanView) pauseForQuestionBelowOldFrameLocked() error {
+	label := truncateActivityLine(view.label, view.caps.Width)
+	return view.writeQuestionReplacementLocked("\r\n" + label + "\n")
+}
+
+func (view *ActivitySpanView) pauseForQuestionAfterSettledResizeLocked() error {
+	label := truncateActivityLine(view.label, view.caps.Width)
+	value := view.repaintCompactTranscript(view.caps.Width, []string{label})
+	return view.writeQuestionReplacementLocked(value)
+}
+
+// pauseForQuestionAfterAnchorResizeLocked writes below verbose output because
+// that output is not part of the compact transcript.
 func (view *ActivitySpanView) pauseForQuestionAfterAnchorResizeLocked() error {
 	view.markAnchorResizedLocked()
 	label := truncateActivityLine(view.label, view.caps.Width)
@@ -337,23 +472,14 @@ func (view *ActivitySpanView) pauseForQuestionAfterAnchorResizeLocked() error {
 	if view.outputColumn != 0 {
 		lineBreak = "\r\n"
 	}
-	view.mu.Unlock()
-	if err := view.writeTerminal(lineBreak + label + "\n"); err != nil {
-		return err
-	}
-	view.mu.Lock()
-	view.resetLiveRegionLocked()
-	view.mu.Unlock()
-	return nil
+	return view.writeQuestionReplacementLocked(lineBreak + label + "\n")
 }
 
-// pauseForQuestionInPlaceLocked clears the current frame with its known rows.
 func (view *ActivitySpanView) pauseForQuestionInPlaceLocked() error {
 	label := view.label
 	renderedRows := max(1, view.renderedRows)
 	anchored := view.anchored
 	rowsBelow := view.rowsBelow
-	view.mu.Unlock()
 
 	start := renderedRows - 1
 	if anchored {
@@ -363,14 +489,22 @@ func (view *ActivitySpanView) pauseForQuestionInPlaceLocked() error {
 	for range max(0, renderedRows-1) {
 		value += "\r\x1b[K\n"
 	}
+	return view.writeQuestionReplacementLocked(value)
+}
+
+func (view *ActivitySpanView) writeQuestionReplacementLocked(value string) error {
+	view.mu.Unlock()
 	if err := view.writeTerminal(value); err != nil {
 		return err
 	}
-
 	view.mu.Lock()
 	view.resetLiveRegionLocked()
 	view.mu.Unlock()
 	return nil
+}
+
+func (view *ActivitySpanView) repaintCompactTranscript(width int, lines []string) string {
+	return view.transcript.repaint(width, lines) + "\r\n"
 }
 
 // Resume redraws the live region after verbose output.
@@ -413,6 +547,9 @@ func (view *ActivitySpanView) RecordOutput(value string) {
 	defer view.mu.Unlock()
 	if !view.active || !view.anchored || view.terminal == nil {
 		return
+	}
+	if view.resizeSettle.unsettled && value != "" {
+		view.resizeSettle.anchorOutputSeen = true
 	}
 	if view.caps.Width <= 0 {
 		view.anchorVisible = false
@@ -465,12 +602,13 @@ func (view *ActivitySpanView) finishTerminalSpan(stopCh chan struct{}, doneCh ch
 	view.renderMu.Lock()
 	defer view.renderMu.Unlock()
 
+	settle := view.waitForBoundaryResizeSettle()
 	view.mu.Lock()
 	view.refreshTerminalSizeLocked()
 	caps := view.caps
 	anchored := view.anchored
 	sizeChanged := view.terminalSizeChangedUnderFrameLocked()
-	if anchored && sizeChanged {
+	if anchored && (sizeChanged || settle.timedOut) {
 		view.markAnchorResizedLocked()
 	}
 	anchoredEnd := anchoredSpanEnd{
@@ -484,14 +622,47 @@ func (view *ActivitySpanView) finishTerminalSpan(stopCh chan struct{}, doneCh ch
 
 	lines := permanentActivitySpanLines(label, started, ended, outcome, children)
 	lines = truncateActivitySpanLines(lines, caps.Width)
+	transcriptLines := compactActivitySpanLines(lines, label, outcome, caps.Color)
 	if caps.Color {
 		lines = styleActivitySpanFrame(lines, 0, finishedActivitySpanStyle(label, outcome))
 	}
-	if !anchored {
-		view.finishUnanchoredTerminalSpan(lines, anchoredEnd.renderedRows, resized)
+	finish := terminalSpanFinish{
+		width: caps.Width, anchored: anchored, anchor: anchoredEnd, resized: resized, resizeWait: settle,
+	}
+	view.finishTerminalSpanOutput(lines, finish)
+	view.mu.Lock()
+	writeErr := view.writeErr
+	view.mu.Unlock()
+	if writeErr == nil {
+		view.transcript.record(transcriptLines)
+	}
+}
+
+func (view *ActivitySpanView) finishTerminalSpanOutput(lines []string, finish terminalSpanFinish) {
+	if finish.anchored {
+		// Anchored verbose output is not in the compact transcript; keep it visible.
+		view.finishAnchoredTerminalSpan(lines, finish.anchor)
 		return
 	}
-	view.finishAnchoredTerminalSpan(lines, anchoredEnd)
+	if finish.resizeWait.timedOut {
+		view.finishUnanchoredResizeTimeout(lines)
+		return
+	}
+	if finish.resizeWait.settled {
+		view.finishUnanchoredResizeSettle(lines, finish.width)
+		return
+	}
+	view.finishUnanchoredTerminalSpan(lines, finish.anchor.renderedRows, finish.resized)
+}
+
+func (view *ActivitySpanView) finishUnanchoredResizeSettle(lines []string, width int) {
+	value := view.repaintCompactTranscript(width, lines)
+	view.recordWriteError(view.writeTerminal(value))
+}
+
+func (view *ActivitySpanView) finishUnanchoredResizeTimeout(lines []string) {
+	value := "\r\n" + strings.Join(lines, "\r\n") + "\r\n"
+	view.recordWriteError(view.writeTerminal(value))
 }
 
 func (view *ActivitySpanView) finishUnanchoredTerminalSpan(lines []string, renderedRows int, resized bool) {
@@ -555,47 +726,208 @@ func (view *ActivitySpanView) drawLocked() {
 		view.mu.Unlock()
 		return
 	}
-	label, gist, started, frame := view.label, view.gist, view.started, view.frame
-	children := append([]activitySpanChild(nil), view.children...)
-	anchored, anchorVisible, rowsBelow, renderedRows := view.anchored, view.anchorVisible, view.rowsBelow, view.renderedRows
-	view.frame++
-	view.mu.Unlock()
-	view.mu.Lock()
 	view.refreshTerminalSizeLocked()
-	caps := view.caps
-	resized := view.resizedUnderFrameLocked()
-	sizeChanged := view.terminalSizeChangedUnderFrameLocked()
-	if anchored && sizeChanged {
-		view.markAnchorResizedLocked()
-		anchorVisible = false
-	}
-	view.mu.Unlock()
-	lines := renderActivitySpanFrame(label, gist, view.clock.Now().Sub(started), frame, caps.Width, children, view.clock.Now())
-	if caps.Color {
-		lines = styleActivitySpanFrame(lines, frame, activitySpanLabelStyle)
-	}
-	if anchored && !anchorVisible {
-		view.mu.Lock()
-		view.renderedRows = len(lines)
-		view.renderedWidth = caps.Width
-		view.renderedHeight = caps.Height
+	now := view.clock.Now()
+	if view.waitForResizeSettleLocked(now) {
 		view.mu.Unlock()
 		return
 	}
-	if anchored {
-		view.drawAnchoredFrame(lines, children, renderedRows, rowsBelow)
+	frame := view.nextLiveFrameLocked(now)
+	view.mu.Unlock()
+	view.drawLiveFrame(frame)
+}
+
+func (view *ActivitySpanView) nextLiveFrameLocked(now time.Time) activitySpanFrame {
+	frame := activitySpanFrame{
+		label:         view.label,
+		gist:          view.gist,
+		spinnerFrame:  view.frame,
+		children:      append([]activitySpanChild(nil), view.children...),
+		anchored:      view.anchored,
+		anchorVisible: view.anchorVisible,
+		rowsBelow:     view.rowsBelow,
+		renderedRows:  view.renderedRows,
+		caps:          view.caps,
+		elapsed:       now.Sub(view.started),
+		now:           now,
+		repaint:       view.resizeSettle.repaint,
+	}
+	view.resizeSettle.repaint = false
+	view.frame++
+	if frame.anchored && view.terminalSizeChangedUnderFrameLocked() {
+		view.markAnchorResizedLocked()
+		frame.anchorVisible = false
+	}
+	return frame
+}
+
+func (view *ActivitySpanView) drawLiveFrame(frame activitySpanFrame) {
+	lines := renderActivitySpanFrame(frame.label, frame.gist, frame.elapsed, frame.spinnerFrame, liveActivityFrameWidth(frame.caps.Width), frame.children, frame.now)
+	if frame.caps.Color {
+		lines = styleActivitySpanFrame(lines, frame.spinnerFrame, activitySpanLabelStyle)
+	}
+	if frame.anchored && !frame.anchorVisible {
+		view.recordRenderedFrame(len(lines), frame.caps)
+		return
+	}
+	if frame.anchored {
+		view.drawAnchoredFrame(lines, frame.children, frame.renderedRows, frame.rowsBelow)
 	} else {
-		value := unanchoredActivityFrame(lines, renderedRows, resized)
-		view.mu.Lock()
-		view.renderedWidth = caps.Width
-		view.mu.Unlock()
+		value := unanchoredActivityFrame(lines, frame.renderedRows)
+		if frame.repaint {
+			value = view.transcript.repaint(frame.caps.Width, lines)
+		}
 		view.recordWriteError(view.writeTerminal(value))
 	}
+	view.recordRenderedFrame(len(lines), frame.caps)
+}
+
+// liveActivityFrameWidth leaves the terminal's final column unused so a row
+// ending at the right edge cannot auto-wrap and invalidate the live row count.
+func liveActivityFrameWidth(width int) int {
+	if width > 1 {
+		return width - 1
+	}
+	return width
+}
+
+func (view *ActivitySpanView) recordRenderedFrame(rows int, caps Caps) {
 	view.mu.Lock()
-	view.renderedRows = len(lines)
-	view.renderedWidth = caps.Width
-	view.renderedHeight = caps.Height
+	view.renderedRows = rows
+	view.renderedGeometry = terminalGeometry{width: caps.Width, height: caps.Height}
 	view.mu.Unlock()
+}
+
+// waitForResizeSettleLocked suppresses redraws until the geometry has stayed
+// stable long enough to safely reuse the live region's row counts.
+func (view *ActivitySpanView) waitForResizeSettleLocked(now time.Time) bool {
+	if view.renderedRows == 0 {
+		return false
+	}
+	if !view.resizeSettle.unsettled {
+		return view.startResizeSettleLocked(now)
+	}
+	if view.resizeCandidateChangedLocked() {
+		view.setResizeCandidateLocked(now)
+		return true
+	}
+	if now.Sub(view.resizeSettle.candidateSince) < activitySpanResizeSettleWindow {
+		return true
+	}
+	view.finishResizeSettleLocked()
+	return false
+}
+
+// waitForBoundaryResizeSettle serializes a boundary write against terminal
+// reflow. The ticker supplies Clock time so tests can drive the full wait.
+func (view *ActivitySpanView) waitForBoundaryResizeSettle() boundaryResizeWait {
+	status, waitStarted := view.startBoundaryResizeWait()
+	if !status.pending {
+		return status
+	}
+
+	ticker := view.clock.NewTicker(activitySpanBoundaryPollInterval)
+	defer ticker.Stop()
+	tickerEvents := ticker.C()
+	for {
+		if _, open := <-tickerEvents; !open {
+			return boundaryResizeWait{timedOut: true}
+		}
+		status = view.checkBoundaryResizeSettle(waitStarted)
+		if !status.pending {
+			return status
+		}
+	}
+}
+
+func (view *ActivitySpanView) startBoundaryResizeWait() (boundaryResizeWait, time.Time) {
+	view.mu.Lock()
+	if view.renderedRows == 0 {
+		view.mu.Unlock()
+		return boundaryResizeWait{}, time.Time{}
+	}
+	view.refreshTerminalSizeLocked()
+	waitStarted := view.clock.Now()
+	resizePending := view.resizeSettle.unsettled
+	if !resizePending {
+		resizePending = view.liveGeometryChangedLocked()
+	}
+	if !resizePending {
+		view.mu.Unlock()
+		return boundaryResizeWait{}, waitStarted
+	}
+	candidateChanged := view.updateBoundaryResizeCandidateLocked(waitStarted)
+	candidateStable := !candidateChanged
+	settleWindowElapsed := waitStarted.Sub(view.resizeSettle.candidateSince) >= activitySpanResizeSettleWindow
+	settledAtCall := candidateStable && settleWindowElapsed
+	if settledAtCall {
+		view.finishResizeSettleLocked()
+		view.mu.Unlock()
+		return boundaryResizeWait{settled: true}, waitStarted
+	}
+	view.mu.Unlock()
+	return boundaryResizeWait{pending: true}, waitStarted
+}
+
+func (view *ActivitySpanView) checkBoundaryResizeSettle(waitStarted time.Time) boundaryResizeWait {
+	view.mu.Lock()
+	view.refreshTerminalSizeLocked()
+	now := view.clock.Now()
+	view.updateBoundaryResizeCandidateLocked(now)
+	settled := now.Sub(view.resizeSettle.candidateSince) >= activitySpanResizeSettleWindow
+	capped := now.Sub(waitStarted) >= activitySpanBoundarySettleCap
+	if capped {
+		view.mu.Unlock()
+		return boundaryResizeWait{timedOut: true}
+	}
+	if settled {
+		view.finishResizeSettleLocked()
+		view.mu.Unlock()
+		return boundaryResizeWait{settled: true}
+	}
+	view.mu.Unlock()
+	return boundaryResizeWait{pending: true}
+}
+
+func (view *ActivitySpanView) updateBoundaryResizeCandidateLocked(now time.Time) bool {
+	candidateChanged := view.resizeSettle.unsettled && view.resizeCandidateChangedLocked()
+	if !view.resizeSettle.unsettled || candidateChanged {
+		view.resizeSettle.unsettled = true
+		view.setResizeCandidateLocked(now)
+	}
+	return candidateChanged
+}
+
+func (view *ActivitySpanView) startResizeSettleLocked(now time.Time) bool {
+	if !view.liveGeometryChangedLocked() {
+		return false
+	}
+	view.resizeSettle.unsettled = true
+	view.setResizeCandidateLocked(now)
+	return true
+}
+
+func (view *ActivitySpanView) liveGeometryChangedLocked() bool {
+	return view.renderedGeometry.differsForLiveFrame(view.currentGeometryLocked(), view.anchored)
+}
+
+func (view *ActivitySpanView) resizeCandidateChangedLocked() bool {
+	return view.resizeSettle.candidate.differsForLiveFrame(view.currentGeometryLocked(), view.anchored)
+}
+
+func (view *ActivitySpanView) setResizeCandidateLocked(now time.Time) {
+	view.resizeSettle.candidate = view.currentGeometryLocked()
+	view.resizeSettle.candidateSince = now
+}
+
+func (view *ActivitySpanView) finishResizeSettleLocked() {
+	view.resizeSettle.unsettled = false
+	view.resizeSettle.repaint = !view.anchored
+	anchorNeedsResizeFallback := view.anchored && (view.liveGeometryChangedLocked() || view.resizeSettle.anchorOutputSeen)
+	if anchorNeedsResizeFallback {
+		view.markAnchorResizedLocked()
+	}
+	view.resizeSettle.anchorOutputSeen = false
 }
 
 func (view *ActivitySpanView) drawAnchoredFrame(
@@ -625,31 +957,23 @@ func (view *ActivitySpanView) markAnchorResizedLocked() {
 	view.anchorResizeDetected = true
 }
 
-// clearScreenToTop erases the whole visible screen and moves to its top. When
-// the terminal is resized under a frame, terminals reflow the frame's rows and
-// move the cursor in ways no row count or cursor report can follow: iTerm2
-// keeps the cursor's screen row while content shifts, and Terminal.app moves
-// the cursor to the bottom row. Clearing the screen is the only redraw that
-// leaves no stale frame rows; the cost, accepted for #319, is that earlier
-// output visible on screen is cleared on a resize. Frames a terminal wrapped
-// because it reflowed before reporting its new size are cleared with it.
+// clearScreenToTop erases the visible screen before the final outcome line
+// when a resize made the unanchored live region's row counts unsafe.
 const clearScreenToTop = "\x1b[H\x1b[2J"
 
 func (view *ActivitySpanView) resizedUnderFrameLocked() bool {
-	return view.renderedRows > 0 && view.renderedWidth != view.caps.Width
+	return view.renderedRows > 0 && view.renderedGeometry.differsOnWidth(view.currentGeometryLocked())
 }
 
 func (view *ActivitySpanView) terminalSizeChangedUnderFrameLocked() bool {
-	if view.renderedRows == 0 {
-		return false
-	}
-	return view.renderedWidth != view.caps.Width || view.renderedHeight != view.caps.Height
+	return view.renderedRows > 0 && view.renderedGeometry.differsFrom(view.currentGeometryLocked())
 }
 
-func unanchoredActivityFrame(lines []string, previousRows int, resized bool) string {
-	if resized {
-		return clearScreenToTop + strings.Join(lines, "\r\n")
-	}
+func (view *ActivitySpanView) currentGeometryLocked() terminalGeometry {
+	return terminalGeometry{width: view.caps.Width, height: view.caps.Height}
+}
+
+func unanchoredActivityFrame(lines []string, previousRows int) string {
 	value := cursorUp(max(0, previousRows-1)) + "\r\x1b[K" + strings.Join(lines, "\n\r\x1b[K")
 	if previousRows > len(lines) {
 		for range previousRows - len(lines) {
@@ -851,8 +1175,8 @@ func (view *ActivitySpanView) writeTerminal(value string) error {
 	return nil
 }
 
-func renderActivitySpanFrame(label, gist string, elapsed time.Duration, frame, width int, children []activitySpanChild, now time.Time) []string {
-	spinner := activityFrames[positiveModulo(frame, len(activityFrames))]
+func renderActivitySpanFrame(label, gist string, elapsed time.Duration, spinnerFrame, width int, children []activitySpanChild, now time.Time) []string {
+	spinner := activityFrames[positiveModulo(spinnerFrame, len(activityFrames))]
 	timeText := " (" + formatElapsed(elapsed) + ")"
 	labelPrefix := spinner + " "
 	if width > 0 {
@@ -868,7 +1192,7 @@ func renderActivitySpanFrame(label, gist string, elapsed time.Duration, frame, w
 	}
 	visibleChildren, doneCount := liveActivityChildren(children)
 	for childIndex, child := range visibleChildren {
-		lines = append(lines, renderActivityChild(child, frame+childIndex, width, now))
+		lines = append(lines, renderActivityChild(child, spinnerFrame+childIndex, width, now))
 	}
 	if doneCount > 0 {
 		lines = append(lines, truncateActivityLine(fmt.Sprintf("    +%d done", doneCount), width))
@@ -892,11 +1216,11 @@ func liveActivityChildren(children []activitySpanChild) ([]activitySpanChild, in
 	return open, doneCount
 }
 
-func renderActivityChild(child activitySpanChild, frame, width int, now time.Time) string {
+func renderActivityChild(child activitySpanChild, spinnerFrame, width int, now time.Time) string {
 	if child.finished() {
 		return truncateActivityLine(finishedChildEventLine(child), width)
 	}
-	spinner := activityFrames[positiveModulo(frame, len(activityFrames))]
+	spinner := activityFrames[positiveModulo(spinnerFrame, len(activityFrames))]
 	line := fmt.Sprintf("    %s %s", spinner, child.label)
 	if child.gist != "" {
 		line += " — " + child.gist
@@ -962,13 +1286,40 @@ func finishedActivitySpanStyle(label, outcome string) lipgloss.Style {
 }
 
 func styleActivitySpanFrame(lines []string, frame int, labelStyle lipgloss.Style) []string {
-	styled := append([]string(nil), lines...)
-	styled[0] = labelStyle.Render(styled[0])
-	for index := 1; index < len(styled); index++ {
-		tone := positiveModulo(frame/activityToneFrameCount+index-1, len(activityToneStyles))
-		styled[index] = activityToneStyles[tone].Render(styled[index])
+	outputLines := styledActivitySpanLines(lines, frame, labelStyle)
+	styled := make([]string, len(outputLines))
+	for index, line := range outputLines {
+		styled[index] = line.style.Render(line.text)
 	}
 	return styled
+}
+
+func compactActivitySpanLines(lines []string, label, outcome string, color bool) []outputLine {
+	if !color {
+		return activitySpanOutputLines(lines)
+	}
+	return styledActivitySpanLines(lines, 0, finishedActivitySpanStyle(label, outcome))
+}
+
+func styledActivitySpanLines(lines []string, frame int, labelStyle lipgloss.Style) []outputLine {
+	outputLines := activitySpanOutputLines(lines)
+	if len(outputLines) == 0 {
+		return outputLines
+	}
+	outputLines[0].style = labelStyle
+	for index := 1; index < len(outputLines); index++ {
+		tone := positiveModulo(frame/activityToneFrameCount+index-1, len(activityToneStyles))
+		outputLines[index].style = activityToneStyles[tone]
+	}
+	return outputLines
+}
+
+func activitySpanOutputLines(lines []string) []outputLine {
+	outputLines := make([]outputLine, len(lines))
+	for index, line := range lines {
+		outputLines[index].text = line
+	}
+	return outputLines
 }
 
 func truncateDisplayWidth(value string, width int) string {

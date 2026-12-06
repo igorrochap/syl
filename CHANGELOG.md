@@ -2,6 +2,28 @@
 
 <!-- version list -->
 
+## v1.54.2 (2026-12-02)
+
+### Bug Fixes
+
+- **ui**: Preserve transcript lines during terminal resize
+  ([#331](https://github.com/igorrochap/syl/pull/331),
+  [`24de40b`](https://github.com/igorrochap/syl/commit/24de40b1c19bb8dc2c3fea61379855076ae844fa))
+
+
+## v1.54.1 (2026-12-02)
+
+### Bug Fixes
+
+- **ui**: Keep activity span elapsed times on the wall clock
+  ([#330](https://github.com/igorrochap/syl/pull/330),
+  [`410a9ae`](https://github.com/igorrochap/syl/commit/410a9aec22a97ec4c9b47b01b49656da192eb7e6))
+
+- **ui**: Wait for terminal size to settle before redrawing activity span
+  ([#330](https://github.com/igorrochap/syl/pull/330),
+  [`410a9ae`](https://github.com/igorrochap/syl/commit/410a9aec22a97ec4c9b47b01b49656da192eb7e6))
+
+
 ## v1.54.0 (2026-11-29)
 
 ### Features

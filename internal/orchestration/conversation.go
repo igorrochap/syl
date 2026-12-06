@@ -904,12 +904,12 @@ func harnessOutputMode(verbose, raw bool) HarnessOutputMode {
 	return ProgressHarnessOutput
 }
 
-func writeRoleSection(output io.Writer, role string) error {
+func writeRoleSection(output io.Writer, role string, transcript *ui.CompactTranscript) error {
 	caps := ui.DetectCaps(output)
 	if !caps.Color || caps.Width <= 0 {
 		return nil
 	}
-	if err := ui.New(output, caps).Section(role); err != nil {
+	if err := ui.NewWithCompactTranscript(output, caps, transcript).Section(role); err != nil {
 		return fmt.Errorf("write %s role section: %w", strings.ToLower(role), err)
 	}
 	return nil

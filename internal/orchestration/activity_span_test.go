@@ -29,7 +29,7 @@ func TestActivitySpanRecordsFailedAndCancelledOutcomes(t *testing.T) {
 			recorder := newMemoryRunRecorder()
 			state := newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement}))
 			span, err := startActivitySpan(
-				state, io.Discard, RawHarnessOutput, nil, 1, runrecord.Implementing, "1/1 — implementing",
+				state, io.Discard, RawHarnessOutput, nil, 1, runrecord.Implementing, "1/1 — implementing", nil,
 			)
 			if err != nil {
 				t.Fatalf("startActivitySpan() error = %v", err)
@@ -56,7 +56,7 @@ func TestRoleSpanTranscriptIsLiveAndDeterministicSpanHasNone(t *testing.T) {
 		t.Fatalf("open Run record: %v", err)
 	}
 	state := newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement, TicketRef: "#303", MaxIterations: 1}))
-	deterministic, err := startActivitySpan(state, io.Discard, RawHarnessOutput, nil, 1, runrecord.Gating, "running Gates")
+	deterministic, err := startActivitySpan(state, io.Discard, RawHarnessOutput, nil, 1, runrecord.Gating, "running Gates", nil)
 	if err != nil {
 		t.Fatalf("start deterministic span: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestRoleSpanTranscriptIsLiveAndDeterministicSpanHasNone(t *testing.T) {
 		t.Fatalf("finish deterministic span: %v", err)
 	}
 
-	span, err := startActivitySpan(state, io.Discard, ParsedHarnessOutput, nil, 1, runrecord.Implementing, "implementing")
+	span, err := startActivitySpan(state, io.Discard, ParsedHarnessOutput, nil, 1, runrecord.Implementing, "implementing", nil)
 	if err != nil {
 		t.Fatalf("start Role span: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestRunRecordsSubagentEventsUnderEachRoleParent(t *testing.T) {
 	state := newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement, TicketRef: "#298", MaxIterations: 1}))
 	runRole := func(activity runrecord.Activity, label string, events []harness.Event, operationErr error) (*activitySpan, harnessTranscript) {
 		t.Helper()
-		span, err := startActivitySpan(state, io.Discard, RawHarnessOutput, nil, 1, activity, label)
+		span, err := startActivitySpan(state, io.Discard, RawHarnessOutput, nil, 1, activity, label, nil)
 		if err != nil {
 			t.Fatalf("start %s span: %v", label, err)
 		}
@@ -301,7 +301,7 @@ func TestRunRecordsSubagentEventsUnderEachRoleParent(t *testing.T) {
 	}, nil)
 
 	var codexOutput bytes.Buffer
-	codexSpan, err := startActivitySpan(state, &codexOutput, ProgressHarnessOutput, nil, 1, runrecord.Implementing, "Codex implementer")
+	codexSpan, err := startActivitySpan(state, &codexOutput, ProgressHarnessOutput, nil, 1, runrecord.Implementing, "Codex implementer", nil)
 	if err != nil {
 		t.Fatalf("start fake Codex span: %v", err)
 	}

@@ -50,6 +50,10 @@ _Avoid_: proof, test results, artifacts
 The durable record a harness writes for one session, and the source of truth for what a role did — what it said, which tools it used, and what it consumed.
 _Avoid_: log, session file, history
 
+**Compact transcript**:
+The ordered permanent display lines a Run printed in the compact terminal view, retained so a live Activity span can restore them after a resize. Distinct from a Session transcript, which records the harness session.
+_Avoid_: session transcript, harness transcript
+
 **Worktree**:
 A dedicated git checkout that `syl implement --worktree` creates for one issue, so the implement/review loop runs without touching the checkout the user is already in.
 _Avoid_: sandbox, workspace
