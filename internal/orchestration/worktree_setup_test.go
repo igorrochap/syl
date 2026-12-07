@@ -2,11 +2,15 @@ package orchestration
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/igorrochap/syl/internal/runrecord"
 )
 
 func TestRunWorktreeSetupExecutesInWorktreeAndStreamsOutput(t *testing.T) {
@@ -32,6 +36,99 @@ func TestRunWorktreeSetupExecutesInWorktreeAndStreamsOutput(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(worktreePath, "setup-marker")); err != nil {
 		t.Fatalf("setup marker: %v", err)
 	}
+}
+
+func TestRunImplementRecordsWorktreeSetupOutput(t *testing.T) {
+	workRoot := t.TempDir()
+	git := &publishingTestGit{branchPoint: "base"}
+	recorder := newMemoryRunRecorder()
+	options := approvedPublicationOptions(t, git, &recordingPullRequestTracker{}, recorder, io.Discard)
+	options.WorkRoot = workRoot
+	options.WorktreeSetup = "printf setup-stdout; printf setup-stderr >&2"
+
+	preparation, output, err := prepareImplementWorktree(context.Background(), options)
+	if err != nil {
+		t.Fatalf("prepareImplementWorktree() error = %v", err)
+	}
+	_, err = initializePreparedImplementRun(options, implementSetup{
+		git: git, branch: "feat/setup", branchPoint: "base", worktreePath: workRoot,
+	}, preparation, output)
+	if err != nil {
+		t.Fatalf("initializePreparedImplementRun() error = %v", err)
+	}
+	want := "setup-stdout\n[stderr]\nsetup-stderr"
+	if got := recorder.files[runrecord.WorktreeSetupOutputFile]; got != want {
+		t.Fatalf("recorded worktree setup output = %q, want %q", got, want)
+	}
+}
+
+func TestPrepareImplementWorktreeDiscardsUnsetStreams(t *testing.T) {
+	preparation, output, err := prepareImplementWorktree(context.Background(), ImplementOptions{
+		Raw: true, WorkRoot: t.TempDir(),
+		WorktreeSetup: "printf setup-stdout; printf setup-stderr >&2",
+	})
+	if err != nil {
+		t.Fatalf("prepareImplementWorktree() error = %v", err)
+	}
+	if preparation.startedAt.IsZero() || string(output) != "setup-stdout\n[stderr]\nsetup-stderr" {
+		t.Fatalf("preparation/output = %#v/%q, want setup output captured with nil streams", preparation, output)
+	}
+}
+
+func TestPrepareImplementWorktreeReturnsSpanStartWriteFailure(t *testing.T) {
+	wantErr := errors.New("terminal write failed")
+	_, _, err := prepareImplementWorktree(context.Background(), ImplementOptions{
+		Output: worktreeSetupErrorWriter{err: wantErr}, WorkRoot: t.TempDir(), WorktreeSetup: "true",
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("prepareImplementWorktree() error = %v, want terminal write failure", err)
+	}
+}
+
+func TestInitializePreparedImplementRunReportsSetupOutputWriteFailure(t *testing.T) {
+	wantErr := errors.New("setup output write failed")
+	git := &publishingTestGit{branchPoint: "base"}
+	baseRecorder := newMemoryRunRecorder()
+	failingRecorder := &setupOutputFailureRecorder{memoryRunRecorder: baseRecorder, err: wantErr}
+	options := approvedPublicationOptions(t, git, &recordingPullRequestTracker{}, baseRecorder, io.Discard)
+	options.OpenRun = func(RunSpec) (RunRecorder, error) { return failingRecorder, nil }
+	_, err := initializePreparedImplementRun(options, implementSetup{
+		git: git, branch: "feat/setup", branchPoint: "base", worktreePath: options.WorkRoot,
+	}, activitySpanTiming{}, []byte("captured output"))
+	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "record worktree setup output") {
+		t.Fatalf("initializePreparedImplementRun() error = %v, want wrapped setup output error", err)
+	}
+}
+
+func TestMergeSetupCommandOutputHandlesEmptyStreamsAndExistingNewline(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		stdout []byte
+		stderr []byte
+		want   string
+	}{
+		{name: "stdout only", stdout: []byte("stdout\n"), want: "stdout\n"},
+		{name: "stderr only", stderr: []byte("stderr"), want: "[stderr]\nstderr"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := string(mergeSetupCommandOutput(test.stdout, test.stderr)); got != test.want {
+				t.Fatalf("mergeSetupCommandOutput() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+type worktreeSetupErrorWriter struct{ err error }
+
+func (writer worktreeSetupErrorWriter) Write([]byte) (int, error) { return 0, writer.err }
+
+type setupOutputFailureRecorder struct {
+	*memoryRunRecorder
+	err error
+}
+
+func (recorder *setupOutputFailureRecorder) RecordWorktreeSetupOutput([]byte) error {
+	return recorder.err
 }
 
 func TestRunWorktreeSetupReturnsCommandFailure(t *testing.T) {

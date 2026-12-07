@@ -1,9 +1,140 @@
-{{define "activity-spans"}}<div class="activity-span-list">{{range .}}<div class="activity-span-row" id="{{.ElementID}}" hx-preserve><div class="activity-span-heading"><span class="activity-span-label" data-span-field="label">{{.Label}}</span><span class="status-pill {{.OutcomeClass}}" data-span-field="outcome" data-span-status="{{.OutcomeClass}}">{{.Outcome}}</span><span class="activity-span-duration" data-span-field="duration">{{.Duration}}</span></div>{{if .Children}}<div class="activity-span-children">{{template "activity-spans" .Children}}</div>{{end}}</div>{{end}}</div>{{end}}
+{{define "activity-spans"}}<div class="activity-span-list">{{$runDir := .RunDir}}{{range .Spans}}<div class="activity-span-row" id="{{.ElementID}}" data-span-id="{{.SpanID}}" data-panel-available="{{.PanelAvailable}}" data-span-url="/runs/span?path={{urlquery $runDir}}&amp;span={{urlquery .SpanID}}" tabindex="0" aria-expanded="false" hx-preserve><div class="activity-span-heading"><span class="activity-span-label" data-span-field="label">{{.Label}}</span><span class="status-pill {{.OutcomeClass}}" data-span-field="outcome" data-span-status="{{.OutcomeClass}}">{{.Outcome}}</span><span class="activity-span-duration" data-span-field="duration">{{.Duration}}</span></div>{{if .Children.Spans}}<div class="activity-span-children">{{template "activity-spans" .Children}}</div>{{end}}</div>{{end}}</div>{{end}}
 
-{{define "run"}}{{template "layout-start" .}}{{template "run-content" .}}{{if .Page.Run.Refreshing}}<script>
+{{define "span-panel"}}<section class="span-panel" role="region" aria-label="{{.Title}} details" data-live="{{.Live}}"><div class="span-panel-heading"><strong>{{.Title}}</strong>{{if .Outcome}}<span class="status-pill {{.OutcomeClass}}">{{.Outcome}}</span>{{end}}<button class="span-panel-close" type="button" aria-label="Close details">Close</button></div>{{if .Fields}}<dl class="span-panel-fields">{{range .Fields}}<div><dt>{{.Label}}</dt><dd>{{if .URL}}<a href="{{.URL}}">{{.Value}}</a>{{else}}{{.Value}}{{end}}</dd></div>{{end}}</dl>{{end}}{{if .ContentLabel}}<h3>{{.ContentLabel}}</h3><pre class="span-panel-content">{{.Content}}</pre>{{end}}{{if .ArtifactURL}}<a class="span-panel-artifact" href="{{.ArtifactURL}}">Open full Gate output</a>{{end}}</section>{{end}}
+
+{{define "run"}}{{template "layout-start" .}}{{template "run-content" .}}<script>
+(function(){
+  if(window.sylSpanPanels){return;}
+  window.sylSpanPanels=true;
+  var pendingRow=null;
+  var pendingTimer=null;
+  var activeRow=null;
+  var requestController=null;
+  var pollTimer=null;
+  var lastTouch=0;
+  var skipFocusRow=null;
+  function cancelPending(){
+    if(pendingTimer){window.clearTimeout(pendingTimer);pendingTimer=null;}
+    pendingRow=null;
+  }
+  function stopPolling(){
+    if(pollTimer){window.clearTimeout(pollTimer);pollTimer=null;}
+  }
+  function closePanel(row,restoreFocus){
+    if(!row){return;}
+    if(row===activeRow){
+      stopPolling();
+      if(requestController){requestController.abort();requestController=null;}
+      activeRow=null;
+    }
+    row.setAttribute('aria-expanded','false');
+    var panel=row.querySelector(':scope > .span-panel');
+    if(panel){panel.remove();}
+    var loading=row.querySelector(':scope > .span-panel-loading');
+    if(loading){loading.remove();}
+    if(restoreFocus&&document.activeElement!==row){skipFocusRow=row;row.focus();skipFocusRow=null;}
+  }
+  function closeActivePanel(restoreFocus){
+    closePanel(activeRow,restoreFocus);
+  }
+  function alignPanel(row,panel){
+    panel.classList.remove('align-right');
+    if(panel.getBoundingClientRect().right>window.innerWidth-12){panel.classList.add('align-right');}
+  }
+  function updatePanel(row,html){
+    if(row!==activeRow){return;}
+    var parsed=new DOMParser().parseFromString(html,'text/html');
+    var incoming=parsed.querySelector('.span-panel');
+    if(!incoming){closePanel(row,false);return;}
+    var loading=row.querySelector(':scope > .span-panel-loading');
+    if(loading){loading.remove();}
+    var current=row.querySelector(':scope > .span-panel');
+    if(!current){row.appendChild(incoming);current=incoming;}
+    var currentContent=current.querySelector('.span-panel-content');
+    var incomingContent=incoming.querySelector('.span-panel-content');
+    if(currentContent&&incomingContent){
+      var previousScroll=currentContent.scrollTop;
+      var wasAtBottom=previousScroll+currentContent.clientHeight>=currentContent.scrollHeight-4;
+      currentContent.textContent=incomingContent.textContent;
+      currentContent.scrollTop=wasAtBottom?currentContent.scrollHeight:previousScroll;
+    }
+    current.setAttribute('data-live',incoming.getAttribute('data-live')||'false');
+    alignPanel(row,current);
+    if(current.getAttribute('data-live')==='true'){pollTimer=window.setTimeout(function(){fetchPanel(row,true);},1000);}
+  }
+  function fetchPanel(row,refresh){
+    if(row!==activeRow){return;}
+    if(requestController){requestController.abort();}
+    var controller=new AbortController();
+    requestController=controller;
+    fetch(row.getAttribute('data-span-url'),{signal:controller.signal,headers:{'X-Requested-With':'span-panel'}})
+      .then(function(response){if(!response.ok){throw new Error('panel unavailable');}return response.text();})
+      .then(function(html){if(row===activeRow){updatePanel(row,html);}})
+      .catch(function(error){if(error.name!=='AbortError'&&row===activeRow){closePanel(row,false);}})
+      .finally(function(){if(requestController===controller){requestController=null;}});
+  }
+  function openPanel(row){
+    cancelPending();
+    if(row.getAttribute('data-panel-available')==='false'){return;}
+    if(activeRow===row){return;}
+    closeActivePanel(false);
+    activeRow=row;
+    row.setAttribute('aria-expanded','true');
+    var loading=document.createElement('div');
+    loading.className='span-panel-loading';
+    loading.textContent='Loading details…';
+    row.appendChild(loading);
+    alignPanel(row,loading);
+    fetchPanel(row,false);
+  }
+  function schedulePanel(row){
+    if(activeRow===row){return;}
+    cancelPending();
+    pendingRow=row;
+    pendingTimer=window.setTimeout(function(){openPanel(row);},150);
+  }
+  document.body.addEventListener('pointerdown',function(event){
+    if(event.pointerType==='touch'){lastTouch=Date.now();}
+  });
+  document.body.addEventListener('pointerover',function(event){
+    if(event.pointerType==='touch'){return;}
+    var row=event.target.closest('.activity-span-row');
+    if(!row||row.contains(event.relatedTarget)){return;}
+    schedulePanel(row);
+  });
+  document.body.addEventListener('pointerout',function(event){
+    if(event.pointerType==='touch'){return;}
+    var row=event.target.closest('.activity-span-row');
+    if(!row||row.contains(event.relatedTarget)){return;}
+    if(pendingRow===row){cancelPending();}
+    if(activeRow===row){closePanel(row,false);}
+  });
+  document.body.addEventListener('focusin',function(event){
+    var row=event.target.closest('.activity-span-row');
+    if(!row||row===skipFocusRow||Date.now()-lastTouch<800){return;}
+    openPanel(row);
+  });
+  document.body.addEventListener('click',function(event){
+    if(event.target.closest('.span-panel-close')){closeActivePanel(true);lastTouch=0;return;}
+    if(event.target.closest('.span-panel')){lastTouch=0;return;}
+    var row=event.target.closest('.activity-span-row');
+    if(!row){lastTouch=0;return;}
+    if(Date.now()-lastTouch>=800){return;}
+    if(activeRow===row){closePanel(row,false);lastTouch=0;return;}
+    openPanel(row);
+    lastTouch=0;
+  });
+  document.body.addEventListener('keydown',function(event){
+    if(event.key!=='Escape'||!activeRow){return;}
+    event.preventDefault();
+    closeActivePanel(true);
+  });
+}());
+</script>{{if .Page.Run.Refreshing}}<script>
 (function(){
   if(window.sylActivitySpanRefresh){return;}
   window.sylActivitySpanRefresh=true;
+  var preservedPanelScroll=null;
   function directSpanRows(container){
     return Array.prototype.filter.call(container.children,function(child){return child.classList.contains('activity-span-row');});
   }
@@ -51,6 +182,15 @@
   }
   document.body.addEventListener('htmx:beforeSwap',function(event){
     if(!event.detail.target||event.detail.target.id!=='run-content'){return;}
+    var currentPanel=document.querySelector('.span-panel');
+    if(currentPanel){
+      var currentContent=currentPanel.querySelector('.span-panel-content');
+      preservedPanelScroll={
+        rowID:currentPanel.parentElement.id,
+        panel:currentPanel.scrollTop,
+        content:currentContent?currentContent.scrollTop:0
+      };
+    }
     var template=document.createElement('template');
     template.innerHTML=event.detail.serverResponse;
     var incoming=template.content.querySelector('#run-content');
@@ -60,6 +200,19 @@
       if(current){syncSpanRow(current,row);}
     });
     event.detail.serverResponse=template.innerHTML;
+  });
+  document.body.addEventListener('htmx:afterSwap',function(event){
+    if(!event.detail.target||event.detail.target.id!=='run-content'||!preservedPanelScroll){return;}
+    var scroll=preservedPanelScroll;
+    preservedPanelScroll=null;
+    window.requestAnimationFrame(function(){
+      var row=document.getElementById(scroll.rowID);
+      var panel=row&&row.querySelector(':scope > .span-panel');
+      if(!panel){return;}
+      panel.scrollTop=scroll.panel;
+      var content=panel.querySelector('.span-panel-content');
+      if(content){content.scrollTop=scroll.content;}
+    });
   });
 }());
 </script>{{end}}{{template "layout-end" .}}{{end}}
@@ -79,13 +232,13 @@
 <section class="section run-card" aria-labelledby="summary-heading"><h2 id="summary-heading">Summary</h2><p class="run-summary">{{.Page.Summary}}</p></section>
 {{end}}
 
-{{if or .Page.PublicationStatus .Page.PublicationSpans}}
+{{if or .Page.PublicationStatus .Page.PublicationSpans.Spans}}
 <section class="section run-card" aria-labelledby="publication-heading"><h2 id="publication-heading">Publication</h2>{{if .Page.PublicationStatus}}<p>Outcome: {{.Page.PublicationStatus}}</p>{{end}}
 {{if .Page.PublicationURL}}<p>Pull request: <a href="{{.Page.PublicationURL}}">{{.Page.PublicationURL}}</a></p>{{end}}
 {{if .Page.PublicationStep}}<p>Failed at: {{.Page.PublicationStep}}</p>{{end}}
-{{if .Page.PublicationError}}<p>Error: {{.Page.PublicationError}}</p>{{end}}{{if .Page.PublicationSpans}}{{template "activity-spans" .Page.PublicationSpans}}{{end}}
+{{if .Page.PublicationError}}<p>Error: {{.Page.PublicationError}}</p>{{end}}{{if .Page.PublicationSpans.Spans}}{{template "activity-spans" .Page.PublicationSpans}}{{end}}
 </section>
-{{end}}{{if .Page.SetupSpans}}<section class="section run-card" aria-labelledby="setup-heading"><h2 id="setup-heading">Setup</h2>{{template "activity-spans" .Page.SetupSpans}}</section>{{end}}
+{{end}}{{if .Page.SetupSpans.Spans}}<section class="section run-card" aria-labelledby="setup-heading"><h2 id="setup-heading">Setup</h2>{{template "activity-spans" .Page.SetupSpans}}</section>{{end}}
 
 <section class="section run-card" aria-labelledby="iterations-heading"><h2 id="iterations-heading">Iterations</h2>
 {{if .Page.Iterations}}
@@ -101,7 +254,7 @@
 {{end}}
 </div>
 {{end}}
-{{if .Activity}}<div class="run-activity">Activity: {{.Activity}}</div>{{end}}{{if .Spans}}{{template "activity-spans" .Spans}}{{end}}
+{{if .Activity}}<div class="run-activity">Activity: {{.Activity}}</div>{{end}}{{if .Spans.Spans}}{{template "activity-spans" .Spans}}{{end}}
 {{if .HasVerdict}}
 <div class="verdict-card {{.VerdictClass}}"><div class="verdict-heading"><span class="status-pill {{.VerdictClass}}">{{.VerdictStatus}}</span><span>{{.VerdictSummary}}</span><span class="finding-counts">{{.BlockingCount}} blocking · {{.NitCount}} nits</span></div>
 {{if .FindingGroups}}<div class="finding-groups">{{range .FindingGroups}}<div class="finding-group"><h3>{{.Label}} · {{.Count}}</h3>{{range .Findings}}<div class="finding"><code>{{.Location}}</code><span>{{.Issue}}</span></div>{{end}}</div>{{end}}</div>{{else}}<span class="no-findings">No findings</span>{{end}}

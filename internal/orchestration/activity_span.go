@@ -91,8 +91,24 @@ func startActivitySpan(
 	label string,
 	transcript *ui.CompactTranscript,
 ) (*activitySpan, error) {
+	return startActivitySpanWithAttempt(
+		state, output, mode, clock, iteration, activity, label, transcript, 0,
+	)
+}
+
+func startActivitySpanWithAttempt(
+	state *runStateTracker,
+	output io.Writer,
+	mode HarnessOutputMode,
+	clock ui.Clock,
+	iteration int,
+	activity runrecord.Activity,
+	label string,
+	transcript *ui.CompactTranscript,
+	attempt int,
+) (*activitySpan, error) {
 	startedAt := spanNow(clock)
-	start, err := state.startActivitySpan(iteration, activity, label, startedAt)
+	start, err := state.startActivitySpanWithAttempt(iteration, activity, label, startedAt, attempt)
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +176,19 @@ func (span *activitySpan) finish(ctx context.Context, operationErr error) error 
 }
 
 func (span *activitySpan) finishWithOutcome(ctx context.Context, operationErr error, successOutcome activitySpanOutcome) error {
+	return span.finishWithOutcomeAndDetails(ctx, operationErr, successOutcome, "")
+}
+
+func (span *activitySpan) finishWithDetails(ctx context.Context, operationErr error, details string) error {
+	return span.finishWithOutcomeAndDetails(ctx, operationErr, activitySpanCompleted, details)
+}
+
+func (span *activitySpan) finishWithOutcomeAndDetails(
+	ctx context.Context,
+	operationErr error,
+	successOutcome activitySpanOutcome,
+	details string,
+) error {
 	if span == nil || span.ended {
 		return operationErr
 	}
@@ -167,7 +196,7 @@ func (span *activitySpan) finishWithOutcome(ctx context.Context, operationErr er
 	endedAt := spanNow(span.clock)
 	outcome := activitySpanOutcomeFor(ctx, operationErr, successOutcome)
 	childrenErr := span.finishOpenChildren(endedAt, outcome)
-	stateErr := span.state.endActivitySpan(span.start.SpanID, outcome, endedAt)
+	stateErr := span.state.endActivitySpanWithDetails(span.start.SpanID, outcome, endedAt, details)
 	var viewErr error
 	if span.view != nil {
 		viewErr = span.view.End(endedAt, string(outcome))
@@ -491,14 +520,25 @@ func (spans activitySpanContext) run(
 	label string,
 	operation func() error,
 ) error {
+	return spans.runWithDetails(ctx, activity, label, func() (string, error) {
+		return "", operation()
+	})
+}
+
+func (spans activitySpanContext) runWithDetails(
+	ctx context.Context,
+	activity runrecord.Activity,
+	label string,
+	operation func() (string, error),
+) error {
 	span, err := startActivitySpan(
 		spans.state, spans.output, spans.mode, spans.clock, spans.iteration, activity, label, spans.transcript,
 	)
 	if err != nil {
 		return err
 	}
-	operationErr := operation()
-	return span.finish(ctx, operationErr)
+	details, operationErr := operation()
+	return span.finishWithDetails(ctx, operationErr, details)
 }
 
 type activitySpanTiming struct {

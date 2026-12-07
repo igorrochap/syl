@@ -307,10 +307,12 @@ func TestBuildRunPreparesActivitySpanRows(t *testing.T) {
 			ID: "span-publish", Label: "opening PR", Outcome: readmodel.ActivitySpanOutcomeFailed, OutcomeLabel: "failed",
 			Duration: 5 * time.Second, DurationKnown: true,
 		}},
+		Run: readmodel.RunDetail{RunDir: "/project/.syl/runs/run"},
 		Iterations: []readmodel.Iteration{{
 			Number: 1,
 			Spans: []readmodel.ActivitySpan{{
-				ID: "span-role", Label: "implementing", Outcome: readmodel.ActivitySpanOutcomeRunning, OutcomeLabel: "running",
+				ID: "span-role", Activity: runrecord.Implementing, HasTranscript: true,
+				Label: "implementing", Outcome: readmodel.ActivitySpanOutcomeRunning, OutcomeLabel: "running",
 				Duration: time.Minute, DurationKnown: true,
 				Children: []readmodel.ActivitySpan{{
 					ID: "span-child", Label: "running Gates", Outcome: readmodel.ActivitySpanOutcomeGreen, OutcomeLabel: "green",
@@ -319,22 +321,22 @@ func TestBuildRunPreparesActivitySpanRows(t *testing.T) {
 			}},
 		}},
 	})
-	if len(page.SetupSpans) != 1 || len(page.PublicationSpans) != 1 ||
-		len(page.Iterations) != 1 || len(page.Iterations[0].Spans) != 1 {
+	if len(page.SetupSpans.Spans) != 1 || len(page.PublicationSpans.Spans) != 1 ||
+		len(page.Iterations) != 1 || len(page.Iterations[0].Spans.Spans) != 1 {
 		t.Fatalf("Run activity spans = %#v, want Setup, iteration, and Publication rows", page)
 	}
-	if got := page.SetupSpans[0]; got.ElementID != "activity-span-span-setup" || got.Label != "preparing worktree" ||
+	if got := page.SetupSpans.Spans[0]; got.ElementID != "activity-span-span-setup" || got.Label != "preparing worktree" ||
 		got.Outcome != "completed" || got.OutcomeClass != "completed" || got.Duration != "2s" {
 		t.Fatalf("Setup row = %#v", got)
 	}
-	parent := page.Iterations[0].Spans[0]
-	if parent.ElementID != "activity-span-span-role" || parent.OutcomeClass != "running" || parent.Duration != "1m" || len(parent.Children) != 1 {
+	parent := page.Iterations[0].Spans.Spans[0]
+	if parent.ElementID != "activity-span-span-role" || parent.OutcomeClass != "running" || parent.Duration != "1m" || len(parent.Children.Spans) != 1 || !parent.PanelAvailable {
 		t.Fatalf("iteration parent row = %#v", parent)
 	}
-	if child := parent.Children[0]; child.ElementID != "activity-span-span-child" || child.OutcomeClass != "green" || child.Duration != "2s" {
+	if child := parent.Children.Spans[0]; child.ElementID != "activity-span-span-child" || child.OutcomeClass != "green" || child.Duration != "2s" {
 		t.Fatalf("child row = %#v", child)
 	}
-	if got := page.PublicationSpans[0]; got.ElementID != "activity-span-span-publish" ||
+	if got := page.PublicationSpans.Spans[0]; got.ElementID != "activity-span-span-publish" ||
 		got.OutcomeClass != "red" || got.Duration != "5s" {
 		t.Fatalf("Publication row = %#v", got)
 	}
@@ -361,7 +363,7 @@ func TestActivitySpanOutcomeClassesShareStatusAndVerdictMappings(t *testing.T) {
 		page := pageview.BuildRun(readmodel.RunPage{SetupSpans: []readmodel.ActivitySpan{{
 			ID: "span", Outcome: test.outcome, OutcomeLabel: string(test.outcome),
 		}}})
-		if got := page.SetupSpans[0].OutcomeClass; got != test.want {
+		if got := page.SetupSpans.Spans[0].OutcomeClass; got != test.want {
 			t.Errorf("outcome %q class = %q, want %q", test.outcome, got, test.want)
 		}
 	}

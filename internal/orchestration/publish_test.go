@@ -1,14 +1,61 @@
 package orchestration
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
 )
+
+func TestCommitActivityRecordsFailureToBuildConventionalCommitMessage(t *testing.T) {
+	git := &publishingTestGit{branchPoint: "base", changed: true}
+	recorder := newMemoryRunRecorder()
+	state := newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement}))
+	spans := newActivitySpanContext(ImplementOptions{Output: io.Discard, Raw: true}, state, 1)
+	_, _, err := commitApprovedImplementationWithActivity(context.Background(), ImplementOptions{
+		Ticket: tracker.Ticket{Number: 305, Title: "Span panels"}, Output: io.Discard, Raw: true,
+	}, implementSetup{git: git, branch: "missing-type", branchPoint: "base"}, spans)
+	if err == nil || !strings.Contains(err.Error(), "has no conventional type") {
+		t.Fatalf("commitApprovedImplementationWithActivity() error = %v, want conventional branch error", err)
+	}
+	assertActivitySpanDetails(t, recorder.activities, "approved — committing", "")
+}
+
+func TestCommittedRevisionDetailsHandlesMissingGitMetadata(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		git  *publishingTestGit
+		want string
+	}{
+		{
+			name: "revision command fails",
+			git: &publishingTestGit{
+				branchPoint: "base", failCommand: "rev-parse HEAD", failure: errors.New("git unavailable"),
+			},
+		},
+		{name: "revision is empty", git: &publishingTestGit{branchPoint: " \n"}},
+		{
+			name: "message command fails",
+			git: &publishingTestGit{
+				branchPoint: "abc123", failCommand: "show -s --format=%B HEAD", failure: errors.New("message unavailable"),
+			},
+			want: "Commit SHA: abc123",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := committedRevisionDetails(context.Background(), test.git); got != test.want {
+				t.Fatalf("committedRevisionDetails() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
 
 func TestEnsureClosingReferenceMatchesExactTicketNumber(t *testing.T) {
 	for _, test := range []struct {

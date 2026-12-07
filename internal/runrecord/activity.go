@@ -12,6 +12,7 @@ import (
 )
 
 const activitiesFile = "activities.jsonl"
+const maxActivityEventSize = 16 * 1024 * 1024
 
 // ReadActivities decodes the Activity log inside a Run directory.
 func ReadActivities(runDirectory string, files FileSystem) ([]ActivityEvent, error) {
@@ -57,6 +58,7 @@ type ActivitySpanStart struct {
 	TranscriptPath string            `json:"transcript_path,omitempty"`
 	Activity       Activity          `json:"activity"`
 	Iteration      string            `json:"iteration"`
+	Attempt        int               `json:"attempt,omitempty"`
 	Label          string            `json:"label"`
 	StartedAt      time.Time         `json:"started_at"`
 }
@@ -73,6 +75,7 @@ type ActivitySpanEnd struct {
 	EndedAt time.Time         `json:"ended_at"`
 	Outcome string            `json:"outcome"`
 	Answer  string            `json:"answer,omitempty"`
+	Details string            `json:"details,omitempty"`
 }
 
 // ActivityEvent is one decoded Activity log line.
@@ -86,6 +89,7 @@ type ActivityEvent struct {
 func ParseActivities(contents []byte) ([]ActivityEvent, error) {
 	var events []ActivityEvent
 	scanner := bufio.NewScanner(strings.NewReader(string(contents)))
+	scanner.Buffer(make([]byte, 64*1024), maxActivityEventSize)
 	lineNumber := 0
 	for scanner.Scan() {
 		lineNumber++

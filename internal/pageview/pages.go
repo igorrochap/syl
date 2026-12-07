@@ -249,8 +249,8 @@ type Run struct {
 	PublicationStep   string
 	PublicationError  string
 	PublicationURL    string
-	SetupSpans        []RunSpan
-	PublicationSpans  []RunSpan
+	SetupSpans        RunSpanGroup
+	PublicationSpans  RunSpanGroup
 	DiffStat          string
 	DiffStatKnown     bool
 	Iterations        []RunIteration
@@ -299,7 +299,7 @@ type RunMetadata struct {
 type RunIteration struct {
 	Number         int
 	Activity       string
-	Spans          []RunSpan
+	Spans          RunSpanGroup
 	Roles          []RunRole
 	HasVerdict     bool
 	VerdictStatus  string
@@ -312,12 +312,20 @@ type RunIteration struct {
 
 // RunSpan is one display-ready Activity span on a Run page.
 type RunSpan struct {
-	ElementID    string
-	Label        string
-	Outcome      string
-	OutcomeClass string
-	Duration     string
-	Children     []RunSpan
+	ElementID      string
+	SpanID         string
+	Label          string
+	Outcome        string
+	OutcomeClass   string
+	Duration       string
+	PanelAvailable bool
+	Children       RunSpanGroup
+}
+
+// RunSpanGroup provides the Run path once for a list of Activity span rows.
+type RunSpanGroup struct {
+	RunDir string
+	Spans  []RunSpan
 }
 
 // RunRole is one role invocation shown in an iteration.
@@ -365,8 +373,8 @@ func BuildRun(model readmodel.RunPage) Run {
 		PublicationStep:   string(model.Publication.Step),
 		PublicationError:  model.Publication.Error,
 		PublicationURL:    model.Publication.URL,
-		SetupSpans:        buildRunSpans(model.SetupSpans),
-		PublicationSpans:  buildRunSpans(model.PublicationSpans),
+		SetupSpans:        buildRunSpans(model.SetupSpans, model.Run.RunDir),
+		PublicationSpans:  buildRunSpans(model.PublicationSpans, model.Run.RunDir),
 		DiffStat:          model.DiffStat,
 		DiffStatKnown:     model.DiffStatKnown,
 		Iterations:        make([]RunIteration, 0, len(model.Iterations)),
@@ -381,7 +389,7 @@ func BuildRun(model readmodel.RunPage) Run {
 		page.DiffStat = "—"
 	}
 	for _, iteration := range model.Iterations {
-		page.Iterations = append(page.Iterations, buildRunIteration(iteration))
+		page.Iterations = append(page.Iterations, buildRunIteration(iteration, model.Run.RunDir))
 	}
 	for _, usage := range model.Usage {
 		page.Usage = append(page.Usage, buildRoleUsage(usage))
@@ -465,11 +473,11 @@ func buildRunMetadata(metadata readmodel.RunMetadata) RunMetadata {
 	return page
 }
 
-func buildRunIteration(iteration readmodel.Iteration) RunIteration {
+func buildRunIteration(iteration readmodel.Iteration, runDir string) RunIteration {
 	page := RunIteration{
 		Number:         iteration.Number,
 		Activity:       iteration.Activity,
-		Spans:          buildRunSpans(iteration.Spans),
+		Spans:          buildRunSpans(iteration.Spans, runDir),
 		Roles:          make([]RunRole, 0, len(iteration.Roles)),
 		HasVerdict:     iteration.HasVerdict,
 		VerdictStatus:  string(iteration.Verdict.Status),
@@ -488,26 +496,30 @@ func buildRunIteration(iteration readmodel.Iteration) RunIteration {
 	return page
 }
 
-func buildRunSpans(spans []readmodel.ActivitySpan) []RunSpan {
-	runSpans := make([]RunSpan, 0, len(spans))
+func buildRunSpans(spans []readmodel.ActivitySpan, runDir string) RunSpanGroup {
+	group := RunSpanGroup{RunDir: runDir, Spans: make([]RunSpan, 0, len(spans))}
 	for _, span := range spans {
 		duration := "—"
 		if span.DurationKnown {
 			duration = FormatDuration(span.Duration)
 		}
-		runSpans = append(runSpans, RunSpan{
-			ElementID:    "activity-span-" + span.ID,
-			Label:        span.Label,
-			Outcome:      span.OutcomeLabel,
-			OutcomeClass: activitySpanClass(span.Outcome),
-			Duration:     duration,
-			Children:     buildRunSpans(span.Children),
+		panelAvailable := span.Activity != runrecord.Implementing && span.Activity != runrecord.Reviewing || span.HasTranscript
+		group.Spans = append(group.Spans, RunSpan{
+			ElementID:      "activity-span-" + span.ID,
+			SpanID:         span.ID,
+			Label:          span.Label,
+			Outcome:        span.OutcomeLabel,
+			OutcomeClass:   ActivitySpanClass(span.Outcome),
+			Duration:       duration,
+			PanelAvailable: panelAvailable,
+			Children:       buildRunSpans(span.Children, runDir),
 		})
 	}
-	return runSpans
+	return group
 }
 
-func activitySpanClass(outcome readmodel.ActivitySpanOutcome) string {
+// ActivitySpanClass presents normalized Activity outcomes with the Run page's status mapping.
+func ActivitySpanClass(outcome readmodel.ActivitySpanOutcome) string {
 	switch outcome {
 	case readmodel.ActivitySpanOutcomeApprove, readmodel.ActivitySpanOutcomeRevise:
 		return verdictClass(string(outcome))
