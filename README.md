@@ -438,8 +438,10 @@ direct querying as well.
 ### Answer a QUESTION from a harness
 
 A Harness can pause mid-run and print a `QUESTION`. When it does, `syl`
-prints the question and waits for your answer on stdin. Type your answer,
-then submit it with an empty line or end-of-file (Ctrl-D).
+prints the question and waits for your answer. Type it at the terminal's
+`answer>` prompt and press Enter, or submit it from the Run page. The first
+answer from either place wins. A trailing backslash continues the terminal
+answer onto the next line.
 
 ## Configuration reference
 

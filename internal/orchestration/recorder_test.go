@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -79,6 +80,34 @@ type memoryRunRecorder struct {
 
 var _ RunRecorder = (*memoryRunRecorder)(nil)
 
+type activityLogRunRecorder struct {
+	*memoryRunRecorder
+	writer *runrecord.Writer
+}
+
+var _ RunRecorder = (*activityLogRunRecorder)(nil)
+
+func (r *activityLogRunRecorder) RecordActivityStart(start runrecord.ActivitySpanStart) error {
+	if err := r.writer.AppendActivityStart(start); err != nil {
+		return err
+	}
+	return r.memoryRunRecorder.RecordActivityStart(start)
+}
+
+func (r *activityLogRunRecorder) RecordActivityEnd(end runrecord.ActivitySpanEnd) error {
+	if err := r.writer.AppendActivityEnd(end); err != nil {
+		return err
+	}
+	return r.memoryRunRecorder.RecordActivityEnd(end)
+}
+
+func (r *activityLogRunRecorder) AppendSpanTranscript(spanID string, contents []byte) error {
+	if err := r.writer.AppendSpanTranscript(spanID, contents); err != nil {
+		return err
+	}
+	return r.memoryRunRecorder.AppendSpanTranscript(spanID, contents)
+}
+
 func openDiskRecorder(originRoot string, spec RunSpec) (*diskRunRecorder, error) {
 	return openDiskRun(originRoot, sylhome.Dir{}, nil, spec)
 }
@@ -149,17 +178,31 @@ func (r *memoryRunRecorder) RecordNoGate(iteration int) (string, error) {
 	return filepath.Join(r.dir, name), nil
 }
 
+func (r *memoryRunRecorder) RecordWorktreeSetupOutput(contents []byte) error {
+	r.files[runrecord.WorktreeSetupOutputFile] = string(contents)
+	return nil
+}
+
 func (r *memoryRunRecorder) RecordState(state runrecord.State) {
 	r.states = append(r.states, state)
 }
 
 func (r *memoryRunRecorder) RecordActivityStart(start runrecord.ActivitySpanStart) error {
+	if start.TranscriptPath != "" {
+		r.files[start.TranscriptPath] = ""
+	}
 	r.activities = append(r.activities, runrecord.ActivityEvent{Type: runrecord.ActivityStart, Start: &start})
 	return nil
 }
 
 func (r *memoryRunRecorder) RecordActivityEnd(end runrecord.ActivitySpanEnd) error {
 	r.activities = append(r.activities, runrecord.ActivityEvent{Type: runrecord.ActivityEnd, End: &end})
+	return nil
+}
+
+func (r *memoryRunRecorder) AppendSpanTranscript(spanID string, contents []byte) error {
+	path := runrecord.SpanTranscriptPath(spanID)
+	r.files[path] += string(contents)
 	return nil
 }
 
@@ -996,6 +1039,10 @@ func TestRunImplementPublishesApprovedDiffAndSkipsEmptyDiff(t *testing.T) {
 				assertPublicationActivityOrder(t, recorder.activities,
 					"approved — committing", "approved — pushing", "approved — opening PR",
 				)
+				assertActivitySpanDetails(t, recorder.activities, "approved — committing",
+					"Commit SHA: 123456789\nCommit message:\nfeat: Add resilient workflow (#42)")
+				assertActivitySpanDetails(t, recorder.activities, "approved — opening PR",
+					"https://github.com/example/project/pull/23")
 				assertActivityOutputOrder(t, output.String(),
 					"finished approved — committing — completed (", "finished approved — pushing — completed (", "finished approved — opening PR — completed (",
 				)
@@ -1021,6 +1068,24 @@ func TestRunImplementPublishesApprovedDiffAndSkipsEmptyDiff(t *testing.T) {
 				t.Fatalf("git calls = %v, want no commit or push for an empty diff", git.calls)
 			}
 		})
+	}
+}
+
+func TestDiskRunRecorderWritesWorktreeSetupOutput(t *testing.T) {
+	originRoot := t.TempDir()
+	recorder, err := openDiskRecorder(originRoot, RunSpec{
+		Kind: runrecord.Implement, TicketRef: "#305", WorkRoot: originRoot, MaxIterations: 1,
+	})
+	if err != nil {
+		t.Fatalf("openDiskRecorder() error = %v", err)
+	}
+	contents := []byte("setup stdout\n[stderr]\nsetup stderr\n")
+	if err := recorder.RecordWorktreeSetupOutput(contents); err != nil {
+		t.Fatalf("RecordWorktreeSetupOutput() error = %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(recorder.dir, runrecord.WorktreeSetupOutputFile))
+	if err != nil || !bytes.Equal(got, contents) {
+		t.Fatalf("recorded setup output = %q, error = %v, want %q", got, err, contents)
 	}
 }
 
@@ -1680,6 +1745,7 @@ func TestRunImplementReportsPullRequestFailureCommandOnly(t *testing.T) {
 	assertActivitySpanOutcome(t, recorder.activities, "approved — committing", "completed")
 	assertActivitySpanOutcome(t, recorder.activities, "approved — pushing", "completed")
 	assertActivitySpanOutcome(t, recorder.activities, "approved — opening PR", "failed")
+	assertActivitySpanDetails(t, recorder.activities, "approved — opening PR", "create draft pull request: GitHub is unavailable")
 }
 
 func TestRunImplementPushFailureKeepsApprovedCommitAndPrintsRemainingCommands(t *testing.T) {
@@ -1744,6 +1810,26 @@ func TestRunImplementPushFailureKeepsApprovedCommitAndPrintsRemainingCommands(t 
 	assertPublicationActivityOrder(t, activities, "approved — committing", "approved — pushing")
 	assertActivitySpanOutcome(t, activities, "approved — committing", "completed")
 	assertActivitySpanOutcome(t, activities, "approved — pushing", "failed")
+	pushDetails := activitySpanDetails(t, activities, "approved — pushing")
+	if strings.TrimSpace(pushDetails) == "" || !strings.Contains(pushDetails, "fatal: 'origin' does not appear to be a git repository") {
+		t.Fatalf("push Activity details = %q, want the command failure output", pushDetails)
+	}
+}
+
+func TestRunImplementRecordsPushFailureOutput(t *testing.T) {
+	git := &publishingTestGit{
+		branchPoint: "branch-point", changed: true,
+		failCommand:   "push -u origin feat/add-resilient-workflow",
+		failureOutput: "remote rejected the update", failure: errors.New("exit status 1"),
+	}
+	recorder := newMemoryRunRecorder()
+	err := RunImplement(context.Background(), approvedPublicationOptions(
+		t, git, &recordingPullRequestTracker{}, recorder, io.Discard,
+	))
+	if err == nil || !strings.Contains(err.Error(), "publication failed during push:") {
+		t.Fatalf("RunImplement() error = %v, want push publication failure", err)
+	}
+	assertActivitySpanDetails(t, recorder.activities, "approved — pushing", "remote rejected the update\nexit status 1")
 }
 
 func assertPublicationActivityOrder(t *testing.T, events []runrecord.ActivityEvent, labels ...string) {
@@ -1796,6 +1882,30 @@ func assertActivitySpanOutcome(t *testing.T, events []runrecord.ActivityEvent, l
 		t.Fatalf("Activity span %q has no end event", label)
 	}
 	t.Fatalf("Activity span %q was not recorded", label)
+}
+
+func assertActivitySpanDetails(t *testing.T, events []runrecord.ActivityEvent, label, want string) {
+	t.Helper()
+	if got := activitySpanDetails(t, events, label); got != want {
+		t.Fatalf("Activity span %q details = %q, want %q", label, got, want)
+	}
+}
+
+func activitySpanDetails(t *testing.T, events []runrecord.ActivityEvent, label string) string {
+	t.Helper()
+	for _, event := range events {
+		if event.Start == nil || event.Start.Label != label {
+			continue
+		}
+		for _, end := range events {
+			if end.End != nil && end.End.SpanID == event.Start.SpanID {
+				return end.End.Details
+			}
+		}
+		t.Fatalf("Activity span %q has no end event", label)
+	}
+	t.Fatalf("Activity span %q was not recorded", label)
+	return ""
 }
 
 func newPublicationTestRepository(t *testing.T) (string, string, gitadapter.ExecGitRunner) {
@@ -1885,11 +1995,12 @@ func assertPublicationFailureRun(t *testing.T, recorder *memoryRunRecorder, step
 }
 
 type publishingTestGit struct {
-	branchPoint string
-	changed     bool
-	calls       []string
-	failCommand string
-	failure     error
+	branchPoint   string
+	changed       bool
+	calls         []string
+	failCommand   string
+	failure       error
+	failureOutput string
 }
 
 func (g *publishingTestGit) Run(_ context.Context, args ...string) (string, error) {
@@ -1899,13 +2010,18 @@ func (g *publishingTestGit) Run(_ context.Context, args ...string) (string, erro
 	}
 	g.calls = append(g.calls, command)
 	if command == g.failCommand {
-		return "", g.failure
+		return g.failureOutput, g.failure
 	}
 	switch command {
 	case "status --porcelain --untracked-files=all":
 		return "", nil
 	case "rev-parse HEAD":
+		if slices.Contains(g.calls, "commit -m feat: Add resilient workflow (#42)") {
+			return "123456789\n", nil
+		}
 		return g.branchPoint, nil
+	case "show -s --format=%B HEAD":
+		return "feat: Add resilient workflow (#42)\n", nil
 	case "symbolic-ref --quiet --short HEAD":
 		return "main\n", nil
 	case "diff " + g.branchPoint:

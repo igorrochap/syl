@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/ui"
 )
@@ -32,13 +33,36 @@ type activitySpan struct {
 	childOrder []string
 	question   *childActivitySpan
 	ended      bool
+	transcript *spanTranscriptWriter
 }
 
 type childActivitySpan struct {
-	start  runrecord.ActivitySpanStart
-	parent *activitySpan
-	viewID string
-	ended  bool
+	start      runrecord.ActivitySpanStart
+	parent     *activitySpan
+	viewID     string
+	ended      bool
+	transcript *spanTranscriptWriter
+}
+
+type spanTranscriptWriter struct {
+	state        *runStateTracker
+	spanID       string
+	atLineStart  bool
+	lastTextKind spanTranscriptTextKind
+}
+
+type spanTranscriptTextKind uint8
+
+const (
+	spanTranscriptProse spanTranscriptTextKind = iota + 1
+	spanTranscriptThinking
+)
+
+func newSpanTranscriptWriter(state *runStateTracker, start runrecord.ActivitySpanStart) *spanTranscriptWriter {
+	if start.TranscriptPath == "" {
+		return nil
+	}
+	return &spanTranscriptWriter{state: state, spanID: start.SpanID, atLineStart: true}
 }
 
 type timedActivityChild interface {
@@ -52,6 +76,11 @@ type subagentEventSink interface {
 	startTimedChild(label string) (timedActivityChild, error)
 }
 
+type spanTranscriptSink interface {
+	SpanTranscriptEvent(event harness.Event) error
+	SubagentTranscriptEvent(event harness.Event) error
+}
+
 func startActivitySpan(
 	state *runStateTracker,
 	output io.Writer,
@@ -62,8 +91,24 @@ func startActivitySpan(
 	label string,
 	transcript *ui.CompactTranscript,
 ) (*activitySpan, error) {
+	return startActivitySpanWithAttempt(
+		state, output, mode, clock, iteration, activity, label, transcript, 0,
+	)
+}
+
+func startActivitySpanWithAttempt(
+	state *runStateTracker,
+	output io.Writer,
+	mode HarnessOutputMode,
+	clock ui.Clock,
+	iteration int,
+	activity runrecord.Activity,
+	label string,
+	transcript *ui.CompactTranscript,
+	attempt int,
+) (*activitySpan, error) {
 	startedAt := spanNow(clock)
-	start, err := state.startActivitySpan(iteration, activity, label, startedAt)
+	start, err := state.startActivitySpanWithAttempt(iteration, activity, label, startedAt, attempt)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +119,7 @@ func startActivitySpan(
 	}
 	return &activitySpan{
 		start: start, view: view, clock: clock, state: state, iteration: iteration,
-		children: make(map[string]*childActivitySpan),
+		children: make(map[string]*childActivitySpan), transcript: newSpanTranscriptWriter(state, start),
 	}, nil
 }
 
@@ -131,6 +176,19 @@ func (span *activitySpan) finish(ctx context.Context, operationErr error) error 
 }
 
 func (span *activitySpan) finishWithOutcome(ctx context.Context, operationErr error, successOutcome activitySpanOutcome) error {
+	return span.finishWithOutcomeAndDetails(ctx, operationErr, successOutcome, "")
+}
+
+func (span *activitySpan) finishWithDetails(ctx context.Context, operationErr error, details string) error {
+	return span.finishWithOutcomeAndDetails(ctx, operationErr, activitySpanCompleted, details)
+}
+
+func (span *activitySpan) finishWithOutcomeAndDetails(
+	ctx context.Context,
+	operationErr error,
+	successOutcome activitySpanOutcome,
+	details string,
+) error {
 	if span == nil || span.ended {
 		return operationErr
 	}
@@ -138,7 +196,7 @@ func (span *activitySpan) finishWithOutcome(ctx context.Context, operationErr er
 	endedAt := spanNow(span.clock)
 	outcome := activitySpanOutcomeFor(ctx, operationErr, successOutcome)
 	childrenErr := span.finishOpenChildren(endedAt, outcome)
-	stateErr := span.state.endActivitySpan(span.start.SpanID, outcome, endedAt)
+	stateErr := span.state.endActivitySpanWithDetails(span.start.SpanID, outcome, endedAt, details)
 	var viewErr error
 	if span.view != nil {
 		viewErr = span.view.End(endedAt, string(outcome))
@@ -160,7 +218,7 @@ func (span *activitySpan) SubagentStarted(id, label string) error {
 		return nil
 	}
 	startedAt := spanNow(span.clock)
-	child, err := span.registerChild(span.start.Activity, label, startedAt)
+	child, err := span.registerChild(span.start.Activity, label, startedAt, withSpanTranscript)
 	if err != nil {
 		return err
 	}
@@ -180,7 +238,9 @@ func (span *activitySpan) startAwaitingAnswer(question string) (*childActivitySp
 	if span == nil || span.state == nil {
 		return nil, nil
 	}
-	child, err := span.registerChild(runrecord.AwaitingAnswer, question, spanNow(span.clock))
+	child, err := span.registerChild(
+		runrecord.AwaitingAnswer, question, spanNow(span.clock), withoutSpanTranscript,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -188,14 +248,21 @@ func (span *activitySpan) startAwaitingAnswer(question string) (*childActivitySp
 	return child, nil
 }
 
-func (span *activitySpan) registerChild(activity runrecord.Activity, label string, startedAt time.Time) (*childActivitySpan, error) {
+func (span *activitySpan) registerChild(
+	activity runrecord.Activity,
+	label string,
+	startedAt time.Time,
+	transcript spanTranscriptMode,
+) (*childActivitySpan, error) {
 	start, err := span.state.startChildActivitySpan(
-		span.start.SpanID, span.iteration, activity, label, startedAt,
+		span.start.SpanID, span.iteration, activity, label, startedAt, transcript,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return &childActivitySpan{start: start, parent: span}, nil
+	return &childActivitySpan{
+		start: start, parent: span, transcript: newSpanTranscriptWriter(span.state, start),
+	}, nil
 }
 
 func (span *activitySpan) finishAwaitingAnswer(child *childActivitySpan, answer string, outcome activitySpanOutcome) error {
@@ -259,6 +326,79 @@ func (span *activitySpan) SubagentTool(id, name, gist string) {
 	span.view.SubagentTool(id, name, gist)
 }
 
+func (span *activitySpan) SpanTranscriptEvent(event harness.Event) error {
+	if span == nil || span.transcript == nil {
+		return nil
+	}
+	return span.transcript.append(event)
+}
+
+func (span *activitySpan) SubagentTranscriptEvent(event harness.Event) error {
+	if span == nil {
+		return nil
+	}
+	child, exists := span.children[event.SubagentID]
+	if !exists || child.transcript == nil {
+		return nil
+	}
+	return child.transcript.append(event)
+}
+
+func (writer *spanTranscriptWriter) append(event harness.Event) error {
+	switch event.Type {
+	case harness.EventAssistantText, harness.EventResult:
+		return writer.appendText(event.Text, spanTranscriptProse)
+	case harness.EventThinkingText:
+		return writer.appendText(event.Text, spanTranscriptThinking)
+	case harness.EventToolUse:
+		return writer.appendTool(event.ToolName, event.ArgumentGist)
+	default:
+		return nil
+	}
+}
+
+func (writer *spanTranscriptWriter) appendText(text string, kind spanTranscriptTextKind) error {
+	if writer == nil || text == "" {
+		return nil
+	}
+	contents := []byte(text)
+	startsOnNewLine := text[0] == '\n' || text[0] == '\r'
+	if !writer.atLineStart && writer.lastTextKind != kind && !startsOnNewLine {
+		contents = append([]byte{'\n'}, contents...)
+	}
+	if err := writer.state.appendSpanTranscript(writer.spanID, contents); err != nil {
+		return err
+	}
+	writer.atLineStart = endsWithLineBreak(contents)
+	writer.lastTextKind = kind
+	return nil
+}
+
+func (writer *spanTranscriptWriter) appendTool(name, gist string) error {
+	if writer == nil {
+		return nil
+	}
+	line := "tool: " + name
+	if gist != "" {
+		line += " — " + gist
+	}
+	if !writer.atLineStart {
+		line = "\n" + line
+	}
+	line += "\n"
+	if err := writer.state.appendSpanTranscript(writer.spanID, []byte(line)); err != nil {
+		return err
+	}
+	writer.atLineStart = true
+	writer.lastTextKind = 0
+	return nil
+}
+
+func endsWithLineBreak(contents []byte) bool {
+	last := contents[len(contents)-1]
+	return last == '\n' || last == '\r'
+}
+
 func (span *activitySpan) SubagentFinished(id string) error {
 	if span == nil || span.state == nil {
 		return nil
@@ -276,7 +416,7 @@ func (span *activitySpan) startTimedChild(label string) (timedActivityChild, err
 		return nil, nil
 	}
 	startedAt := spanNow(span.clock)
-	child, err := span.registerChild(span.start.Activity, label, startedAt)
+	child, err := span.registerChild(span.start.Activity, label, startedAt, withoutSpanTranscript)
 	if err != nil {
 		return nil, err
 	}
@@ -380,14 +520,25 @@ func (spans activitySpanContext) run(
 	label string,
 	operation func() error,
 ) error {
+	return spans.runWithDetails(ctx, activity, label, func() (string, error) {
+		return "", operation()
+	})
+}
+
+func (spans activitySpanContext) runWithDetails(
+	ctx context.Context,
+	activity runrecord.Activity,
+	label string,
+	operation func() (string, error),
+) error {
 	span, err := startActivitySpan(
 		spans.state, spans.output, spans.mode, spans.clock, spans.iteration, activity, label, spans.transcript,
 	)
 	if err != nil {
 		return err
 	}
-	operationErr := operation()
-	return span.finish(ctx, operationErr)
+	details, operationErr := operation()
+	return span.finishWithDetails(ctx, operationErr, details)
 }
 
 type activitySpanTiming struct {

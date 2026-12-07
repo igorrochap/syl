@@ -656,6 +656,138 @@ func TestRunHarnessConversationQuestionOutputMatchesGolden(t *testing.T) {
 	}
 }
 
+func TestQuestionHandlerResumesFromWebAnswerAndShowsItsSource(t *testing.T) {
+	assertQuestionHandlerResumesFromWebAnswer(t, nil, false)
+}
+
+func TestQuestionHandlerResumesFromWebAnswerWithFileWithoutReadDeadlines(t *testing.T) {
+	terminal, terminalWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create terminal pipe: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := terminal.Close(); err != nil {
+			t.Errorf("close terminal reader: %v", err)
+		}
+	})
+	t.Cleanup(func() {
+		if err := terminalWriter.Close(); err != nil {
+			t.Errorf("close terminal writer: %v", err)
+		}
+	})
+	input := noDeadlineTerminalFile{File: terminal}
+	if err := input.SetReadDeadline(time.Now()); !errors.Is(err, os.ErrNoDeadline) {
+		t.Fatalf("SetReadDeadline() error = %v, want os.ErrNoDeadline", err)
+	}
+	assertQuestionHandlerResumesFromWebAnswer(t, input, true)
+}
+
+func assertQuestionHandlerResumesFromWebAnswer(t *testing.T, input io.Reader, waitForTerminalReader bool) {
+	t.Helper()
+	runDir := t.TempDir()
+	observer := &questionStateProbe{asked: make(chan string, 1), answered: make(chan struct{}, 1)}
+	var output strings.Builder
+	questions := NewQuestionHandler(input, &output, "#306", nil, observer)
+	questions.setAnswerRunDirectory(runDir)
+	adapter := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "implement-306"},
+			{Type: harness.EventAssistantText, Text: "QUESTION:\nWhich option?\nEND QUESTION"},
+		}},
+		resumes: [][]harness.Event{{{Type: harness.EventAssistantText, Text: "Role resumed."}}},
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := runHarnessConversation(context.Background(), adapter, func(ctx context.Context) (harness.Stream, error) {
+			return adapter.Run(ctx, harness.Request{})
+		}, conversationOptions{output: &output, mode: ParsedHarnessOutput, questions: questions, role: "implement"})
+		result <- err
+	}()
+
+	questionID := <-observer.asked
+	if questionID != "span-000001" {
+		t.Fatalf("question ID = %q, want a question span ID", questionID)
+	}
+	if waitForTerminalReader {
+		// Let the handler enter its blocking file read before the web answer arrives.
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := runrecord.SubmitQuestionAnswer(runDir, runrecord.QuestionAnswer{
+		QuestionID: questionID,
+		Answer:     "Use the web page.",
+		Source:     runrecord.QuestionAnswerWeb,
+	}); err != nil {
+		t.Fatalf("submit web answer: %v", err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("runHarnessConversation() error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Role did not resume after web answer")
+	}
+	if len(adapter.resumeCalls) != 1 || adapter.resumeCalls[0].prompt != "Use the web page." {
+		t.Fatalf("Role resume calls = %#v, want web answer in the resume prompt", adapter.resumeCalls)
+	}
+	if !strings.Contains(output.String(), "answer from web: Use the web page.") {
+		t.Fatalf("terminal output = %q, want web answer and source", output.String())
+	}
+	<-observer.answered
+}
+
+func TestQuestionHandlerTerminalAnswerWinsOverLaterWebAnswer(t *testing.T) {
+	runDir := t.TempDir()
+	observer := &questionStateProbe{asked: make(chan string, 1), answered: make(chan struct{}, 1)}
+	questions := NewQuestionHandler(strings.NewReader("Use the terminal.\n"), io.Discard, "#306", nil, observer)
+	questions.setAnswerRunDirectory(runDir)
+	result := make(chan error, 1)
+	go func() {
+		answer, err := questions.handle(context.Background(), "implement", "Which option?", compactQuestionPresentation{})
+		if answer != "Use the terminal." && err == nil {
+			err = errors.New("question handler returned a different answer")
+		}
+		result <- err
+	}()
+
+	questionID := <-observer.asked
+	if err := <-result; err != nil {
+		t.Fatalf("handle question: %v", err)
+	}
+	answer, found, err := runrecord.ReadQuestionAnswer(runDir, questionID)
+	if err != nil || !found || answer.Source != runrecord.QuestionAnswerTerminal {
+		t.Fatalf("winning answer = %#v, found=%v, error=%v; want terminal", answer, found, err)
+	}
+	if err := runrecord.SubmitQuestionAnswer(runDir, runrecord.QuestionAnswer{
+		QuestionID: questionID,
+		Answer:     "Use the web page.",
+		Source:     runrecord.QuestionAnswerWeb,
+	}); !errors.Is(err, runrecord.ErrQuestionAlreadyAnswered) {
+		t.Fatalf("later web answer error = %v, want already answered", err)
+	}
+}
+
+type questionStateProbe struct {
+	asked    chan string
+	answered chan struct{}
+}
+
+type noDeadlineTerminalFile struct {
+	*os.File
+}
+
+func (noDeadlineTerminalFile) SetReadDeadline(time.Time) error {
+	return os.ErrNoDeadline
+}
+
+func (probe *questionStateProbe) questionAsked(_, questionID string) {
+	probe.asked <- questionID
+}
+
+func (probe *questionStateProbe) questionAnswered() {
+	probe.answered <- struct{}{}
+}
+
 func TestVerboseQuestionAccountsForTerminalAnswerEchoBeforeResume(t *testing.T) {
 	master, terminal, err := pty.Open()
 	if err != nil {
@@ -738,6 +870,7 @@ func TestQuestionSpanClosesWhenAnswerReadFailsOrContextIsCancelled(t *testing.T)
 				reader.onRead = cancel
 			}
 			questions := NewQuestionHandler(reader, io.Discard, "#300", nil, nil)
+			questions.setAnswerRunDirectory(t.TempDir())
 			questions.setActivitySpan(span)
 
 			_, err = questions.handle(ctx, "implement", "Which option?", compactQuestionPresentation{})
@@ -769,6 +902,126 @@ func TestQuestionSpanClosesWhenAnswerReadFailsOrContextIsCancelled(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestQuestionHandlerWebAnswerStopsTerminalReadAndDiscardsLateLine(t *testing.T) {
+	terminal, terminalWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create terminal pipe: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := terminal.Close(); err != nil {
+			t.Errorf("close terminal reader: %v", err)
+		}
+	})
+	t.Cleanup(func() {
+		if err := terminalWriter.Close(); err != nil {
+			t.Errorf("close terminal writer: %v", err)
+		}
+	})
+
+	runDir := t.TempDir()
+	observer := &questionStateProbe{asked: make(chan string, 1), answered: make(chan struct{}, 2)}
+	questions := NewQuestionHandler(noDeadlineTerminalFile{File: terminal}, io.Discard, "#306", nil, observer)
+	questions.setAnswerRunDirectory(runDir)
+	first := make(chan string, 1)
+	firstErr := make(chan error, 1)
+	go func() {
+		answer, err := questions.handle(context.Background(), "implement", "First question?", compactQuestionPresentation{})
+		first <- answer
+		firstErr <- err
+	}()
+
+	firstQuestionID := <-observer.asked
+	time.Sleep(100 * time.Millisecond)
+	if err := runrecord.SubmitQuestionAnswer(runDir, runrecord.QuestionAnswer{
+		QuestionID: firstQuestionID,
+		Answer:     "Answered on the Run page.",
+		Source:     runrecord.QuestionAnswerWeb,
+	}); err != nil {
+		t.Fatalf("submit first web answer: %v", err)
+	}
+	select {
+	case err := <-firstErr:
+		if err != nil {
+			t.Fatalf("handle first question: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first question did not resume after web answer with a file lacking read deadlines")
+	}
+	if answer := <-first; answer != "Answered on the Run page." {
+		t.Fatalf("first answer = %q, want web answer", answer)
+	}
+	<-observer.answered
+
+	if _, err := terminalWriter.Write([]byte("late answer to first question\n")); err != nil {
+		t.Fatalf("write late terminal answer: %v", err)
+	}
+	second := make(chan struct {
+		answer string
+		err    error
+	}, 1)
+	go func() {
+		answer, err := questions.handle(context.Background(), "implement", "Second question?", compactQuestionPresentation{})
+		second <- struct {
+			answer string
+			err    error
+		}{answer: answer, err: err}
+	}()
+	secondQuestionID := <-observer.asked
+	if secondQuestionID != "span-000002" {
+		t.Fatalf("second question ID = %q, want next question span ID", secondQuestionID)
+	}
+	select {
+	case result := <-second:
+		t.Fatalf("late answer completed second question: %#v", result)
+	case <-time.After(75 * time.Millisecond):
+	}
+	if _, err := terminalWriter.Write([]byte("Answer to second question\n")); err != nil {
+		t.Fatalf("write second terminal answer: %v", err)
+	}
+	select {
+	case result := <-second:
+		if result.err != nil || result.answer != "Answer to second question" {
+			t.Fatalf("second question result = %#v, want its own terminal answer", result)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second question did not finish after its terminal answer")
+	}
+	<-observer.answered
+}
+
+func TestQuestionHandlerWebModeReturnsTerminalEOFAndReadErrors(t *testing.T) {
+	t.Run("EOF", func(t *testing.T) {
+		terminal, terminalWriter, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("create terminal pipe: %v", err)
+		}
+		if err := terminalWriter.Close(); err != nil {
+			t.Fatalf("close terminal writer: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := terminal.Close(); err != nil {
+				t.Errorf("close terminal reader: %v", err)
+			}
+		})
+
+		questions := NewQuestionHandler(terminal, io.Discard, "#306", nil, nil)
+		questions.setAnswerRunDirectory(t.TempDir())
+		_, err = questions.handle(context.Background(), "implement", "Which option?", compactQuestionPresentation{})
+		if err == nil || !strings.Contains(err.Error(), "terminal input is unavailable") {
+			t.Fatalf("handle() error = %v, want terminal EOF error", err)
+		}
+	})
+
+	t.Run("read error", func(t *testing.T) {
+		questions := NewQuestionHandler(questionInputErrorReader{err: errors.New("terminal input read failed")}, io.Discard, "#306", nil, nil)
+		questions.setAnswerRunDirectory(t.TempDir())
+		_, err := questions.handle(context.Background(), "implement", "Which option?", compactQuestionPresentation{})
+		if err == nil || !strings.Contains(err.Error(), "read answer to harness question: terminal input read failed") {
+			t.Fatalf("handle() error = %v, want wrapped terminal input error", err)
+		}
+	})
 }
 
 type questionInputErrorReader struct {

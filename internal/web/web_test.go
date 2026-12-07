@@ -24,6 +24,7 @@ import (
 	"github.com/igorrochap/syl/internal/readmodel"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/sylhome"
+	"github.com/igorrochap/syl/internal/testutil"
 	"github.com/igorrochap/syl/internal/usage"
 	"github.com/igorrochap/syl/internal/web"
 )
@@ -505,6 +506,329 @@ func TestRunPageShowsPublicationOutcomes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRunPageShowsPendingQuestionAnswerFormAndAcceptsWebAnswer(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000001")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	for _, required := range []string{
+		"Which option should I use?",
+		`name="question_id" value="span-000001"`,
+		`name="answer"`,
+		`hx-post="/runs/answer?path=`,
+		`id="answer-panel" hx-get="/runs/answer/content?path=`,
+		`id="run-answer-span-000001" name="answer"`,
+		`hx-preserve`,
+		`hx-target="#answer-feedback-span-000001"`,
+		`event.detail.shouldSwap=true;event.detail.isError=false;`,
+		`window.sylAnswerConflictListener=true`,
+	} {
+		if !strings.Contains(page, required) {
+			t.Errorf("pending Run page is missing %q", required)
+		}
+	}
+	answerPanelPosition := strings.Index(page, `id="answer-panel"`)
+	runContentPosition := strings.Index(page, `id="run-content"`)
+	if answerPanelPosition < 0 || runContentPosition < 0 || answerPanelPosition > runContentPosition {
+		t.Fatal("answer panel is nested in the auto-refreshing Run content")
+	}
+	panel := serveRun(t, server.Handler(), runDir, "/runs/answer/content")
+	if !strings.Contains(panel, `id="run-answer-span-000001" name="answer"`) ||
+		!strings.Contains(panel, `id="answer-feedback-span-000001"`) {
+		t.Fatalf("answer panel refresh = %q, want same question input and feedback targets", panel)
+	}
+
+	form := url.Values{"question_id": {"span-000001"}, "answer": {"Use option A."}}
+	response := rawMutation(
+		t, server.Handler(), http.MethodPost,
+		"/runs/answer?path="+url.QueryEscape(runDir), form.Encode(), tokenFromPage(t, page), true,
+	)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Answer submitted") {
+		t.Fatalf("web answer response = %d/%q, want submitted confirmation", response.Code, response.Body.String())
+	}
+	answer, found, err := runrecord.ReadQuestionAnswer(runDir, "span-000001")
+	if err != nil || !found || answer.Answer != "Use option A." || answer.Source != runrecord.QuestionAnswerWeb {
+		t.Fatalf("mailbox answer = %#v, found=%v, error=%v", answer, found, err)
+	}
+}
+
+func TestRunPageInstallsAnswerConflictListenerBeforeQuestionAppears(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.Implementing, "")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	if !strings.Contains(page, `window.sylAnswerConflictListener=true`) ||
+		!strings.Contains(page, `target.hasAttribute('data-answer-feedback')`) {
+		t.Fatalf("non-pending Run page is missing the global answer conflict listener: %q", page)
+	}
+}
+
+func TestAnswerRejectsMalformedAndIncompleteRequests(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000006")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	token := tokenFromPage(t, page)
+	route := "/runs/answer?path=" + url.QueryEscape(runDir)
+
+	malformed := rawMutation(t, server.Handler(), http.MethodPost, route, "answer=%", token, true)
+	if malformed.Code != http.StatusBadRequest {
+		t.Fatalf("malformed answer form status = %d, want bad request", malformed.Code)
+	}
+
+	incomplete := rawMutation(t, server.Handler(), http.MethodPost, route, "", token, true)
+	if incomplete.Code != http.StatusBadRequest {
+		t.Fatalf("incomplete answer form status = %d, want bad request", incomplete.Code)
+	}
+
+	invalidQuestion := url.Values{"question_id": {"../outside"}, "answer": {"Answer"}}
+	invalid := rawMutation(t, server.Handler(), http.MethodPost, route, invalidQuestion.Encode(), token, true)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid question ID status = %d, want bad request", invalid.Code)
+	}
+
+	valid := url.Values{"question_id": {"span-000006"}, "answer": {"Use option B."}}
+	redirect := rawMutation(t, server.Handler(), http.MethodPost, route, valid.Encode(), token, false)
+	if redirect.Code != http.StatusSeeOther || !strings.Contains(redirect.Header().Get("Location"), "answer=sent") {
+		t.Fatalf("answer redirect = %d/%q, want sent confirmation redirect", redirect.Code, redirect.Header().Get("Location"))
+	}
+}
+
+func TestAnswerRejectsTerminalWinnerAndRunsNotAwaitingAnswer(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000002")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	if err := runrecord.SubmitQuestionAnswer(runDir, runrecord.QuestionAnswer{
+		QuestionID: "span-000002", Answer: "Terminal answer", Source: runrecord.QuestionAnswerTerminal,
+	}); err != nil {
+		t.Fatalf("submit terminal answer: %v", err)
+	}
+	form := url.Values{"question_id": {"span-000002"}, "answer": {"Later web answer"}}
+	response := rawMutation(t, server.Handler(), http.MethodPost,
+		"/runs/answer?path="+url.QueryEscape(runDir), form.Encode(), tokenFromPage(t, page), true)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "This question is already answered") {
+		t.Fatalf("late web answer response = %d/%q, want already answered", response.Code, response.Body.String())
+	}
+
+	notAwaitingDir := createQuestionRun(t, runrecord.Implementing, "")
+	notAwaitingPage := serveRun(t, server.Handler(), notAwaitingDir, "/runs")
+	form.Set("question_id", "span-000003")
+	response = rawMutation(t, server.Handler(), http.MethodPost,
+		"/runs/answer?path="+url.QueryEscape(notAwaitingDir), form.Encode(), tokenFromPage(t, notAwaitingPage), true)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "This Run is not awaiting an answer") {
+		t.Fatalf("non-pending Run answer response = %d/%q, want not-awaiting conflict", response.Code, response.Body.String())
+	}
+}
+
+func TestAnswerRequiresExistingMutationTokenAndSameOrigin(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000004")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	form := url.Values{"question_id": {"span-000004"}, "answer": {"Use option A."}}
+	route := "/runs/answer?path=" + url.QueryEscape(runDir)
+	if response := postMutation(t, server.Handler(), route, form, ""); response.Code != http.StatusForbidden {
+		t.Fatalf("answer without token status = %d, want forbidden", response.Code)
+	}
+	form.Set("token", tokenFromPage(t, page))
+	if response := postMutation(t, server.Handler(), route, form, "http://evil.example:7777"); response.Code != http.StatusForbidden {
+		t.Fatalf("foreign-origin answer status = %d, want forbidden", response.Code)
+	}
+}
+
+func TestInterruptedRunDoesNotOfferOrAcceptAnAnswer(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000005")
+	state, err := runrecord.Read(runrecord.Path(runDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.PID = testDeadPID
+	if err := runrecord.Write(runrecord.Path(runDir), state); err != nil {
+		t.Fatal(err)
+	}
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	if strings.Contains(page, `name="answer"`) {
+		t.Fatal("interrupted Run page offers an answer input")
+	}
+	form := url.Values{"question_id": {"span-000005"}, "answer": {"Late answer"}}
+	response := rawMutation(t, server.Handler(), http.MethodPost,
+		"/runs/answer?path="+url.QueryEscape(runDir), form.Encode(), tokenFromPage(t, page), true)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "This Run is not awaiting an answer") {
+		t.Fatalf("interrupted Run answer response = %d/%q, want not-awaiting conflict", response.Code, response.Body.String())
+	}
+}
+
+func createQuestionRun(t *testing.T, activity runrecord.Activity, questionID string) string {
+	t.Helper()
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "20261207T130000.000000000Z-306")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	question := ""
+	if activity == runrecord.AwaitingAnswer {
+		question = "Which option should I use?"
+	}
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: activity, Iteration: 1, MaxIterations: 1,
+		Question: question, QuestionID: questionID, PID: testAlivePID, Hostname: testHostname(t),
+		StartedAt: time.Now().UTC(), Kind: runrecord.Implement, TicketRef: "#306",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/web-question-answer\n")
+	return runDir
+}
+
+func TestRunPageShowsActivitySpansInTheirSections(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "20260920T195033.518469000Z-173")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Date(2026, time.September, 20, 19, 50, 0, 0, time.UTC)
+	endedAt := startedAt.Add(time.Minute)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Approved, Iteration: 1, MaxIterations: 1,
+		StartedAt: startedAt, EndedAt: &endedAt, Kind: runrecord.Implement, TicketRef: "#173",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/activity-spans\nPublish on approve: true\n")
+	writeWebArtifact(t, runDir, "sessions.txt", "iteration 1 implement: implement-session\niteration 1 review: review-session\n")
+	writeWebArtifact(t, runDir, "summary.txt", "Iterations: 1\nFinal verdict: approve\nSummary: Ready\nPublication: published\nPull request: https://example.com/pull/173\nDiff stat:\n")
+	writeWebArtifact(t, runDir, "iteration-01-verdict.txt", "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n- [blocking] file.go:1 — Fix this\n")
+	writeWebArtifact(t, runDir, "activities.jsonl", strings.TrimSpace(`
+{"type":"start","span_id":"span-setup","activity":"preparing","iteration":"","label":"preparing worktree","started_at":"2026-09-20T19:50:00Z"}
+{"type":"end","span_id":"span-setup","ended_at":"2026-09-20T19:50:02Z","outcome":"completed"}
+{"type":"start","span_id":"span-implement","activity":"implementing","iteration":"1","label":"implementing","started_at":"2026-09-20T19:50:03Z"}
+{"type":"end","span_id":"span-implement","ended_at":"2026-09-20T19:50:13Z","outcome":"completed"}
+{"type":"start","span_id":"span-gates","parent_span_id":"span-implement","activity":"gating","iteration":"1","label":"running Gates","started_at":"2026-09-20T19:50:05Z"}
+{"type":"end","span_id":"span-gates","ended_at":"2026-09-20T19:50:07Z","outcome":"green"}
+{"type":"start","span_id":"span-review","activity":"reviewing","iteration":"1","label":"reviewing","started_at":"2026-09-20T19:50:14Z"}
+{"type":"end","span_id":"span-review","ended_at":"2026-09-20T19:50:19Z","outcome":"completed"}
+{"type":"start","span_id":"span-commit","activity":"committing","iteration":"1","label":"committing","started_at":"2026-09-20T19:50:20Z"}
+{"type":"end","span_id":"span-commit","ended_at":"2026-09-20T19:50:21Z","outcome":"completed"}
+{"type":"start","span_id":"span-push","activity":"pushing","iteration":"1","label":"pushing","started_at":"2026-09-20T19:50:21Z"}
+{"type":"end","span_id":"span-push","ended_at":"2026-09-20T19:50:22Z","outcome":"completed"}
+{"type":"start","span_id":"span-pr","activity":"publishing","iteration":"1","label":"opening PR","started_at":"2026-09-20T19:50:22Z"}
+{"type":"end","span_id":"span-pr","ended_at":"2026-09-20T19:50:24Z","outcome":"completed"}
+`)+"\n")
+
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := serveRun(t, server.Handler(), runDir, "/runs")
+	setup := strings.Index(body, `<h2 id="setup-heading">Setup</h2>`)
+	iterations := strings.Index(body, `<h2 id="iterations-heading">Iterations</h2>`)
+	publication := strings.Index(body, `<h2 id="publication-heading">Publication</h2>`)
+	if setup < 0 || iterations < 0 || setup > iterations || publication < 0 {
+		t.Fatalf("Setup, Publication, and Iterations sections are not in the expected order: %s", body)
+	}
+	for _, want := range []string{
+		"preparing worktree", "running Gates", "opening PR", "1m", "10s", "2s",
+		`id="activity-span-span-setup"`, `id="activity-span-span-implement"`,
+		`id="activity-span-span-gates"`, `id="activity-span-span-pr"`,
+		`<span class="status-pill green" data-span-field="outcome" data-span-status="green">green</span>`,
+		`<span class="status-pill completed" data-span-field="outcome" data-span-status="completed">completed</span>`,
+		`<div class="activity-span-children"><div class="activity-span-list">`,
+		`<div class="verdict-card green">`, "Fix this",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Run page is missing %q", want)
+		}
+	}
+	role := strings.Index(body, `<div class="role-row"><span class="role-name">implement</span>`)
+	parent := strings.Index(body, `id="activity-span-span-implement"`)
+	verdictCard := strings.Index(body, `<div class="verdict-card green">`)
+	if role < 0 || parent < 0 || verdictCard < 0 || role >= parent || parent >= verdictCard {
+		t.Fatalf("iteration span is not between its Role row and Verdict card: %s", body)
+	}
+}
+
+func TestRunPageShowsInterruptedActivityAndLeavesRunDirectoryUnchanged(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "interrupted-173")
+	transcriptPath := filepath.Join(runDir, "spans", "span-open.transcript")
+	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Implementing, Iteration: 1, MaxIterations: 1,
+		PID: testDeadPID, Hostname: testHostname(t), StartedAt: startedAt,
+		Kind: runrecord.Implement, TicketRef: "#173",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/activity-spans\n")
+	writeWebArtifact(t, runDir, "sessions.txt", "iteration 1 implement: implement-session\n")
+	writeWebArtifact(t, runDir, "activities.jsonl", `{"type":"start","span_id":"span-open","activity":"implementing","iteration":"1","label":"implementing","transcript_path":"spans/span-open.transcript","started_at":"`+startedAt.Format(time.RFC3339)+`"}`+"\n")
+	writeWebArtifact(t, filepath.Dir(transcriptPath), filepath.Base(transcriptPath), "last transcript output\n")
+	lastWrite := startedAt.Add(time.Minute)
+	if err := os.Chtimes(transcriptPath, lastWrite, lastWrite); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotFiles(t, runDir)
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := serveRun(t, server.Handler(), runDir, "/runs")
+	if !strings.Contains(body, `<span class="status-pill red" data-span-field="outcome" data-span-status="red">interrupted</span>`) ||
+		!strings.Contains(body, `<span class="activity-span-duration" data-span-field="duration">1m</span>`) {
+		t.Fatalf("interrupted Activity row = %s, want interrupted outcome and last transcript write duration", body)
+	}
+	if after := snapshotFiles(t, runDir); !reflect.DeepEqual(after, before) {
+		t.Fatalf("rendering changed the Run directory: before %#v, after %#v", before, after)
+	}
+}
+
+func TestRunPageShowsOpenActivityAsRunningForLiveRun(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "live-span-173")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC().Add(-time.Minute)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Implementing, Iteration: 1, MaxIterations: 1,
+		PID: testAlivePID, Hostname: testHostname(t), StartedAt: startedAt,
+		Kind: runrecord.Implement, TicketRef: "#173",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/activity-spans\n")
+	writeWebArtifact(t, runDir, "sessions.txt", "iteration 1 implement: implement-session\n")
+	writeWebArtifact(t, runDir, "activities.jsonl", `{"type":"start","span_id":"span-live","activity":"implementing","iteration":"1","label":"implementing","started_at":"`+startedAt.Format(time.RFC3339Nano)+`"}`+"\n")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := serveRun(t, server.Handler(), runDir, "/runs")
+	if !strings.Contains(body, `hx-trigger="every 3s [document.visibilityState === 'visible']"`) ||
+		!strings.Contains(body, `<span class="status-pill running">running</span>`) ||
+		!strings.Contains(body, `class="activity-span-row" id="activity-span-span-live" data-span-id="span-live"`) {
+		t.Fatalf("live Activity row = %s, want running outcome and live refresh", body)
 	}
 }
 
@@ -1139,27 +1463,278 @@ func rawMutation(t *testing.T, handler http.Handler, method, route, body, token 
 	return recorder
 }
 
+func TestLiveRunPageInstallsSpanReconciliationBeforeSpansAppear(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "live-without-spans")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Implementing, Iteration: 1, MaxIterations: 1,
+		PID: testAlivePID, Hostname: testHostname(t), StartedAt: time.Now().UTC(),
+		Kind: runrecord.Implement, TicketRef: "#173",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := serveRun(t, server.Handler(), runDir, "/runs")
+	for _, required := range []string{
+		`document.body.addEventListener('htmx:beforeSwap'`,
+		`incoming.querySelectorAll('.activity-span-row[hx-preserve][id]')`,
+		`function syncSpanRow(current,incoming)`, `function syncSpanChildren(current,incoming)`,
+		`if(current){syncSpanRow(current,row);}`, `currentList.insertBefore(currentRow,reference)`,
+		`currentOutcome.textContent=incomingOutcome.textContent;`,
+		`event.detail.serverResponse=template.innerHTML;`, `function field(row,name)`,
+	} {
+		if !strings.Contains(body, required) {
+			t.Fatalf("live Run page without spans is missing refresh behavior %q", required)
+		}
+	}
+	if strings.Contains(body, `isEqualNode`) {
+		t.Fatal("live Run span reconciliation compares full rows and would discard client state")
+	}
+}
+
+func TestRunSpanPanelLoadsAgentTranscriptOnDemand(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "span-panel-305")
+	if err := os.MkdirAll(filepath.Join(runDir, "spans"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC()
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Implementing, Iteration: 1, MaxIterations: 1,
+		PID: testAlivePID, Hostname: testHostname(t), StartedAt: startedAt,
+		Kind: runrecord.Implement, TicketRef: "#305",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/web-span-hover-panels\n")
+	writeWebArtifact(t, runDir, "activities.jsonl", `{"type":"start","span_id":"span-agent","activity":"implementing","iteration":"1","label":"implementing","transcript_path":"spans/span-agent.transcript","started_at":"`+startedAt.Format(time.RFC3339Nano)+`"}`+"\n")
+	writeWebArtifact(t, filepath.Join(runDir, "spans"), "span-agent.transcript", "transcript secret: tool and thinking lines\n")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	if strings.Contains(page, "transcript secret") {
+		t.Fatal("Run page preloaded span transcript contents")
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7777/runs/span?path="+url.QueryEscape(runDir)+"&span=span-agent", nil)
+	request.Host = "127.0.0.1:7777"
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "transcript secret") {
+		t.Fatalf("span panel status = %d; body = %q, want transcript from on-demand endpoint", response.Code, response.Body.String())
+	}
+}
+
+func TestRunSpanPanelShowsDeterministicSpanDetails(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "deterministic-span-panels-305")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC()
+	endedAt := startedAt.Add(time.Minute)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.AwaitingAnswer, Iteration: 1, MaxIterations: 1,
+		PID: testAlivePID, Hostname: testHostname(t), StartedAt: startedAt, Kind: runrecord.Implement, TicketRef: "#305",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/web-span-hover-panels\nBranch point: abc123\nWork root: /worktrees/305\n")
+	var events strings.Builder
+	appendSpan := func(start runrecord.ActivitySpanStart, end *runrecord.ActivitySpanEnd) {
+		t.Helper()
+		start.Type = runrecord.ActivityStart
+		startBytes, err := json.Marshal(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events.Write(startBytes)
+		events.WriteByte('\n')
+		if end == nil {
+			return
+		}
+		end.Type = runrecord.ActivityEnd
+		endBytes, err := json.Marshal(end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events.Write(endBytes)
+		events.WriteByte('\n')
+	}
+	appendSpan(runrecord.ActivitySpanStart{SpanID: "span-setup", Activity: runrecord.Preparing, Label: "preparing worktree", StartedAt: startedAt}, &runrecord.ActivitySpanEnd{SpanID: "span-setup", EndedAt: endedAt, Outcome: "completed"})
+	appendSpan(runrecord.ActivitySpanStart{SpanID: "span-gates", Activity: runrecord.Gating, Iteration: "1", Label: "1/1 — running Gates (attempt 1)", StartedAt: startedAt}, &runrecord.ActivitySpanEnd{SpanID: "span-gates", EndedAt: endedAt, Outcome: "red"})
+	appendSpan(runrecord.ActivitySpanStart{SpanID: "span-commit", Activity: runrecord.Committing, Label: "committing", StartedAt: startedAt}, &runrecord.ActivitySpanEnd{SpanID: "span-commit", EndedAt: endedAt, Outcome: "completed", Details: "Commit SHA: 123abc\nCommit message:\nfeat: add span panels"})
+	appendSpan(runrecord.ActivitySpanStart{SpanID: "span-push", Activity: runrecord.Pushing, Label: "pushing", StartedAt: startedAt}, &runrecord.ActivitySpanEnd{SpanID: "span-push", EndedAt: endedAt, Outcome: "failed", Details: "remote rejected update"})
+	appendSpan(runrecord.ActivitySpanStart{SpanID: "span-pr", Activity: runrecord.Publishing, Label: "opening PR", StartedAt: startedAt}, &runrecord.ActivitySpanEnd{SpanID: "span-pr", EndedAt: endedAt, Outcome: "completed", Details: "https://example.test/pull/305"})
+	appendSpan(runrecord.ActivitySpanStart{SpanID: "span-question", Activity: runrecord.AwaitingAnswer, Label: "Which option should I use?", StartedAt: startedAt}, nil)
+	appendSpan(runrecord.ActivitySpanStart{SpanID: "span-answered", Activity: runrecord.AwaitingAnswer, Label: "Which answer was selected?", StartedAt: startedAt}, &runrecord.ActivitySpanEnd{SpanID: "span-answered", EndedAt: endedAt, Outcome: "completed", Answer: "Use option B."})
+	appendSpan(runrecord.ActivitySpanStart{SpanID: "span-cancelled-question", Activity: runrecord.AwaitingAnswer, Label: "Which option was cancelled?", StartedAt: startedAt}, &runrecord.ActivitySpanEnd{SpanID: "span-cancelled-question", EndedAt: endedAt, Outcome: "cancelled"})
+	writeWebArtifact(t, runDir, "activities.jsonl", events.String())
+	setupOutput := "installing dependencies\nsetup complete\n"
+	writeWebArtifact(t, runDir, runrecord.WorktreeSetupOutputFile, setupOutput)
+	var gateOutput strings.Builder
+	for line := 1; line <= 210; line++ {
+		fmt.Fprintf(&gateOutput, "gate-line-%03d\n", line)
+	}
+	writeWebArtifact(t, runDir, "iteration-01-gate-attempt-01.output.txt", gateOutput.String())
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		span string
+		want []string
+	}{
+		{span: "span-setup", want: []string{"/worktrees/305", "feat/web-span-hover-panels", "abc123", "installing dependencies"}},
+		{span: "span-gates", want: []string{"red", "Gate output"}},
+		{span: "span-commit", want: []string{"123abc", "feat: add span panels"}},
+		{span: "span-push", want: []string{"origin", "feat/web-span-hover-panels", "remote rejected update"}},
+		{span: "span-pr", want: []string{"https://example.test/pull/305"}},
+		{span: "span-question", want: []string{"Which option should I use?", "answer in the terminal"}},
+		{span: "span-answered", want: []string{"Which answer was selected?", "Use option B."}},
+		{span: "span-cancelled-question", want: []string{"Which option was cancelled?", "cancelled"}},
+	} {
+		t.Run(test.span, func(t *testing.T) {
+			body := serveSpanPanel(t, server.Handler(), runDir, test.span)
+			for _, want := range test.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("span panel %s is missing %q: %s", test.span, want, body)
+				}
+			}
+		})
+	}
+	cancelledQuestion := serveSpanPanel(t, server.Handler(), runDir, "span-cancelled-question")
+	if strings.Contains(cancelledQuestion, "answer in the terminal") {
+		t.Fatalf("cancelled question panel = %s, want no pending answer prompt", cancelledQuestion)
+	}
+
+	gatePanel := serveSpanPanel(t, server.Handler(), runDir, "span-gates")
+	if strings.Contains(gatePanel, "gate-line-010") || strings.Contains(gatePanel, "gate-line-210\ngate-line-211") {
+		t.Fatalf("Gate output includes lines outside the last 200: %s", gatePanel)
+	}
+	if got := strings.Count(gatePanel, "gate-line-"); got != 200 {
+		t.Fatalf("Gate panel line count = %d, want 200", got)
+	}
+	for _, want := range []string{"gate-line-011", "gate-line-210", "Open full Gate output", "iteration-01-gate-attempt-01.output.txt"} {
+		if !strings.Contains(gatePanel, want) {
+			t.Errorf("Gate panel is missing %q: %s", want, gatePanel)
+		}
+	}
+}
+
+func TestRunSpanPanelDoesNotShowLegacyAgentSpanWithoutTranscript(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "legacy-span-305")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC()
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Approved, StartedAt: startedAt, Kind: runrecord.Implement, TicketRef: "#305",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "activities.jsonl", `{"type":"start","span_id":"legacy-agent","activity":"implementing","iteration":"1","label":"implementing","started_at":"`+startedAt.Format(time.RFC3339Nano)+`"}`+"\n")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := requestSpanPanel(t, server.Handler(), runDir, "legacy-agent")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("legacy agent span panel status = %d, want 404; body = %q", response.Code, response.Body.String())
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	if !strings.Contains(page, `data-panel-available="false"`) || strings.Contains(page, `<div class="span-panel-loading">`) {
+		t.Fatalf("legacy agent Run page = %s, want unavailable panel without a loading placeholder", page)
+	}
+}
+
+func TestRunSpanPanelRejectsUnsafeSpanID(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "unsafe-span-id-305")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsafeResponse := requestSpanPanel(t, server.Handler(), runDir, "../metadata")
+	if unsafeResponse.Code != http.StatusBadRequest {
+		t.Fatalf("unsafe span ID status = %d, want 400; body = %q", unsafeResponse.Code, unsafeResponse.Body.String())
+	}
+}
+
+func TestRunSpanPanelRefreshesLiveAgentTranscript(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "live-span-panel-305")
+	if err := os.MkdirAll(filepath.Join(runDir, "spans"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC()
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Implementing, Iteration: 1, MaxIterations: 1,
+		PID: testAlivePID, Hostname: testHostname(t), StartedAt: startedAt,
+		Kind: runrecord.Implement, TicketRef: "#305",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "activities.jsonl", `{"type":"start","span_id":"span-live","activity":"implementing","iteration":"1","label":"implementing","transcript_path":"spans/span-live.transcript","started_at":"`+startedAt.Format(time.RFC3339Nano)+`"}`+"\n")
+	writeWebArtifact(t, filepath.Join(runDir, "spans"), "span-live.transcript", "first entry\n")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := serveSpanPanel(t, server.Handler(), runDir, "span-live")
+	if !strings.Contains(first, `data-live="true"`) || !strings.Contains(first, "first entry") {
+		t.Fatalf("live transcript panel = %s, want initial entry and live polling", first)
+	}
+	file, err := os.OpenFile(filepath.Join(runDir, "spans", "span-live.transcript"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("second entry\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second := serveSpanPanel(t, server.Handler(), runDir, "span-live")
+	if !strings.Contains(second, "first entry") || !strings.Contains(second, "second entry") {
+		t.Fatalf("refreshed live transcript panel = %s, want appended entry", second)
+	}
+}
+
+func serveSpanPanel(t *testing.T, handler http.Handler, runDir, spanID string) string {
+	t.Helper()
+	response := requestSpanPanel(t, handler, runDir, spanID)
+	if response.Code != http.StatusOK {
+		t.Fatalf("span panel status = %d; body = %q", response.Code, response.Body.String())
+	}
+	return response.Body.String()
+}
+
+func requestSpanPanel(t *testing.T, handler http.Handler, runDir, spanID string) *httptest.ResponseRecorder {
+	t.Helper()
+	requestURL := "http://127.0.0.1:7777/runs/span?path=" + url.QueryEscape(runDir) + "&span=" + url.QueryEscape(spanID)
+	request := httptest.NewRequest(http.MethodGet, requestURL, nil)
+	request.Host = "127.0.0.1:7777"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
 func snapshotFiles(t *testing.T, root string) map[string][]byte {
 	t.Helper()
-	snapshot := map[string][]byte{}
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		contents, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		snapshot[relative] = contents
-		return nil
-	})
+	snapshot, err := testutil.SnapshotFiles(root)
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", root, err)
 	}

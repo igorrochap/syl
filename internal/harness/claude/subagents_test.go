@@ -49,6 +49,42 @@ func TestDecodeTranscriptEntryEmitsSubagentSpawn(t *testing.T) {
 	}
 }
 
+func TestDecodeTranscriptEntryHandlesThinkingFallbackAndMalformedContent(t *testing.T) {
+	entry := json.RawMessage(`{"type":"assistant","message":{"content":[{"type":"thinking","text":"fallback thought"},{"type":"text","text":"visible prose"},{"type":"image"}]}}`)
+	events, err := decodeTranscriptEntry(entry)
+	if err != nil {
+		t.Fatalf("decode transcript entry: %v", err)
+	}
+	if len(events) != 2 || events[0].Type != harness.EventThinkingText || events[0].Text != "fallback thought" ||
+		events[1].Type != harness.EventAssistantText || events[1].Text != "visible prose" || events[1].Raw == "" {
+		t.Fatalf("decoded events = %#v, want thinking fallback then prose with raw line", events)
+	}
+
+	thinkingOnly, err := decodeTranscriptEntry(json.RawMessage(`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"private thought"}]}}`))
+	if err != nil || len(thinkingOnly) != 1 || thinkingOnly[0].Raw == "" {
+		t.Fatalf("thinking-only events = %#v, error = %v; want raw line on thinking event", thinkingOnly, err)
+	}
+
+	_, err = decodeTranscriptEntry(json.RawMessage(`{"type":"assistant","message":{"content":"not an array"}}`))
+	if err == nil || !strings.Contains(err.Error(), "decode assistant content") {
+		t.Fatalf("malformed assistant content error = %v, want decode error", err)
+	}
+}
+
+func TestSubagentTranscriptEventFilterSkipsNestedSpawns(t *testing.T) {
+	events := make(chan harness.Event, 4)
+	monitor := transcriptMonitor{events: events}
+	monitor.emitSubagentTranscriptEvents([]harness.Event{
+		{Type: harness.EventSubagentStarted, SubagentID: "nested"},
+		{Type: harness.EventRaw, Raw: "raw"},
+		{Type: harness.EventSession, SessionID: "session"},
+	}, "toolu-child")
+	got := takeHarnessEvents(events)
+	if len(got) != 0 {
+		t.Fatalf("filtered subagent events = %#v, want nested spawns and unsupported events omitted", got)
+	}
+}
+
 func TestResumedTranscriptStateRestoresSubagentLinks(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	reader := transcript.New(home)
@@ -145,6 +181,61 @@ func TestTranscriptMonitorEmitsSubagentToolAndFinishEvents(t *testing.T) {
 	finishedEvents = takeHarnessEvents(events)
 	if len(finishedEvents) != 1 || finishedEvents[0].Type != harness.EventSubagentFinished || finishedEvents[0].SubagentID != "toolu-standards" {
 		t.Fatalf("second child finish events = %#v, want Standards finish for the spawn id", finishedEvents)
+	}
+}
+
+func TestTranscriptMonitorEmitsSubagentThinkingProseAndToolEvents(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	reader := transcript.New(home)
+	sessionID := "child-content-session"
+	mainPath, err := reader.Find(root, sessionID)
+	if err != nil {
+		t.Fatalf("find main transcript path: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(mainPath), 0o755); err != nil {
+		t.Fatalf("create main transcript directory: %v", err)
+	}
+	if err := os.WriteFile(mainPath, readClaudeFixture(t, "testdata/subagents/role-spawns.jsonl"), 0o600); err != nil {
+		t.Fatalf("write parent transcript fixture: %v", err)
+	}
+	childDirectory := filepath.Join(filepath.Dir(mainPath), sessionID, "subagents")
+	if err := os.MkdirAll(childDirectory, 0o755); err != nil {
+		t.Fatalf("create child transcript directory: %v", err)
+	}
+	childPath := filepath.Join(childDirectory, "agent-standards.jsonl")
+	if err := os.WriteFile(childPath, readClaudeFixture(t, "testdata/subagents/agent-content.jsonl"), 0o600); err != nil {
+		t.Fatalf("write child transcript fixture: %v", err)
+	}
+
+	events := make(chan harness.Event, 16)
+	monitor := transcriptMonitor{
+		reader: reader, projectRoot: root, sessionID: sessionID, events: events,
+		subagentSizes: make(map[string]int64), subagentSeenEntries: make(map[string]int),
+		subagentIDs: make(map[string]string), finishedSubagents: make(map[string]bool),
+	}
+	seenEntries, _, err := readTranscript(reader, mainPath, 0, events, harness.CompletionTurnEnd, monitor.linkSubagent)
+	if err != nil {
+		t.Fatalf("read parent transcript: %v", err)
+	}
+	monitor.seenEntries = seenEntries
+	_ = takeHarnessEvents(events)
+	if _, err := monitor.checkSubagentProgress(); err != nil {
+		t.Fatalf("read subagent transcript: %v", err)
+	}
+	childEvents := takeHarnessEvents(events)
+	if len(childEvents) != 3 {
+		t.Fatalf("subagent events = %#v, want thinking, prose, and tool events", childEvents)
+	}
+	want := []harness.EventType{harness.EventThinkingText, harness.EventAssistantText, harness.EventToolUse}
+	for index, event := range childEvents {
+		if event.Type != want[index] || event.SubagentID != "toolu-standards" {
+			t.Fatalf("subagent event %d = %#v, want %s for toolu-standards", index, event, want[index])
+		}
+	}
+	if childEvents[0].Text != "Read the relevant file first." ||
+		childEvents[1].Text != "The child found the implementation." ||
+		childEvents[2].ToolName != "Read" || childEvents[2].ArgumentGist != "internal/file.go" {
+		t.Fatalf("subagent event content = %#v, want transcript content in source order", childEvents)
 	}
 }
 

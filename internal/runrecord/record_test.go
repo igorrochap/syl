@@ -166,6 +166,23 @@ func TestWriterRecordsGateScriptAttemptsAndOutput(t *testing.T) {
 	}
 }
 
+func TestWriterRecordsWorktreeSetupOutput(t *testing.T) {
+	_, runDir := newRunDirectory(t)
+	writer := NewWriter(runDir)
+	contents := []byte("installing dependencies\nsetup complete\n")
+	if err := writer.WriteWorktreeSetupOutput(contents); err != nil {
+		t.Fatalf("WriteWorktreeSetupOutput() error = %v", err)
+	}
+	path, err := ResolveArtifact(writer.Directory(), WorktreeSetupOutputFile)
+	if err != nil {
+		t.Fatalf("ResolveArtifact() setup output error = %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(contents) {
+		t.Fatalf("setup output = %q, error = %v; want %q", got, err, contents)
+	}
+}
+
 func TestWriterAndReaderRoundTripPublicationOutcomes(t *testing.T) {
 	tests := []struct {
 		name              string

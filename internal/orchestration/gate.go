@@ -233,9 +233,9 @@ func recordGateAttempt(
 		runner = CommandGateRunner{}
 	}
 	label := fmt.Sprintf("%d/%d — running Gates (attempt %d)", iteration, params.projectConfig.Loop.MaxIterations, attemptNumber)
-	span, err := startActivitySpan(
+	span, err := startActivitySpanWithAttempt(
 		params.runState, params.output, harnessOutputMode(params.verbose, params.raw), params.clock,
-		iteration, runrecord.Gating, label, params.transcript,
+		iteration, runrecord.Gating, label, params.transcript, attemptNumber,
 	)
 	if err != nil {
 		return gateAttemptFeedback{}, "", false, err

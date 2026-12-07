@@ -26,17 +26,22 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 	}
 	recorder := newMemoryRunRecorder()
 	recorder.dir = t.TempDir()
-	implementer := gateImplementer(2)
+	activityRecorder := &activityLogRunRecorder{
+		memoryRunRecorder: recorder,
+		writer:            runrecord.NewWriter(recorder.dir),
+	}
+	implementer := gateImplementer(3)
 	reviewer := gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n")
 	gateRunner := &scriptedGateRunner{
 		t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint,
 		results: []GateExecution{
 			{ExitStatus: 0, Output: qualitySummary("FAIL")},
+			{ExitStatus: 0, Output: qualitySummary("FAIL")},
 			{ExitStatus: 0, Output: qualitySummary("PASS")},
 		},
 		wantScript: "#!/bin/sh\necho branch-point gate\n",
 	}
-	state := newRunStateTracker(recorder, runrecord.New(runrecord.Implement, "#263", 0, 1, testNow()))
+	state := newRunStateTracker(activityRecorder, runrecord.New(runrecord.Implement, "#263", 0, 1, testNow()))
 	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
 		git:            gitadapter.ExecGitRunner{Dir: repo},
 		workRoot:       repo,
@@ -45,7 +50,7 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 		projectConfig:  gateTestConfig(1),
 		ticket:         tracker.Ticket{Number: 263, Title: "Gate attempt", Body: "Fix failures."},
 		branchPoint:    branchPoint,
-		recorder:       recorder,
+		recorder:       activityRecorder,
 		runState:       state,
 		gateRunner:     gateRunner,
 		output:         io.Discard,
@@ -57,30 +62,55 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 	if iterations != 1 || final.Status != verdict.Approve {
 		t.Fatalf("result = (%d, %q), want one iteration ending in approve", iterations, final.Status)
 	}
-	if implementer.runCalls != 1 || len(implementer.resumeCalls) != 1 {
-		t.Fatalf("implementer calls = (%d runs, %d resumes), want an initial turn and a new Gate attempt turn", implementer.runCalls, len(implementer.resumeCalls))
+	if implementer.runCalls != 1 || len(implementer.resumeCalls) != 2 {
+		t.Fatalf("implementer calls = (%d runs, %d resumes), want an initial turn and two Gate attempt turns", implementer.runCalls, len(implementer.resumeCalls))
 	}
-	if len(reviewer.runRequests) != 1 || gateRunner.calls != 2 {
-		t.Fatalf("reviewer calls = %d, Gate calls = %d, want one review after two Gate attempts", len(reviewer.runRequests), gateRunner.calls)
+	if len(reviewer.runRequests) != 1 || gateRunner.calls != 3 {
+		t.Fatalf("reviewer calls = %d, Gate calls = %d, want one review after two failed Gate attempts and one passing attempt", len(reviewer.runRequests), gateRunner.calls)
 	}
 	if len(recorder.states) < 4 || recorder.states[3].Activity != runrecord.Gating {
 		t.Fatalf("state during Gate attempt = %#v, want gating", recorder.states)
 	}
 	var activityLabels []string
 	var spanOutcomes []string
+	var gateAttempts []int
 	for _, event := range recorder.activities {
 		if event.Start != nil {
 			activityLabels = append(activityLabels, event.Start.Label)
+			if event.Start.Activity == runrecord.Gating {
+				gateAttempts = append(gateAttempts, event.Start.Attempt)
+			}
 		}
 		if event.End != nil {
 			spanOutcomes = append(spanOutcomes, event.End.Outcome)
 		}
 	}
-	if got, want := strings.Join(activityLabels, "|"), "1/1 — implementing|1/1 — running Gates (attempt 1)|1/1 — addressing Gate failure|1/1 — running Gates (attempt 2)|1/1 — reviewing"; got != want {
+	if got, want := strings.Join(activityLabels, "|"), "1/1 — implementing|1/1 — running Gates (attempt 1)|1/1 — addressing Gate failure|1/1 — running Gates (attempt 2)|1/1 — addressing Gate failure|1/1 — running Gates (attempt 3)|1/1 — reviewing"; got != want {
 		t.Fatalf("Activity labels = %q, want %q", got, want)
 	}
-	if got, want := strings.Join(spanOutcomes, "|"), "completed|red|completed|green|completed"; got != want {
+	if got, want := strings.Join(spanOutcomes, "|"), "completed|red|completed|red|completed|green|completed"; got != want {
 		t.Fatalf("Activity outcomes = %q, want %q", got, want)
+	}
+	if got, want := fmt.Sprint(gateAttempts), "[1 2 3]"; got != want {
+		t.Fatalf("recorded Gate attempt numbers = %s, want %s", got, want)
+	}
+	gateFailureTranscriptPaths := assertGateFailureTranscripts(t, recorder.activities, func(transcriptPath string) (string, error) {
+		contents, exists := recorder.files[transcriptPath]
+		if !exists {
+			return "", os.ErrNotExist
+		}
+		return contents, nil
+	})
+	diskActivities, err := runrecord.ReadActivities(recorder.dir, nil)
+	if err != nil {
+		t.Fatalf("read activities.jsonl: %v", err)
+	}
+	diskGateFailurePaths := assertGateFailureTranscripts(t, diskActivities, func(transcriptPath string) (string, error) {
+		contents, err := os.ReadFile(filepath.Join(recorder.dir, transcriptPath))
+		return string(contents), err
+	})
+	if strings.Join(gateFailureTranscriptPaths, "\n") != strings.Join(diskGateFailurePaths, "\n") {
+		t.Fatalf("memory/disk Gate failure transcript paths = %#v / %#v", gateFailureTranscriptPaths, diskGateFailurePaths)
 	}
 	gateAttemptPrompt := implementer.resumeCalls[0].prompt
 	for _, want := range []string{"Failed Gates: tests (FAIL)", filepath.Join(recorder.dir, "iteration-01-gate-attempt-01.output.txt")} {
@@ -97,7 +127,7 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 			t.Errorf("Gate attempt prompt = %q, want dedicated ticket instruction %q", gateAttemptPrompt, want)
 		}
 	}
-	greenResultPath := filepath.Join(recorder.dir, "iteration-01-gate-attempt-02.txt")
+	greenResultPath := filepath.Join(recorder.dir, "iteration-01-gate-attempt-03.txt")
 	if !strings.Contains(reviewer.runRequests[0].Prompt, greenResultPath) {
 		t.Errorf("reviewer prompt = %q, want Gate result path %q", reviewer.runRequests[0].Prompt, greenResultPath)
 	}
@@ -105,6 +135,30 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 		!strings.Contains(recorder.files["iteration-01-gate-attempt-01.output.txt"], "QUALITY GATE") {
 		t.Errorf("first Gate attempt was not fully recorded: %#v", recorder.files)
 	}
+}
+
+func assertGateFailureTranscripts(
+	t *testing.T,
+	events []runrecord.ActivityEvent,
+	readTranscript func(string) (string, error),
+) []string {
+	t.Helper()
+	var transcriptPaths []string
+	for _, event := range events {
+		if event.Start == nil || event.Start.Label != "1/1 — addressing Gate failure" {
+			continue
+		}
+		transcriptPath := event.Start.TranscriptPath
+		contents, err := readTranscript(transcriptPath)
+		if err != nil || contents != "Implementation turn." {
+			t.Fatalf("Gate failure span %q transcript path/content = %q/%q, error = %v", event.Start.SpanID, transcriptPath, contents, err)
+		}
+		transcriptPaths = append(transcriptPaths, transcriptPath)
+	}
+	if len(transcriptPaths) != 2 || transcriptPaths[0] == transcriptPaths[1] {
+		t.Fatalf("Gate failure transcript paths = %#v, want two distinct files", transcriptPaths)
+	}
+	return transcriptPaths
 }
 
 func TestRunImplementPersistsGatingActivityWhileGateRuns(t *testing.T) {

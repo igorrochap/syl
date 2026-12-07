@@ -592,10 +592,10 @@ func TestRunImplementRecordsQuestionPauseAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunImplement() error = %v", err)
 	}
-	if questionState.Activity != runrecord.AwaitingAnswer || questionState.Question != "Which option?" {
+	if questionState.Activity != runrecord.AwaitingAnswer || questionState.Question != "Which option?" || questionState.QuestionID == "" {
 		t.Fatalf("question state = %#v, want awaiting-answer while the implementing span remains open", questionState)
 	}
-	if resumedState.Activity != runrecord.Implementing || resumedState.Question != "" {
+	if resumedState.Activity != runrecord.Implementing || resumedState.Question != "" || resumedState.QuestionID != "" {
 		t.Fatalf("resumed state = %#v, want implementing without question", resumedState)
 	}
 
