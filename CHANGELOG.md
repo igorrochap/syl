@@ -2,6 +2,53 @@
 
 <!-- version list -->
 
+## v1.55.0 (2026-12-07)
+
+### Features
+
+- **orchestration**: Write live transcript file for agent spans
+  ([#336](https://github.com/igorrochap/syl/pull/336),
+  [`f1da738`](https://github.com/igorrochap/syl/commit/f1da738215406cd9d4b218e8bf1c58047f8fcb26))
+
+- **ui**: Wait for terminal size to settle on boundary calls
+  ([#332](https://github.com/igorrochap/syl/pull/332),
+  [`b4b365b`](https://github.com/igorrochap/syl/commit/b4b365b0263a8d9eb5bc934e84b965157b7936f0))
+
+- **web**: Add new spans and web interaction features
+  ([#336](https://github.com/igorrochap/syl/pull/336),
+  [`f1da738`](https://github.com/igorrochap/syl/commit/f1da738215406cd9d4b218e8bf1c58047f8fcb26))
+
+- **web**: Add span hover panels for transcripts
+  ([#336](https://github.com/igorrochap/syl/pull/336),
+  [`f1da738`](https://github.com/igorrochap/syl/commit/f1da738215406cd9d4b218e8bf1c58047f8fcb26))
+
+- **web**: Add web-based question and answer capability for runs
+  ([#336](https://github.com/igorrochap/syl/pull/336),
+  [`f1da738`](https://github.com/igorrochap/syl/commit/f1da738215406cd9d4b218e8bf1c58047f8fcb26))
+
+- **web**: Answer role questions from the web run page
+  ([#336](https://github.com/igorrochap/syl/pull/336),
+  [`f1da738`](https://github.com/igorrochap/syl/commit/f1da738215406cd9d4b218e8bf1c58047f8fcb26))
+
+- **web**: Reveal span transcripts on hover on run page
+  ([#336](https://github.com/igorrochap/syl/pull/336),
+  [`f1da738`](https://github.com/igorrochap/syl/commit/f1da738215406cd9d4b218e8bf1c58047f8fcb26))
+
+- **web**: Show activity spans on run page (#304)
+  ([#336](https://github.com/igorrochap/syl/pull/336),
+  [`f1da738`](https://github.com/igorrochap/syl/commit/f1da738215406cd9d4b218e8bf1c58047f8fcb26))
+
+### Refactoring
+
+- **runrecord**: Refactor question answer submission logic
+  ([#336](https://github.com/igorrochap/syl/pull/336),
+  [`f1da738`](https://github.com/igorrochap/syl/commit/f1da738215406cd9d4b218e8bf1c58047f8fcb26))
+
+- **web**: Extract span validation and panel logic
+  ([#336](https://github.com/igorrochap/syl/pull/336),
+  [`f1da738`](https://github.com/igorrochap/syl/commit/f1da738215406cd9d4b218e8bf1c58047f8fcb26))
+
+
 ## v1.54.2 (2026-12-02)
 
 ### Bug Fixes
