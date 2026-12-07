@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v1.55.1 (2026-12-07)
+
+### Bug Fixes
+
+- **quality**: Examine untracked files in gates ([#337](https://github.com/igorrochap/syl/pull/337),
+  [`60e5cab`](https://github.com/igorrochap/syl/commit/60e5cab636b9886dd13c3f90f496f6c27e5fc8e0))
+
+
 ## v1.55.0 (2026-12-07)
 
 ### Features
