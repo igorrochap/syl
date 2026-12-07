@@ -91,6 +91,37 @@ func Added() int {
 	}
 }
 
+func TestCoverageExaminesUntrackedFilesWithoutStagingThem(t *testing.T) {
+	root := newCoverageFixture(t)
+
+	writeCoverageFixtureFile(t, root, "added.go", `package fixture
+
+func Added() int {
+	return 42
+}
+`)
+
+	output, code := runCoverageGate(t, root, "main")
+	if code == 0 {
+		t.Fatalf("coverage gate code = %d, output = %q; want failure", code, output)
+	}
+	for _, expected := range []string{
+		"1 changed files",
+		"Coverage of changed lines: 0.00% (0/2), required 80%.",
+		"added.go:3",
+		"added.go:4",
+	} {
+		if !strings.Contains(output, expected) {
+			t.Fatalf("coverage gate output = %q, want %q", output, expected)
+		}
+	}
+
+	status := gitOutput(t, root, "status", "--porcelain")
+	if status != "?? added.go\n" {
+		t.Fatalf("git status after coverage gate = %q, want added.go still untracked", status)
+	}
+}
+
 func TestCoveragePassesForCommentOnlyChange(t *testing.T) {
 	root := newCoverageFixture(t)
 
@@ -380,10 +411,17 @@ func runCoverageGate(t *testing.T, root, baseRef string) (string, int) {
 func runGit(t *testing.T, root string, args ...string) {
 	t.Helper()
 
+	gitOutput(t, root, args...)
+}
+
+func gitOutput(t *testing.T, root string, args ...string) string {
+	t.Helper()
+
 	command := exec.Command("git", args...)
 	command.Dir = root
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
+	return string(output)
 }
