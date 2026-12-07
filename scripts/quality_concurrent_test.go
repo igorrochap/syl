@@ -82,6 +82,21 @@ func TestQualityExplainsSequentialFallbackWhenTempDirectoryCannotBeCreated(t *te
 	}
 }
 
+func TestQualityTestCommandsDoNotInheritPrivateIndex(t *testing.T) {
+	root, events := newQualityFixture(t)
+	writeQualityFixtureFile(t, root, "untracked.txt", "include this file in the quality diff\n")
+
+	output, code := runQuality(t, root, events, false)
+	if code != 0 {
+		t.Fatalf("quality gate code = %d, output = %q; want success", code, output)
+	}
+	if _, err := os.Stat(filepath.Join(events, "test-inherited-index")); err == nil {
+		t.Fatalf("test command inherited GIT_INDEX_FILE; output = %q", output)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("check test index marker: %v", err)
+	}
+}
+
 func TestQualityStopsConcurrentGatesOnTermination(t *testing.T) {
 	root, events := newQualityFixture(t)
 	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"))
@@ -168,6 +183,9 @@ fi
     rm -f "$QUALITY_EVENTS/vet.running"
     ;;
   test)
+    if [[ -n "${GIT_INDEX_FILE:-}" ]]; then
+      touch "$QUALITY_EVENTS/test-inherited-index"
+    fi
     if [[ -e "$QUALITY_EVENTS/vet.running" ]]; then
       touch "$QUALITY_EVENTS/vet-reader-overlap"
     fi
