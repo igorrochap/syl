@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.55.2 (2026-12-07)
+
+### Bug Fixes
+
+- **scripts**: Prevent go test from inheriting private git index
+  ([#338](https://github.com/igorrochap/syl/pull/338),
+  [`95d28d7`](https://github.com/igorrochap/syl/commit/95d28d75079677ff00f172fa27aec05f812052f0))
+
+
 ## v1.55.1 (2026-12-07)
 
 ### Bug Fixes
