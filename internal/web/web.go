@@ -28,6 +28,7 @@ type Server struct {
 	model        func() (readmodel.Overview, error)
 	projectModel func(string) (readmodel.ProjectPage, error)
 	runModel     func(string) (readmodel.RunPage, error)
+	spanModel    func(string, string) (readmodel.ActivitySpanDetails, error)
 	dismissRun   func(string) error
 	templates    *template.Template
 	assets       http.Handler
@@ -81,6 +82,7 @@ func newServer(
 		model:        reader.ReadOverview,
 		projectModel: reader.ReadProject,
 		runModel:     reader.ReadRun,
+		spanModel:    reader.ReadActivitySpan,
 		dismissRun:   dismissRun,
 		templates:    templates,
 		assets:       http.StripPrefix("/assets/", http.FileServer(http.FS(staticFiles))),
@@ -97,6 +99,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/projects/config/content", s.configPage)
 	mux.HandleFunc("/projects/config/save", s.saveConfig)
 	mux.HandleFunc("/runs/artifact", s.artifact)
+	mux.HandleFunc("/runs/span", s.spanPanel)
+	mux.HandleFunc("/runs/answer/content", s.answerContent)
+	mux.HandleFunc("/runs/answer", s.answer)
 	mux.HandleFunc("/runs", s.run)
 	mux.HandleFunc("/runs/", s.run)
 	mux.HandleFunc("/runs/dismiss", s.dismiss)

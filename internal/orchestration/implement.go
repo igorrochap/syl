@@ -288,17 +288,23 @@ func prepareImplementRun(ctx context.Context, options ImplementOptions, originGi
 	if preparationErr != nil {
 		return implementRunState{}, preparationErr
 	}
-	return initializePreparedImplementRun(options, setup, preparation)
+	return initializePreparedImplementRun(options, setup, preparation, nil)
 }
 
 func initializePreparedImplementRun(
 	options ImplementOptions,
 	setup implementSetup,
 	preparation activitySpanTiming,
+	setupOutput []byte,
 ) (implementRunState, error) {
 	run, err := initializeImplementRun(options, setup)
 	if err != nil {
 		return run, err
+	}
+	if len(setupOutput) > 0 {
+		if err := run.recorder.RecordWorktreeSetupOutput(setupOutput); err != nil {
+			return run, fmt.Errorf("record worktree setup output: %w", err)
+		}
 	}
 	if err := recordActivitySpan(run.runState, 0, runrecord.Preparing, "preparing worktree", preparation); err != nil {
 		return run, fmt.Errorf("record worktree preparation Activity: %w", err)
@@ -321,23 +327,31 @@ func prepareImplementRunWithWorktree(
 	if err != nil {
 		return implementRunState{}, err
 	}
-	preparation, err := prepareImplementWorktree(ctx, options)
+	preparation, setupOutput, err := prepareImplementWorktree(ctx, options)
 	if err != nil {
 		return implementRunState{}, err
 	}
 	if err := options.IssueTracker.UpdateStatus(ctx, options.Ticket.Number, "doing"); err != nil {
 		return implementRunState{}, fmt.Errorf("mark ticket #%d as doing: %w", options.Ticket.Number, err)
 	}
-	return initializePreparedImplementRun(options, setup, preparation)
+	return initializePreparedImplementRun(options, setup, preparation, setupOutput)
 }
 
-func prepareImplementWorktree(ctx context.Context, options ImplementOptions) (activitySpanTiming, error) {
+func prepareImplementWorktree(ctx context.Context, options ImplementOptions) (activitySpanTiming, []byte, error) {
 	mode := harnessOutputMode(options.Verbose, options.Raw)
 	span, err := startUnrecordedActivitySpan(options.Output, mode, options.Clock, "preparing worktree", options.CompactTranscript)
 	if err != nil {
-		return activitySpanTiming{}, err
+		return activitySpanTiming{}, nil, err
 	}
-	stdout, stderr := options.Output, options.ErrorOutput
+	var stdoutCapture, stderrCapture bytes.Buffer
+	stdoutOutput, stderrOutput := options.Output, options.ErrorOutput
+	if stdoutOutput == nil {
+		stdoutOutput = io.Discard
+	}
+	if stderrOutput == nil {
+		stderrOutput = io.Discard
+	}
+	stdout, stderr := io.MultiWriter(stdoutOutput, &stdoutCapture), io.MultiWriter(stderrOutput, &stderrCapture)
 	var trackedStdout *lineTrackingWriter
 	if span.view != nil {
 		trackedStdout = newLineTrackingWriter(activitySpanOutput{output: stdout, view: span.view})
@@ -349,7 +363,20 @@ func prepareImplementWorktree(ctx context.Context, options ImplementOptions) (ac
 		_, lineErr := io.WriteString(trackedStdout, "\n")
 		setupErr = errors.Join(setupErr, lineErr)
 	}
-	return span.finishUnrecorded(ctx, setupErr)
+	preparation, finishErr := span.finishUnrecorded(ctx, setupErr)
+	return preparation, mergeSetupCommandOutput(stdoutCapture.Bytes(), stderrCapture.Bytes()), finishErr
+}
+
+func mergeSetupCommandOutput(stdout, stderr []byte) []byte {
+	merged := append([]byte(nil), stdout...)
+	if len(stderr) == 0 {
+		return merged
+	}
+	if len(merged) > 0 && merged[len(merged)-1] != '\n' {
+		merged = append(merged, '\n')
+	}
+	merged = append(merged, []byte("[stderr]\n")...)
+	return append(merged, stderr...)
 }
 
 func validateImplementOptions(options ImplementOptions) error {
@@ -402,6 +429,7 @@ func initializeImplementRun(options ImplementOptions, setup implementSetup) (imp
 	}
 	notifier = withNotificationContext(notifier, options.OriginRoot, setup.git)
 	questions := NewQuestionHandler(options.Input, options.Output, "#"+strconv.Itoa(options.Ticket.Number), notifier, runState)
+	questions.setAnswerRunDirectory(questionAnswerDirectory(recorder))
 	run := implementRunState{setup: setup, notifier: notifier, questions: questions, recorder: recorder, runState: runState}
 	if options.IdentificationBanner != nil {
 		artifactDir := filepath.Dir(recorder.ImplementHandoffPath(1))

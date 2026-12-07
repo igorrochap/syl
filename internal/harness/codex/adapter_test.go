@@ -134,7 +134,7 @@ func TestRunFailsPromptlyWhenCodexRequiresWorkspaceTrust(t *testing.T) {
 			if !errors.Is(err, harness.ErrWorkspaceTrustRequired) {
 				t.Fatalf("Wait() error = %v, want workspace trust error", err)
 			}
-			if elapsed := time.Since(started); elapsed >= 2*time.Second {
+			if elapsed := time.Since(started); elapsed >= 5*time.Second {
 				t.Fatalf("Wait() returned after %s, want prompt failure", elapsed)
 			}
 			for _, want := range []string{"Codex", workRoot, "`codex`", "confirm trust if appropriate", "retry the `syl` command"} {

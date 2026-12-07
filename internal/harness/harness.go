@@ -147,6 +147,8 @@ type EventType string
 const (
 	// EventAssistantText identifies streamed assistant prose from a Harness.
 	EventAssistantText EventType = "assistant_text"
+	// EventThinkingText identifies private reasoning text exposed by a Harness adapter.
+	EventThinkingText EventType = "thinking_text"
 	// EventToolUse identifies a tool call made by a Harness.
 	EventToolUse EventType = "tool_use"
 	// EventSubagentStarted identifies a newly spawned sub-agent.

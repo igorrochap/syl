@@ -20,6 +20,7 @@ func TestReadActivitiesReadsRunDirectory(t *testing.T) {
 	}
 	if err := writer.AppendActivityEnd(ActivitySpanEnd{
 		SpanID: "span-001", EndedAt: startedAt.Add(time.Second), Outcome: "green",
+		Details: "Commit SHA: 123abc\nCommit message:\nfeat: add details",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +29,8 @@ func TestReadActivitiesReadsRunDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadActivities() error = %v", err)
 	}
-	if len(events) != 2 || events[0].Start == nil || events[1].End == nil || events[0].Start.Activity != Gating || events[1].End.Outcome != "green" {
+	if len(events) != 2 || events[0].Start == nil || events[1].End == nil || events[0].Start.Activity != Gating ||
+		events[1].End.Outcome != "green" || events[1].End.Details != "Commit SHA: 123abc\nCommit message:\nfeat: add details" {
 		t.Fatalf("ReadActivities() = %#v, want green gating span", events)
 	}
 }
@@ -97,6 +99,59 @@ func TestActivityLogAppendsStartAndEndEvents(t *testing.T) {
 	}
 }
 
+func TestActivitySpanTranscriptIsCreatedAndAppended(t *testing.T) {
+	runDir := t.TempDir()
+	writer := NewWriter(runDir)
+	spanID := "span-live"
+	transcriptPath := filepath.Join(runDir, SpanTranscriptPath(spanID))
+	if err := writer.AppendActivityStart(ActivitySpanStart{
+		SpanID: spanID, TranscriptPath: SpanTranscriptPath(spanID), Activity: Implementing,
+	}); err != nil {
+		t.Fatalf("AppendActivityStart() error = %v", err)
+	}
+	if contents, err := os.ReadFile(transcriptPath); err != nil || len(contents) != 0 {
+		t.Fatalf("new span transcript = %q, error = %v; want an empty file", contents, err)
+	}
+	if err := writer.AppendSpanTranscript(spanID, []byte("prose\n")); err != nil {
+		t.Fatalf("AppendSpanTranscript() error = %v", err)
+	}
+	if err := writer.AppendSpanTranscript(spanID, []byte("tool: Read\n")); err != nil {
+		t.Fatalf("second AppendSpanTranscript() error = %v", err)
+	}
+	if contents, err := os.ReadFile(transcriptPath); err != nil || string(contents) != "prose\ntool: Read\n" {
+		t.Fatalf("span transcript = %q, error = %v", contents, err)
+	}
+	activities, err := os.ReadFile(filepath.Join(runDir, activitiesFile))
+	if err != nil || !strings.Contains(string(activities), `"transcript_path":"spans/span-live.transcript"`) {
+		t.Fatalf("Activity log = %q, error = %v; want transcript reference", activities, err)
+	}
+}
+
+func TestActivitySpanTranscriptRejectsInvalidPathsAndIDs(t *testing.T) {
+	writer := NewWriter(t.TempDir())
+	if err := writer.AppendActivityStart(ActivitySpanStart{
+		SpanID: "span-one", TranscriptPath: "spans/elsewhere.transcript",
+	}); err == nil || !strings.Contains(err.Error(), "invalid transcript path") {
+		t.Fatalf("AppendActivityStart() error = %v, want invalid transcript path", err)
+	}
+	if err := writer.AppendActivityStart(ActivitySpanStart{
+		SpanID: "../span-one", TranscriptPath: SpanTranscriptPath("../span-one"),
+	}); err == nil || !strings.Contains(err.Error(), "invalid span id") {
+		t.Fatalf("AppendActivityStart() error = %v, want invalid span id", err)
+	}
+	if err := writer.AppendSpanTranscript("missing-span", []byte("content")); err == nil || !strings.Contains(err.Error(), "open span transcript") {
+		t.Fatalf("AppendSpanTranscript() error = %v, want missing span transcript error", err)
+	}
+	duplicate := NewWriter(t.TempDir())
+	start := ActivitySpanStart{SpanID: "span-duplicate", TranscriptPath: SpanTranscriptPath("span-duplicate")}
+	if err := duplicate.AppendActivityStart(start); err != nil {
+		t.Fatalf("first AppendActivityStart() error = %v", err)
+	}
+	if err := duplicate.AppendActivityStart(start); err == nil || !strings.Contains(err.Error(), "create span transcript") {
+		t.Fatalf("duplicate AppendActivityStart() error = %v, want duplicate file error", err)
+	}
+}
+
 func TestReaderAllowsRunWithoutActivityLog(t *testing.T) {
 	_, runDir := newRunDirectory(t)
 	record, err := NewReader(nil).Read(runDir)
@@ -124,6 +179,28 @@ func TestParseActivitiesRejectsMalformedAndUnknownEvents(t *testing.T) {
 				t.Fatalf("ParseActivities() error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestParseActivitiesRejectsEventsAboveMaximumSize(t *testing.T) {
+	contents := []byte(`{"type":"start","label":"` + strings.Repeat("x", maxActivityEventSize) + `"}`)
+	if _, err := ParseActivities(contents); err == nil || !strings.Contains(err.Error(), "token too long") {
+		t.Fatalf("ParseActivities() error = %v, want an oversized Activity event error", err)
+	}
+}
+
+func TestParseActivitiesReadsEventLargerThanDefaultScannerBuffer(t *testing.T) {
+	label := strings.Repeat("x", 64*1024)
+	contents := []byte(`{"type":"start","label":"` + label + `"}`)
+	if len(contents) <= 64*1024 || len(contents) >= maxActivityEventSize {
+		t.Fatalf("test event size = %d, want between the scanner default and maxActivityEventSize", len(contents))
+	}
+	events, err := ParseActivities(contents)
+	if err != nil {
+		t.Fatalf("ParseActivities() error = %v for %d-byte event", err, len(contents))
+	}
+	if len(events) != 1 || events[0].Start == nil || events[0].Start.Label != label {
+		t.Fatalf("ParseActivities() = %#v, want one start event with a %d-byte label", events, len(label))
 	}
 }
 

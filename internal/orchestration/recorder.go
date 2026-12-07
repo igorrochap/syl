@@ -20,9 +20,11 @@ type RunRecorder interface {
 	RecordGateScript(contents []byte, executable bool) (string, error)
 	RecordGateAttempt(iteration int, attempt runrecord.GateAttempt) (runrecord.GateAttemptPaths, error)
 	RecordNoGate(iteration int) (string, error)
+	RecordWorktreeSetupOutput(contents []byte) error
 	RecordState(state runrecord.State)
 	RecordActivityStart(start runrecord.ActivitySpanStart) error
 	RecordActivityEnd(end runrecord.ActivitySpanEnd) error
+	AppendSpanTranscript(spanID string, contents []byte) error
 	RecordUsage(entry usage.Entry) error
 	RecordImplementTurn(iteration int, feed, transcript string) error
 	RecordImplementReviewFeed(iteration, turn int, feed string) (string, error)
@@ -33,6 +35,18 @@ type RunRecorder interface {
 	RecordSessions(iteration int, role string, sessionIDs []string) error
 	WriteSummary(summary implementSummary) error
 	WriteSessions() error
+}
+
+type questionAnswerDirectoryProvider interface {
+	QuestionAnswerDirectory() string
+}
+
+func questionAnswerDirectory(recorder RunRecorder) string {
+	provider, ok := recorder.(questionAnswerDirectoryProvider)
+	if !ok {
+		return ""
+	}
+	return provider.QuestionAnswerDirectory()
 }
 
 // RunSpec describes the metadata and lifecycle settings for a Run.
@@ -107,6 +121,10 @@ func (recorder *diskRunRecorder) failOpen(err error) error {
 	return err
 }
 
+func (recorder *diskRunRecorder) QuestionAnswerDirectory() string {
+	return recorder.dir
+}
+
 func (recorder *diskRunRecorder) createLiveRunMarker(sylHome sylhome.Dir, projectRoot string) {
 	if sylHome.String() == "" {
 		return
@@ -141,6 +159,10 @@ func (recorder *diskRunRecorder) RecordActivityStart(start runrecord.ActivitySpa
 
 func (recorder *diskRunRecorder) RecordActivityEnd(end runrecord.ActivitySpanEnd) error {
 	return recorder.writer.AppendActivityEnd(end)
+}
+
+func (recorder *diskRunRecorder) AppendSpanTranscript(spanID string, contents []byte) error {
+	return recorder.writer.AppendSpanTranscript(spanID, contents)
 }
 
 func (recorder *diskRunRecorder) removeLiveRunMarker() {
@@ -183,6 +205,10 @@ func (recorder *diskRunRecorder) RecordGateAttempt(iteration int, attempt runrec
 
 func (recorder *diskRunRecorder) RecordNoGate(iteration int) (string, error) {
 	return recorder.writer.WriteNoGate(iteration)
+}
+
+func (recorder *diskRunRecorder) RecordWorktreeSetupOutput(contents []byte) error {
+	return recorder.writer.WriteWorktreeSetupOutput(contents)
 }
 
 func (recorder *diskRunRecorder) RecordImplementTurn(iteration int, feed, transcript string) error {

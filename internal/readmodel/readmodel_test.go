@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/igorrochap/syl/internal/readmodel"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/sylhome"
+	"github.com/igorrochap/syl/internal/testutil"
 	"github.com/igorrochap/syl/internal/usage"
 )
 
@@ -193,6 +195,235 @@ func TestReaderShowsCurrentActivityAndInterruptedRun(t *testing.T) {
 	}
 	if page.Run.Activity != "reviewing" || len(page.Iterations) != 2 || page.Iterations[1].Activity != "reviewing" {
 		t.Fatalf("activity iterations = %#v, want current review activity", page.Iterations)
+	}
+}
+
+func TestReaderGroupsRunActivitySpans(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "20260920T195033.518469000Z-173")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Date(2026, time.September, 20, 19, 50, 0, 0, time.UTC)
+	endedAt := startedAt.Add(time.Minute)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Approved, Iteration: 1, MaxIterations: 1,
+		StartedAt: startedAt, EndedAt: &endedAt, Kind: runrecord.Implement, TicketRef: "#173",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeActivities(t, runDir, `
+{"type":"start","span_id":"span-setup","activity":"preparing","iteration":"","label":"preparing worktree","started_at":"2026-09-20T19:50:00Z"}
+{"type":"end","span_id":"span-setup","ended_at":"2026-09-20T19:50:02Z","outcome":"completed"}
+{"type":"start","span_id":"span-implement","activity":"implementing","iteration":"1","label":"implementing","started_at":"2026-09-20T19:50:03Z"}
+{"type":"end","span_id":"span-implement","ended_at":"2026-09-20T19:50:13Z","outcome":"completed"}
+{"type":"start","span_id":"span-gates","parent_span_id":"span-implement","activity":"gating","iteration":"1","label":"running Gates","started_at":"2026-09-20T19:50:05Z"}
+{"type":"end","span_id":"span-gates","ended_at":"2026-09-20T19:50:07Z","outcome":"green"}
+{"type":"start","span_id":"span-review","activity":"reviewing","iteration":"1","label":"reviewing","started_at":"2026-09-20T19:50:14Z"}
+{"type":"end","span_id":"span-review","ended_at":"2026-09-20T19:50:19Z","outcome":"completed"}
+{"type":"start","span_id":"span-commit","activity":"committing","iteration":"1","label":"committing","started_at":"2026-09-20T19:50:20Z"}
+{"type":"end","span_id":"span-commit","ended_at":"2026-09-20T19:50:21Z","outcome":"completed"}
+{"type":"start","span_id":"span-push","activity":"pushing","iteration":"1","label":"pushing","started_at":"2026-09-20T19:50:21Z"}
+{"type":"end","span_id":"span-push","ended_at":"2026-09-20T19:50:22Z","outcome":"completed"}
+{"type":"start","span_id":"span-pr","activity":"publishing","iteration":"1","label":"opening PR","started_at":"2026-09-20T19:50:22Z"}
+{"type":"end","span_id":"span-pr","ended_at":"2026-09-20T19:50:24Z","outcome":"completed"}
+`)
+
+	page, err := newReader(t, t.TempDir()).ReadRun(runDir)
+	if err != nil {
+		t.Fatalf("ReadRun() error = %v", err)
+	}
+	if len(page.SetupSpans) != 1 || page.SetupSpans[0].Label != "preparing worktree" {
+		t.Fatalf("Setup spans = %#v, want the preparing worktree span", page.SetupSpans)
+	}
+	if len(page.Iterations) != 1 || len(page.Iterations[0].Spans) != 2 {
+		t.Fatalf("iteration spans = %#v, want implementing and reviewing in order", page.Iterations)
+	}
+	implement := page.Iterations[0].Spans[0]
+	if implement.ID != "span-implement" || implement.Outcome != readmodel.ActivitySpanOutcomeCompleted || implement.Duration != 10*time.Second {
+		t.Fatalf("implement span = %#v, want completed in 10s", implement)
+	}
+	if len(implement.Children) != 1 || implement.Children[0].ID != "span-gates" ||
+		implement.Children[0].Outcome != readmodel.ActivitySpanOutcomeGreen || implement.Children[0].Duration != 2*time.Second {
+		t.Fatalf("implement child spans = %#v, want green Gates child in 2s", implement.Children)
+	}
+	if page.Iterations[0].Spans[1].ID != "span-review" || page.Iterations[0].Spans[1].Duration != 5*time.Second {
+		t.Fatalf("review span = %#v, want second in-order span lasting 5s", page.Iterations[0].Spans[1])
+	}
+	if len(page.PublicationSpans) != 3 || page.PublicationSpans[0].Label != "committing" ||
+		page.PublicationSpans[1].Label != "pushing" || page.PublicationSpans[2].Label != "opening PR" {
+		t.Fatalf("Publication spans = %#v, want commit, push, and PR in order", page.PublicationSpans)
+	}
+}
+
+func TestReaderKeepsStandaloneReviewActivityOutsideIterations(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "standalone-review")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Date(2026, time.September, 20, 19, 50, 0, 0, time.UTC)
+	endedAt := startedAt.Add(time.Second)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Approved, Kind: runrecord.Review, TicketRef: "release", StartedAt: startedAt, EndedAt: &endedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeActivities(t, runDir, `{"type":"start","span_id":"span-review","activity":"reviewing","iteration":"","label":"reviewing","started_at":"2026-09-20T19:50:00Z"}`+"\n"+
+		`{"type":"end","span_id":"span-review","ended_at":"2026-09-20T19:50:01Z","outcome":"completed"}`)
+
+	page, err := newReader(t, t.TempDir()).ReadRun(runDir)
+	if err != nil {
+		t.Fatalf("ReadRun() error = %v", err)
+	}
+	if len(page.Iterations) != 0 || len(page.SetupSpans) != 1 || page.SetupSpans[0].ID != "span-review" {
+		t.Fatalf("standalone review page = %#v, want its unassigned span outside the iteration timeline", page)
+	}
+}
+
+func TestReaderDerivesOpenActivitySpanStatusWithoutWritingRunRecord(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		pid              int
+		transcript       bool
+		wantStatus       readmodel.ActivitySpanOutcome
+		wantInterruption time.Duration
+	}{
+		{name: "live", pid: testAlivePID, transcript: true, wantStatus: readmodel.ActivitySpanOutcomeRunning},
+		{name: "interrupted with transcript", pid: testDeadPID, transcript: true, wantStatus: readmodel.ActivitySpanOutcomeInterrupted, wantInterruption: time.Minute},
+		{name: "interrupted without transcript", pid: testDeadPID, wantStatus: readmodel.ActivitySpanOutcomeInterrupted},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := t.TempDir()
+			runDir := filepath.Join(project, ".syl", "runs", "open-span")
+			if err := os.MkdirAll(filepath.Join(runDir, "spans"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			startedAt := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
+			if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+				Status: runrecord.Running, Activity: runrecord.Implementing, Iteration: 1, MaxIterations: 1,
+				PID: test.pid, Hostname: hostname(t), StartedAt: startedAt,
+				Kind: runrecord.Implement, TicketRef: "#173",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			transcriptField := ""
+			if test.transcript {
+				transcriptField = `,"transcript_path":"spans/span-open.transcript"`
+				transcriptPath := filepath.Join(runDir, "spans", "span-open.transcript")
+				if err := os.WriteFile(transcriptPath, []byte("last output\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				lastWrite := startedAt.Add(time.Minute)
+				if err := os.Chtimes(transcriptPath, lastWrite, lastWrite); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeActivities(t, runDir, `{"type":"start","span_id":"span-open","activity":"implementing","iteration":"1","label":"implementing"`+transcriptField+`,"started_at":"`+startedAt.Format(time.RFC3339)+`"}`)
+			before, err := testutil.SnapshotFiles(runDir)
+			if err != nil {
+				t.Fatalf("snapshot Run directory: %v", err)
+			}
+
+			page, err := newReader(t, t.TempDir()).ReadRun(runDir)
+			if err != nil {
+				t.Fatalf("ReadRun() error = %v", err)
+			}
+			if len(page.Iterations) != 1 || len(page.Iterations[0].Spans) != 1 {
+				t.Fatalf("iteration spans = %#v, want one open span", page.Iterations)
+			}
+			span := page.Iterations[0].Spans[0]
+			if span.Outcome != test.wantStatus {
+				t.Fatalf("open span outcome = %q, want %q", span.Outcome, test.wantStatus)
+			}
+			if test.wantStatus == readmodel.ActivitySpanOutcomeInterrupted && span.Duration != test.wantInterruption {
+				t.Fatalf("interrupted span duration = %s, want %s", span.Duration, test.wantInterruption)
+			}
+			if test.wantStatus == readmodel.ActivitySpanOutcomeRunning && span.Duration < time.Minute {
+				t.Fatalf("running span duration = %s, want elapsed time from start", span.Duration)
+			}
+			if after, err := testutil.SnapshotFiles(runDir); err != nil {
+				t.Fatalf("snapshot Run directory after ReadRun: %v", err)
+			} else if !reflect.DeepEqual(after, before) {
+				t.Fatalf("ReadRun() changed Run directory: before %#v, after %#v", before, after)
+			}
+		})
+	}
+}
+
+func TestReaderReadsActivitySpanDetailsAndInfersGateAttemptFromActivityOrder(t *testing.T) {
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "span-details")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startedAt := time.Now().UTC().Truncate(time.Second)
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: runrecord.Gating, Iteration: 1, MaxIterations: 2,
+		PID: testAlivePID, Hostname: hostname(t), StartedAt: startedAt, Kind: runrecord.Implement, TicketRef: "#305",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "metadata.txt"), []byte("Branch: feat/details\nBranch point: abc123\nWork root: /worktrees/details\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "summary.txt"), []byte("Publication: published\nPull request: https://example.test/pull/305\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeActivities(t, runDir, `
+{"type":"start","span_id":"gate-1","activity":"gating","iteration":"1","label":"Gates 1","started_at":"2026-12-06T15:00:00Z"}
+{"type":"start","span_id":"gate-2","activity":"gating","iteration":"1","label":"Gates 2","started_at":"2026-12-06T15:00:01Z"}
+{"type":"start","span_id":"gate-other-iteration","activity":"gating","iteration":"2","label":"Gates 1","started_at":"2026-12-06T15:00:02Z"}
+{"type":"start","span_id":"commit","activity":"committing","iteration":"1","label":"committing","started_at":"2026-12-06T15:00:03Z"}
+{"type":"end","span_id":"commit","outcome":"completed","details":"Commit SHA: abc123","ended_at":"2026-12-06T15:00:04Z"}`)
+
+	reader := newReader(t, t.TempDir())
+	gate, err := reader.ReadActivitySpan(runDir, "gate-2")
+	if err != nil {
+		t.Fatalf("ReadActivitySpan(gate-2) error = %v", err)
+	}
+	if gate.Start.Attempt != 2 || !gate.Live || gate.End != nil {
+		t.Fatalf("Gate span details = %#v, want inferred attempt 2 and a live open span", gate)
+	}
+	if gate.Metadata.Branch != "feat/details" || gate.Metadata.BranchPoint != "abc123" || gate.Metadata.WorkRoot != "/worktrees/details" {
+		t.Fatalf("Gate span metadata = %#v, want worktree details", gate.Metadata)
+	}
+	if gate.Publication.URL != "https://example.test/pull/305" {
+		t.Fatalf("Gate span publication = %#v, want the recorded pull request URL", gate.Publication)
+	}
+	commit, err := reader.ReadActivitySpan(runDir, "commit")
+	if err != nil {
+		t.Fatalf("ReadActivitySpan(commit) error = %v", err)
+	}
+	if commit.Live || commit.End == nil || commit.End.Details != "Commit SHA: abc123" {
+		t.Fatalf("commit span details = %#v, want its end details and not live", commit)
+	}
+}
+
+func TestReaderReportsMissingRunAndActivitySpanDetails(t *testing.T) {
+	reader := newReader(t, t.TempDir())
+	if _, err := reader.ReadActivitySpan(filepath.Join(t.TempDir(), "missing-run"), "span-1"); !errors.Is(err, readmodel.ErrRunNotFound) {
+		t.Fatalf("ReadActivitySpan(missing Run) error = %v, want ErrRunNotFound", err)
+	}
+	runDir := filepath.Join(t.TempDir(), "existing-run")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Approved, StartedAt: time.Now().UTC(), Kind: runrecord.Implement,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeActivities(t, runDir, `{"type":"start","span_id":"known-span","activity":"implementing","label":"implementing","started_at":"2026-12-06T15:00:00Z"}`)
+	if _, err := reader.ReadActivitySpan(runDir, "missing-span"); !errors.Is(err, readmodel.ErrActivitySpanNotFound) {
+		t.Fatalf("ReadActivitySpan(missing span) error = %v, want ErrActivitySpanNotFound", err)
+	}
+}
+
+func writeActivities(t *testing.T, runDir, contents string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(runDir, "activities.jsonl"), []byte(strings.TrimSpace(contents)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

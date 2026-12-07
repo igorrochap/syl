@@ -213,6 +213,7 @@ func runStandaloneReview(ctx context.Context, options ReviewOptions, preparation
 	}
 	notifier = withNotificationContext(notifier, options.OriginRoot, options.Git)
 	questions := NewQuestionHandler(options.Input, options.Output, options.TicketRef, notifier, preparation.runState)
+	questions.setAnswerRunDirectory(questionAnswerDirectory(preparation.recorder))
 	preparation.runState.setIteration(1)
 	mode := harnessOutputMode(options.Verbose, options.Raw)
 	if mode != RawHarnessOutput {

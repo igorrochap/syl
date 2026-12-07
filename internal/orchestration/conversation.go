@@ -1,18 +1,20 @@
 package orchestration
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/igorrochap/syl/internal/harness"
+	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/ui"
 )
 
-const QuestionInputHelp = "When a harness asks a QUESTION, syl prints it as a block and reads a single-line answer from stdin. A trailing backslash continues onto the next line; an empty answer re-prompts; EOF without an answer is an error."
+// QuestionInputHelp explains how to answer a question asked by a Harness.
+const QuestionInputHelp = "When a harness asks a QUESTION, syl prints it as a block and accepts a single-line answer from stdin or the Run page. A trailing backslash continues onto the next line; an empty answer re-prompts; EOF without an answer is an error."
 
 type harnessStreamStarter func(context.Context) (harness.Stream, error)
 
@@ -57,13 +59,24 @@ func appendSessionID(sessionIDs []string, sessionID string) []string {
 }
 
 type QuestionHandler struct {
-	answers       *bufio.Reader
-	output        io.Writer
-	notifier      Notifier
-	target        string
-	stateObserver questionStateObserver
-	span          *activitySpan
+	input                io.Reader
+	output               io.Writer
+	notifier             Notifier
+	target               string
+	stateObserver        questionStateObserver
+	span                 *activitySpan
+	runDir               string
+	nextQuestion         int
+	discardTerminalInput bool
 }
+
+type terminalAnswerLine struct {
+	line string
+	err  error
+	eof  bool
+}
+
+var errTerminalInputUnavailable = errors.New("cannot answer harness question: terminal input is unavailable")
 
 type questionPresentation interface {
 	pause(*activitySpan) error
@@ -72,6 +85,7 @@ type questionPresentation interface {
 	printAnswerPrompt(*QuestionHandler) error
 	printEmptyAnswerHint(*QuestionHandler) error
 	recordAnswer(*QuestionHandler, string)
+	recordWebAnswer(*QuestionHandler, string) error
 	printResume(*QuestionHandler, string) error
 }
 
@@ -101,12 +115,8 @@ func NewQuestionHandler(
 	notifier Notifier,
 	observer questionStateObserver,
 ) *QuestionHandler {
-	var answers *bufio.Reader
-	if input != nil {
-		answers = bufio.NewReader(input)
-	}
 	return &QuestionHandler{
-		answers:       answers,
+		input:         input,
 		output:        output,
 		notifier:      notifier,
 		target:        questionTarget(target),
@@ -133,30 +143,71 @@ func (h *QuestionHandler) handle(ctx context.Context, role, question string, pre
 	if err != nil {
 		return "", err
 	}
+	questionID := h.questionID(session)
+	if err := h.prepareQuestion(ctx, role, question, questionID, presentation); err != nil {
+		return "", err
+	}
+	var source runrecord.QuestionAnswerSource
+	answer, source, err = h.readAnswer(ctx, presentation, questionID)
+	if err != nil {
+		return "", err
+	}
+	if err := h.completeQuestion(role, answer, source, session, presentation); err != nil {
+		return "", err
+	}
+	return answer, nil
+}
+
+func (h *QuestionHandler) prepareQuestion(
+	ctx context.Context,
+	role, question, questionID string,
+	presentation questionPresentation,
+) error {
+	if err := h.discardTerminalInputBeforeNextQuestion(); err != nil {
+		return err
+	}
 	if h.stateObserver != nil {
-		h.stateObserver.questionAsked(question)
+		h.stateObserver.questionAsked(question, questionID)
 	}
 	if h.notifier != nil {
 		_ = h.notifier.Notify(ctx, fmt.Sprintf("syl is waiting for your answer on %s", h.target))
 	}
-	if err := presentation.printQuestion(h, role, question); err != nil {
-		return "", err
+	return presentation.printQuestion(h, role, question)
+}
+
+func (h *QuestionHandler) completeQuestion(
+	role, answer string,
+	source runrecord.QuestionAnswerSource,
+	session *questionSpanSession,
+	presentation questionPresentation,
+) error {
+	if source == runrecord.QuestionAnswerWeb {
+		h.discardTerminalInput = true
+		if err := presentation.recordWebAnswer(h, answer); err != nil {
+			return err
+		}
+	} else {
+		presentation.recordAnswer(h, answer)
 	}
-	answer, err = h.readAnswer(presentation)
-	if err != nil {
-		return "", err
-	}
-	presentation.recordAnswer(h, answer)
 	if err := session.answer(answer); err != nil {
-		return "", err
+		return err
 	}
 	if h.stateObserver != nil {
 		h.stateObserver.questionAnswered()
 	}
-	if err := presentation.printResume(h, role); err != nil {
-		return "", err
+	return presentation.printResume(h, role)
+}
+
+func (h *QuestionHandler) setAnswerRunDirectory(runDir string) {
+	h.runDir = runDir
+}
+
+func (h *QuestionHandler) questionID(session *questionSpanSession) string {
+	if session != nil && session.child != nil {
+		return session.child.start.SpanID
 	}
-	return answer, nil
+	h.nextQuestion++
+	return fmt.Sprintf("span-%06d", h.nextQuestion)
 }
 
 func (h *QuestionHandler) beginQuestion(question string, presentation questionPresentation) (*questionSpanSession, error) {
@@ -199,59 +250,388 @@ func (session *questionSpanSession) close(ctx context.Context, operationErr erro
 	return errors.Join(closeErr, session.presentation.resume(session.span))
 }
 
-func (h *QuestionHandler) readAnswer(presentation questionPresentation) (string, error) {
-	if h.answers == nil {
-		return "", errors.New("cannot answer harness question: terminal input is unavailable")
+func (h *QuestionHandler) readAnswer(
+	ctx context.Context,
+	presentation questionPresentation,
+	questionID string,
+) (string, runrecord.QuestionAnswerSource, error) {
+	if h.runDir != "" {
+		return h.readAnswerFromSources(ctx, presentation, questionID)
 	}
-	return h.readAnswerLines(presentation)
+	if h.input == nil {
+		return "", "", errTerminalInputUnavailable
+	}
+	answer, err := h.readAnswerLines(presentation)
+	return answer, runrecord.QuestionAnswerTerminal, err
 }
 
-func (h *QuestionHandler) readAnswerLines(presentation questionPresentation) (string, error) {
-	var lines []string
-	for {
-		line, continuation, eof, err := h.readAnswerLine()
-		if err != nil {
-			return "", err
-		}
-		lines = append(lines, line)
+func (h *QuestionHandler) readAnswerFromSources(
+	ctx context.Context,
+	presentation questionPresentation,
+	questionID string,
+) (string, runrecord.QuestionAnswerSource, error) {
+	recorded, found, err := runrecord.ReadQuestionAnswer(h.runDir, questionID)
+	if err != nil {
+		return "", "", err
+	}
+	if found {
+		return recorded.Answer, recorded.Source, nil
+	}
+	if h.input == nil {
+		return h.waitForWebAnswer(ctx, questionID)
+	}
+	return h.readAnswerWithCancellableInput(ctx, presentation, questionID)
+}
 
-		if continuation {
-			if eof {
-				return "", errors.New("cannot answer harness question: terminal input is unavailable")
+func (h *QuestionHandler) readAnswerWithCancellableInput(
+	ctx context.Context,
+	presentation questionPresentation,
+	questionID string,
+) (answer string, source runrecord.QuestionAnswerSource, returnErr error) {
+	reader, cancellable, err := newTerminalAnswerReader(h.input)
+	if err != nil {
+		return "", "", err
+	}
+	if !cancellable {
+		return h.readTerminalAnswerForQuestion(presentation, questionID)
+	}
+	defer func() {
+		if closeErr := reader.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close terminal answer reader: %w", closeErr))
+		}
+	}()
+	return h.waitForTerminalOrWebAnswer(ctx, presentation, questionID, reader)
+}
+
+func (h *QuestionHandler) waitForTerminalOrWebAnswer(
+	ctx context.Context,
+	presentation questionPresentation,
+	questionID string,
+	reader *terminalAnswerReader,
+) (string, runrecord.QuestionAnswerSource, error) {
+	draft := answerDraft{}
+	for {
+		recorded, input, err := h.waitForQuestionAnswer(ctx, questionID, reader.lines)
+		if err != nil {
+			return "", "", err
+		}
+		if input == nil {
+			return recorded.Answer, recorded.Source, nil
+		}
+		if input.err != nil {
+			return "", "", input.err
+		}
+		if err := h.processTerminalAnswerLine(*input, questionID, &draft, presentation); err != nil {
+			return "", "", err
+		}
+	}
+}
+
+func (h *QuestionHandler) waitForQuestionAnswer(
+	ctx context.Context,
+	questionID string,
+	lines <-chan terminalAnswerLine,
+) (runrecord.QuestionAnswer, *terminalAnswerLine, error) {
+	checkInterval := time.NewTicker(50 * time.Millisecond)
+	defer checkInterval.Stop()
+	for {
+		answer, found, err := runrecord.ReadQuestionAnswer(h.runDir, questionID)
+		if err != nil {
+			return runrecord.QuestionAnswer{}, nil, err
+		}
+		if found {
+			return answer, nil, nil
+		}
+		select {
+		case <-ctx.Done():
+			return runrecord.QuestionAnswer{}, nil, ctx.Err()
+		case input, open := <-lines:
+			if !open {
+				return runrecord.QuestionAnswer{}, nil, errTerminalInputUnavailable
 			}
-			if err := presentation.printAnswerPrompt(h); err != nil {
-				return "", err
-			}
+			return runrecord.QuestionAnswer{}, &input, nil
+		case <-checkInterval.C:
+		}
+	}
+}
+
+func (h *QuestionHandler) readTerminalAnswerForQuestion(
+	presentation questionPresentation,
+	questionID string,
+) (string, runrecord.QuestionAnswerSource, error) {
+	answer, err := h.readAnswerLines(presentation)
+	if err != nil {
+		return "", "", err
+	}
+	winner, err := h.submitTerminalAnswer(questionID, answer)
+	if err != nil {
+		return "", "", err
+	}
+	return winner.Answer, winner.Source, nil
+}
+
+func (h *QuestionHandler) waitForWebAnswer(
+	ctx context.Context,
+	questionID string,
+) (string, runrecord.QuestionAnswerSource, error) {
+	answer, _, err := h.waitForQuestionAnswer(ctx, questionID, nil)
+	return answer.Answer, answer.Source, err
+}
+
+func (h *QuestionHandler) submitTerminalAnswer(questionID, answer string) (runrecord.QuestionAnswer, error) {
+	terminalAnswer := runrecord.QuestionAnswer{
+		QuestionID: questionID,
+		Answer:     answer,
+		Source:     runrecord.QuestionAnswerTerminal,
+	}
+	err := runrecord.SubmitQuestionAnswer(h.runDir, terminalAnswer)
+	if errors.Is(err, runrecord.ErrQuestionAlreadyAnswered) {
+		winner, found, readErr := runrecord.ReadQuestionAnswer(h.runDir, questionID)
+		if readErr != nil {
+			return runrecord.QuestionAnswer{}, readErr
+		}
+		if found {
+			return winner, nil
+		}
+		return runrecord.QuestionAnswer{}, errors.New("question answer was already submitted but could not be read")
+	}
+	if err != nil {
+		return runrecord.QuestionAnswer{}, fmt.Errorf("submit terminal answer: %w", err)
+	}
+	return terminalAnswer, nil
+}
+
+func (h *QuestionHandler) discardTerminalInputBeforeNextQuestion() error {
+	if !h.discardTerminalInput {
+		return nil
+	}
+	h.discardTerminalInput = false
+	if _, ok := h.input.(terminalFileInput); !ok {
+		return nil
+	}
+	return h.discardReadyTerminalInput()
+}
+
+func (h *QuestionHandler) discardReadyTerminalInput() error {
+	for {
+		reader, cancellable, err := newTerminalAnswerReader(h.input)
+		if err != nil {
+			return err
+		}
+		if !cancellable {
+			return nil
+		}
+		input, available := reader.waitUntilQuiet(25 * time.Millisecond)
+		closeErr := reader.Close()
+		if closeErr != nil {
+			return fmt.Errorf("close terminal input drain: %w", closeErr)
+		}
+		if !available || input.eof {
+			return nil
+		}
+		if input.err != nil && !errors.Is(input.err, errTerminalReadCanceled) {
+			return input.err
+		}
+	}
+}
+
+func (h *QuestionHandler) processTerminalAnswerLine(
+	input terminalAnswerLine,
+	questionID string,
+	draft *answerDraft,
+	presentation questionPresentation,
+) error {
+	answer, ready, err := processAnswerLine(h, input, draft, presentation)
+	if err != nil || !ready {
+		return err
+	}
+	_, err = h.submitTerminalAnswer(questionID, answer)
+	return err
+}
+
+type terminalAnswerReader struct {
+	input  terminalFileInput
+	poller terminalFilePoller
+	lines  chan terminalAnswerLine
+	stop   chan struct{}
+	done   chan struct{}
+}
+
+func newTerminalAnswerReader(input io.Reader) (*terminalAnswerReader, bool, error) {
+	fileInput, ok := input.(terminalFileInput)
+	if !ok {
+		return nil, false, nil
+	}
+	poller, err := newTerminalFilePoller(fileInput.Fd())
+	if err != nil {
+		if errors.Is(err, errTerminalPollingUnsupported) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("prepare terminal answer reader: %w", err)
+	}
+	terminal := &terminalAnswerReader{
+		input:  fileInput,
+		poller: poller,
+		lines:  make(chan terminalAnswerLine, 1),
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
+	}
+	go terminal.readLines()
+	return terminal, true, nil
+}
+
+func (reader *terminalAnswerReader) readLines() {
+	defer close(reader.done)
+	defer close(reader.lines)
+	input := terminalReadinessReader{input: reader.input, poller: reader.poller, stop: reader.stop}
+	for {
+		line, eof, err := readTerminalLine(input)
+		if errors.Is(err, errTerminalReadCanceled) {
+			return
+		}
+		input := terminalAnswerLine{line: line, err: err, eof: eof}
+		select {
+		case reader.lines <- input:
+		case <-reader.stop:
+			return
+		}
+		if err != nil || eof {
+			return
+		}
+	}
+}
+
+func (reader *terminalAnswerReader) waitUntilQuiet(timeout time.Duration) (terminalAnswerLine, bool) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case input, open := <-reader.lines:
+		if !open {
+			return terminalAnswerLine{}, false
+		}
+		return input, true
+	case <-timer.C:
+		return terminalAnswerLine{}, false
+	}
+}
+
+func (reader *terminalAnswerReader) Close() error {
+	close(reader.stop)
+	<-reader.done
+	return reader.poller.Close()
+}
+
+type terminalFileInput interface {
+	io.Reader
+	Fd() uintptr
+}
+
+type terminalReadinessReader struct {
+	input  terminalFileInput
+	poller terminalFilePoller
+	stop   <-chan struct{}
+}
+
+func (reader terminalReadinessReader) Read(contents []byte) (int, error) {
+	for {
+		select {
+		case <-reader.stop:
+			return 0, errTerminalReadCanceled
+		default:
+		}
+		ready, err := reader.poller.Wait(50 * time.Millisecond)
+		if err != nil {
+			return 0, fmt.Errorf("wait for terminal input: %w", err)
+		}
+		if !ready {
 			continue
 		}
-
-		answer := strings.TrimSpace(strings.Join(lines, "\n"))
-		if answer != "" {
-			return answer, nil
+		read, err := reader.input.Read(contents)
+		if read == 0 && err == nil {
+			return 0, io.ErrNoProgress
 		}
-		if eof {
-			return "", errors.New("cannot answer harness question: terminal input is unavailable")
-		}
-		lines = nil
-		if err := presentation.printEmptyAnswerHint(h); err != nil {
-			return "", err
-		}
+		return read, err
 	}
 }
 
-func (h *QuestionHandler) readAnswerLine() (line string, continuation, eof bool, err error) {
-	line, err = h.answers.ReadString('\n')
-	eof = errors.Is(err, io.EOF)
-	if err != nil && !eof {
-		return "", false, false, fmt.Errorf("read answer to harness question: %w", err)
-	}
-	line = strings.TrimSuffix(line, "\n")
+type answerDraft struct {
+	lines []string
+}
+
+func (draft *answerDraft) append(line string) (answer string, continuation bool) {
 	line = strings.TrimSuffix(line, "\r")
 	continuation = strings.HasSuffix(line, `\`)
 	if continuation {
 		line = strings.TrimSuffix(line, `\`)
 	}
-	return line, continuation, eof, nil
+	draft.lines = append(draft.lines, line)
+	answer = strings.TrimSpace(strings.Join(draft.lines, "\n"))
+	if !continuation {
+		draft.lines = nil
+	}
+	return answer, continuation
+}
+
+func (h *QuestionHandler) readAnswerLines(presentation questionPresentation) (string, error) {
+	draft := answerDraft{}
+	for {
+		line, eof, err := readTerminalLine(h.input)
+		if err != nil {
+			return "", err
+		}
+		answer, ready, err := processAnswerLine(h, terminalAnswerLine{line: line, eof: eof}, &draft, presentation)
+		if err != nil {
+			return "", err
+		}
+		if ready {
+			return answer, nil
+		}
+	}
+}
+
+func processAnswerLine(
+	handler *QuestionHandler,
+	input terminalAnswerLine,
+	draft *answerDraft,
+	presentation questionPresentation,
+) (string, bool, error) {
+	answer, continuation := draft.append(input.line)
+	if continuation {
+		if input.eof {
+			return "", false, errTerminalInputUnavailable
+		}
+		return "", false, presentation.printAnswerPrompt(handler)
+	}
+	if answer != "" {
+		return answer, true, nil
+	}
+	if input.eof {
+		return "", false, errTerminalInputUnavailable
+	}
+	return "", false, presentation.printEmptyAnswerHint(handler)
+}
+
+func readTerminalLine(input io.Reader) (string, bool, error) {
+	var line strings.Builder
+	for {
+		var next [1]byte
+		read, err := input.Read(next[:])
+		if read > 0 {
+			if next[0] == '\n' {
+				return line.String(), false, nil
+			}
+			line.WriteByte(next[0])
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return line.String(), true, nil
+			}
+			return "", false, fmt.Errorf("read answer to harness question: %w", err)
+		}
+		if read == 0 {
+			return "", false, fmt.Errorf("read answer to harness question: %w", io.ErrNoProgress)
+		}
+	}
 }
 
 func (h *QuestionHandler) writeOutput(value, action string) error {
@@ -315,6 +695,10 @@ func (compactQuestionPresentation) printEmptyAnswerHint(handler *QuestionHandler
 
 func (compactQuestionPresentation) recordAnswer(*QuestionHandler, string) {}
 
+func (compactQuestionPresentation) recordWebAnswer(handler *QuestionHandler, answer string) error {
+	return handler.writeOutput("\n    answer from web: "+answer+"\n", "print web question answer")
+}
+
 func (compactQuestionPresentation) printResume(*QuestionHandler, string) error {
 	return nil
 }
@@ -345,6 +729,10 @@ func (framedQuestionPresentation) printEmptyAnswerHint(handler *QuestionHandler)
 
 func (framedQuestionPresentation) recordAnswer(handler *QuestionHandler, answer string) {
 	handler.recordSpanOutput(answer + "\n")
+}
+
+func (framedQuestionPresentation) recordWebAnswer(handler *QuestionHandler, answer string) error {
+	return handler.writeFramedOutput("\nanswer from web: "+answer+"\n", "print web question answer")
 }
 
 func (framedQuestionPresentation) printResume(handler *QuestionHandler, role string) error {
@@ -583,18 +971,22 @@ func flushHarnessStream(state *harnessStreamState, options streamEventOptions) e
 	if flush == "" {
 		return nil
 	}
+	flushEvent := harness.Event{Type: harness.EventAssistantText, Text: flush}
+	if err := recordSpanTranscriptEvent(options.childSpans, flushEvent, flush, true); err != nil {
+		return err
+	}
 	state.transcript.WriteString(flush)
 	if options.mode != RawHarnessOutput {
-		if err := writeParsedEvent(options.output, harness.Event{Type: harness.EventAssistantText, Text: flush}); err != nil {
+		if err := writeParsedEvent(options.output, flushEvent); err != nil {
 			return err
 		}
 	}
 	if options.artifact != nil && options.artifactMode != RawHarnessOutput {
-		if err := writeParsedEvent(options.artifact, harness.Event{Type: harness.EventAssistantText, Text: flush}); err != nil {
+		if err := writeParsedEvent(options.artifact, flushEvent); err != nil {
 			return err
 		}
 	}
-	return renderFailureTail(options.failureTail, harness.Event{Type: harness.EventAssistantText, Text: flush}, questionParseResult{VisibleText: flush})
+	return renderFailureTail(options.failureTail, flushEvent, questionParseResult{VisibleText: flush})
 }
 
 type streamEventOptions struct {
@@ -634,6 +1026,12 @@ func (s *harnessStreamState) process(event harness.Event, options streamEventOpt
 	}
 	if err := processSubagentEvent(event, options.childSpans); err != nil {
 		return false, err
+	}
+	if err := recordSpanTranscriptEvent(options.childSpans, event, parsed.VisibleText, useEventText); err != nil {
+		return false, err
+	}
+	if event.SubagentID != "" && isSubagentContentEvent(event) {
+		return false, nil
 	}
 	if err := s.renderEvent(event, parsed, options); err != nil {
 		return false, err
@@ -726,10 +1124,51 @@ func processSubagentTool(event harness.Event, spans subagentEventSink) {
 }
 
 func eventCarriesTranscriptText(event harness.Event, assistantTextSeen bool) bool {
+	if event.SubagentID != "" {
+		return false
+	}
 	if event.Type == harness.EventAssistantText {
 		return true
 	}
 	return event.Type == harness.EventResult && !assistantTextSeen
+}
+
+func recordSpanTranscriptEvent(
+	spans subagentEventSink,
+	event harness.Event,
+	visibleText string,
+	useEventText bool,
+) error {
+	sink, ok := spans.(spanTranscriptSink)
+	if !ok {
+		return nil
+	}
+	if event.SubagentID != "" {
+		if isSubagentContentEvent(event) {
+			return sink.SubagentTranscriptEvent(event)
+		}
+		return nil
+	}
+	if event.Type == harness.EventThinkingText {
+		return sink.SpanTranscriptEvent(event)
+	}
+	if useEventText {
+		event.Text = visibleText
+		return sink.SpanTranscriptEvent(event)
+	}
+	if event.Type == harness.EventToolUse {
+		return sink.SpanTranscriptEvent(event)
+	}
+	return nil
+}
+
+func isSubagentContentEvent(event harness.Event) bool {
+	switch event.Type {
+	case harness.EventAssistantText, harness.EventThinkingText, harness.EventToolUse:
+		return true
+	default:
+		return false
+	}
 }
 
 func harnessResultError(event harness.Event) error {

@@ -19,18 +19,23 @@ import (
 // ErrRunNotFound means the requested Run directory cannot be read.
 var ErrRunNotFound = errors.New("run not found")
 
+// ErrActivitySpanNotFound means the requested Activity span is absent from a Run.
+var ErrActivitySpanNotFound = errors.New("activity span not found")
+
 // RunPage is the complete read model for one Run page.
 type RunPage struct {
-	Run           RunDetail
-	Metadata      RunMetadata
-	Summary       string
-	SummaryExists bool
-	Publication   runrecord.Publication
-	DiffStat      string
-	DiffStatKnown bool
-	Iterations    []Iteration
-	Usage         []RoleUsage
-	Resume        []ResumeCommand
+	Run              RunDetail
+	Metadata         RunMetadata
+	Summary          string
+	SummaryExists    bool
+	Publication      runrecord.Publication
+	SetupSpans       []ActivitySpan
+	PublicationSpans []ActivitySpan
+	DiffStat         string
+	DiffStatKnown    bool
+	Iterations       []Iteration
+	Usage            []RoleUsage
+	Resume           []ResumeCommand
 }
 
 // RunDetail contains the values shown in the Run page header.
@@ -45,6 +50,8 @@ type RunDetail struct {
 	Activity      string
 	Iteration     int
 	MaxIterations int
+	Question      string
+	QuestionID    string
 	StartedAt     time.Time
 	EndedAt       *time.Time
 	Duration      time.Duration
@@ -74,6 +81,7 @@ type Session struct {
 type Iteration struct {
 	Number        int
 	Activity      string
+	Spans         []ActivitySpan
 	Roles         []RoleRun
 	Verdict       verdict.Verdict
 	HasVerdict    bool
@@ -81,6 +89,47 @@ type Iteration struct {
 	NitCount      int
 	FindingGroups []FindingGroup
 }
+
+// ActivitySpan is one Activity span shown on a Run page.
+type ActivitySpan struct {
+	ID            string
+	Activity      runrecord.Activity
+	Label         string
+	HasTranscript bool
+	Outcome       ActivitySpanOutcome
+	OutcomeLabel  string
+	Duration      time.Duration
+	DurationKnown bool
+	Children      []ActivitySpan
+}
+
+// ActivitySpanDetails contains details loaded only when a Run span panel opens.
+type ActivitySpanDetails struct {
+	Start       runrecord.ActivitySpanStart
+	End         *runrecord.ActivitySpanEnd
+	Metadata    runrecord.Metadata
+	Publication runrecord.Publication
+	Live        bool
+}
+
+// ActivitySpanOutcome is a normalized Activity span result for presentation.
+type ActivitySpanOutcome string
+
+// ActivitySpanOutcomeUnknown represents an absent or unrecognized recorded result.
+const (
+	ActivitySpanOutcomeUnknown     ActivitySpanOutcome = "unknown"
+	ActivitySpanOutcomeRunning     ActivitySpanOutcome = "running"
+	ActivitySpanOutcomeInterrupted ActivitySpanOutcome = "interrupted"
+	ActivitySpanOutcomeCompleted   ActivitySpanOutcome = "completed"
+	ActivitySpanOutcomeFailed      ActivitySpanOutcome = "failed"
+	ActivitySpanOutcomeCancelled   ActivitySpanOutcome = "cancelled"
+	ActivitySpanOutcomeApproved    ActivitySpanOutcome = "approved"
+	ActivitySpanOutcomeApprove     ActivitySpanOutcome = "approve"
+	ActivitySpanOutcomeRevise      ActivitySpanOutcome = "revise"
+	ActivitySpanOutcomeExhausted   ActivitySpanOutcome = "exhausted"
+	ActivitySpanOutcomeGreen       ActivitySpanOutcome = "green"
+	ActivitySpanOutcomeRed         ActivitySpanOutcome = "red"
+)
 
 // RoleRun is one role invocation shown in an iteration.
 type RoleRun struct {
@@ -146,7 +195,10 @@ func (reader *Reader) ReadRun(runDir string) (RunPage, error) {
 		DiffStat:      record.Summary.DiffStat,
 		DiffStatKnown: record.SummaryExists,
 	}
-	page.Iterations = reader.buildIterations(record, detail, sessions, artifact, metadata)
+	setupSpans, publicationSpans, iterationSpans := reader.buildActivitySpans(record, detail.Status)
+	page.SetupSpans = setupSpans
+	page.PublicationSpans = publicationSpans
+	page.Iterations = reader.buildIterations(record, detail, sessions, artifact, metadata, iterationSpans)
 	page.Usage = buildRoleUsage(artifact, page.Iterations, metadata)
 	page.Resume = buildResumeCommands(detail.TicketRef, sessions)
 	return page, nil
@@ -162,6 +214,65 @@ func runPublication(kind runrecord.Kind, requested bool, publication runrecord.P
 // ReadRun reads one Run directory using a fresh operating-system reader.
 func ReadRun(sylHome sylhome.Dir, runDir string) (RunPage, error) {
 	return NewReader(sylHome).ReadRun(runDir)
+}
+
+// ReadActivitySpan reads the selected span and current Run liveness for its detail panel.
+func (reader *Reader) ReadActivitySpan(runDir, spanID string) (ActivitySpanDetails, error) {
+	path, err := filepath.Abs(filepath.Clean(runDir))
+	if err != nil {
+		return ActivitySpanDetails{}, fmt.Errorf("resolve Run directory: %w", err)
+	}
+	record, err := reader.runs.Read(path)
+	if err != nil {
+		return ActivitySpanDetails{}, fmt.Errorf("%w: %s: %v", ErrRunNotFound, path, err)
+	}
+	start, end, found := findActivitySpan(record.Activities, spanID)
+	if !found {
+		return ActivitySpanDetails{}, ErrActivitySpanNotFound
+	}
+	if start.Activity == runrecord.Gating && start.Attempt <= 0 {
+		start.Attempt = gateAttemptFromActivityOrder(record.Activities, start)
+	}
+	status := reader.runs.ObserveStatus(path, reader.markerHostForRun(path), currentHostname())
+	return ActivitySpanDetails{
+		Start: start, End: end, Metadata: record.Metadata,
+		Publication: record.Summary.Publication,
+		Live:        end == nil && status == runrecord.ObservedRunning,
+	}, nil
+}
+
+func gateAttemptFromActivityOrder(events []runrecord.ActivityEvent, selected runrecord.ActivitySpanStart) int {
+	attempt := 0
+	for _, event := range events {
+		if event.Start == nil || event.Start.Activity != runrecord.Gating || event.Start.Iteration != selected.Iteration {
+			continue
+		}
+		attempt++
+		if event.Start.SpanID == selected.SpanID {
+			return attempt
+		}
+	}
+	return 0
+}
+
+func findActivitySpan(
+	events []runrecord.ActivityEvent,
+	spanID string,
+) (runrecord.ActivitySpanStart, *runrecord.ActivitySpanEnd, bool) {
+	var start *runrecord.ActivitySpanStart
+	var end *runrecord.ActivitySpanEnd
+	for _, event := range events {
+		if event.Start != nil && event.Start.SpanID == spanID {
+			start = event.Start
+		}
+		if event.End != nil && event.End.SpanID == spanID {
+			end = event.End
+		}
+	}
+	if start == nil {
+		return runrecord.ActivitySpanStart{}, nil, false
+	}
+	return *start, end, true
 }
 
 func readRunSessions(records []runrecord.Session) []Session {
@@ -242,6 +353,10 @@ func applyRunStateValues(detail *RunDetail, state runrecord.State, runDir string
 	detail.Activity = string(state.Activity)
 	detail.Iteration = state.Iteration
 	detail.MaxIterations = state.MaxIterations
+	if detail.Status == runrecord.ObservedRunning && state.Activity == runrecord.AwaitingAnswer {
+		detail.Question = state.Question
+		detail.QuestionID = state.QuestionID
+	}
 	detail.StartedAt = state.StartedAt
 	if detail.StartedAt.IsZero() {
 		detail.StartedAt = runrecord.DirectoryTimestamp(filepath.Base(runDir))
@@ -265,12 +380,226 @@ func buildRunMetadata(runDir string, metadata runrecord.Metadata, sessions []Ses
 	}
 }
 
+type activitySpanNode struct {
+	span      ActivitySpan
+	start     *runrecord.ActivitySpanStart
+	iteration int
+	parentID  string
+	children  []*activitySpanNode
+}
+
+func (reader *Reader) buildActivitySpans(
+	record runrecord.Record,
+	status runrecord.ObservedStatus,
+) ([]ActivitySpan, []ActivitySpan, map[int][]ActivitySpan) {
+	nodes, nodesByID, endsByID := collectActivitySpanNodes(record.Activities)
+	roots := reader.buildActivitySpanRoots(record.Directory, nodes, nodesByID, endsByID, status)
+	return groupActivitySpanRoots(roots)
+}
+
+func collectActivitySpanNodes(
+	events []runrecord.ActivityEvent,
+) ([]*activitySpanNode, map[string]*activitySpanNode, map[string]*runrecord.ActivitySpanEnd) {
+	nodes := make([]*activitySpanNode, 0, len(events))
+	nodesByID := make(map[string]*activitySpanNode, len(events))
+	endsByID := make(map[string]*runrecord.ActivitySpanEnd)
+	for _, event := range events {
+		if event.Start != nil {
+			start := event.Start
+			if _, exists := nodesByID[start.SpanID]; exists {
+				continue
+			}
+			iteration := parseActivitySpanIteration(start.Iteration)
+			node := &activitySpanNode{
+				span: ActivitySpan{
+					ID: start.SpanID, Activity: start.Activity, Label: start.Label,
+					HasTranscript: start.TranscriptPath != "",
+				},
+				start:     start,
+				iteration: iteration,
+				parentID:  start.ParentSpanID,
+			}
+			nodes = append(nodes, node)
+			nodesByID[start.SpanID] = node
+			continue
+		}
+		if event.End != nil {
+			if _, exists := endsByID[event.End.SpanID]; !exists {
+				endsByID[event.End.SpanID] = event.End
+			}
+		}
+	}
+	return nodes, nodesByID, endsByID
+}
+
+func parseActivitySpanIteration(value string) int {
+	if value == "" {
+		return 0
+	}
+	iteration, err := strconv.Atoi(value)
+	if err != nil || iteration < 1 {
+		// Invalid or nonpositive iteration values are treated as unassigned spans.
+		return 0
+	}
+	return iteration
+}
+
+func (reader *Reader) buildActivitySpanRoots(
+	runDir string,
+	nodes []*activitySpanNode,
+	nodesByID map[string]*activitySpanNode,
+	endsByID map[string]*runrecord.ActivitySpanEnd,
+	status runrecord.ObservedStatus,
+) []*activitySpanNode {
+	positions := activitySpanPositions(nodes)
+	roots := make([]*activitySpanNode, 0, len(nodes))
+	for index, node := range nodes {
+		reader.addActivitySpanTiming(runDir, node, endsByID[node.span.ID], status)
+		parent, exists := nodesByID[node.parentID]
+		if exists && positions[node.parentID] < index {
+			parent.children = append(parent.children, node)
+			continue
+		}
+		roots = append(roots, node)
+	}
+	return roots
+}
+
+func groupActivitySpanRoots(roots []*activitySpanNode) ([]ActivitySpan, []ActivitySpan, map[int][]ActivitySpan) {
+	var setup []ActivitySpan
+	var publication []ActivitySpan
+	iterations := make(map[int][]ActivitySpan)
+	for _, root := range roots {
+		span := activitySpanValue(root)
+		switch {
+		case publicationActivity(root.span.Activity):
+			publication = append(publication, span)
+		case root.iteration <= 0:
+			setup = append(setup, span)
+		default:
+			iterations[root.iteration] = append(iterations[root.iteration], span)
+		}
+	}
+	return setup, publication, iterations
+}
+
+func activitySpanPositions(nodes []*activitySpanNode) map[string]int {
+	positions := make(map[string]int, len(nodes))
+	for index, node := range nodes {
+		positions[node.span.ID] = index
+	}
+	return positions
+}
+
+func (reader *Reader) addActivitySpanTiming(
+	runDir string,
+	node *activitySpanNode,
+	end *runrecord.ActivitySpanEnd,
+	status runrecord.ObservedStatus,
+) {
+	start := node.start
+	if start == nil || start.StartedAt.IsZero() {
+		node.span.Outcome = ActivitySpanOutcomeUnknown
+		node.span.OutcomeLabel = string(node.span.Outcome)
+		return
+	}
+	if end != nil {
+		node.span.Outcome = parseActivitySpanOutcome(end.Outcome)
+		node.span.OutcomeLabel = end.Outcome
+		node.span.Duration = end.EndedAt.Sub(start.StartedAt)
+		node.span.DurationKnown = true
+		return
+	}
+	switch status {
+	case runrecord.ObservedRunning:
+		node.span.Outcome = ActivitySpanOutcomeRunning
+		node.span.OutcomeLabel = string(node.span.Outcome)
+		node.span.Duration = time.Since(start.StartedAt)
+		node.span.DurationKnown = true
+	case runrecord.ObservedInterrupted:
+		node.span.Outcome = ActivitySpanOutcomeInterrupted
+		node.span.OutcomeLabel = string(node.span.Outcome)
+		endedAt := reader.interruptedSpanEndTime(runDir, start)
+		node.span.Duration = endedAt.Sub(start.StartedAt)
+		node.span.DurationKnown = true
+	default:
+		node.span.Outcome = ActivitySpanOutcomeUnknown
+		node.span.OutcomeLabel = string(node.span.Outcome)
+	}
+}
+
+func parseActivitySpanOutcome(outcome string) ActivitySpanOutcome {
+	switch ActivitySpanOutcome(outcome) {
+	case ActivitySpanOutcomeRunning,
+		ActivitySpanOutcomeInterrupted,
+		ActivitySpanOutcomeCompleted,
+		ActivitySpanOutcomeFailed,
+		ActivitySpanOutcomeCancelled,
+		ActivitySpanOutcomeApproved,
+		ActivitySpanOutcomeApprove,
+		ActivitySpanOutcomeRevise,
+		ActivitySpanOutcomeExhausted,
+		ActivitySpanOutcomeGreen,
+		ActivitySpanOutcomeRed:
+		return ActivitySpanOutcome(outcome)
+	default:
+		if outcome == "" {
+			return ActivitySpanOutcomeUnknown
+		}
+		return ActivitySpanOutcome(outcome)
+	}
+}
+
+func (reader *Reader) interruptedSpanEndTime(runDir string, start *runrecord.ActivitySpanStart) time.Time {
+	transcriptPath := filepath.FromSlash(start.TranscriptPath)
+	expectedPath := filepath.FromSlash(runrecord.SpanTranscriptPath(start.SpanID))
+	if transcriptPath == "" || transcriptPath != expectedPath || !filepath.IsLocal(transcriptPath) {
+		return start.StartedAt
+	}
+	runRoot, err := reader.files.EvalSymlinks(runDir)
+	if err != nil {
+		return start.StartedAt
+	}
+	path, err := reader.files.EvalSymlinks(filepath.Join(runRoot, transcriptPath))
+	if err != nil {
+		return start.StartedAt
+	}
+	relative, err := filepath.Rel(runRoot, path)
+	if err != nil || !filepath.IsLocal(relative) {
+		return start.StartedAt
+	}
+	info, err := reader.files.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return start.StartedAt
+	}
+	return info.ModTime()
+}
+
+func activitySpanValue(node *activitySpanNode) ActivitySpan {
+	span := node.span
+	span.Children = make([]ActivitySpan, 0, len(node.children))
+	for _, child := range node.children {
+		span.Children = append(span.Children, activitySpanValue(child))
+	}
+	return span
+}
+
+func publicationActivity(activity runrecord.Activity) bool {
+	switch activity {
+	case runrecord.Committing, runrecord.Pushing, runrecord.Publishing:
+		return true
+	default:
+		return false
+	}
+}
+
 func (reader *Reader) buildIterations(
 	record runrecord.Record,
 	detail RunDetail,
 	sessions []Session,
 	artifact usage.Artifact,
 	metadata runrecord.Metadata,
+	activitySpans map[int][]ActivitySpan,
 ) []Iteration {
 	index := collectIterationEntries(record.Artifacts, record.Verdicts)
 	for _, session := range sessions {
@@ -282,7 +611,10 @@ func (reader *Reader) buildIterations(
 	index.addDetail(detail)
 	index.addSummary(record.Summary, record.SummaryExists)
 	index.addLegacyReview(metadata)
-	return reader.buildIterationResults(index, detail, artifact, metadata)
+	for number := range activitySpans {
+		index.addIteration(number)
+	}
+	return reader.buildIterationResults(index, detail, artifact, metadata, activitySpans)
 }
 
 type iterationIndex struct {
@@ -368,10 +700,16 @@ func (index *iterationIndex) addLegacyReview(metadata runrecord.Metadata) {
 	}
 }
 
-func (reader *Reader) buildIterationResults(index iterationIndex, detail RunDetail, artifact usage.Artifact, metadata runrecord.Metadata) []Iteration {
+func (reader *Reader) buildIterationResults(
+	index iterationIndex,
+	detail RunDetail,
+	artifact usage.Artifact,
+	metadata runrecord.Metadata,
+	activitySpans map[int][]ActivitySpan,
+) []Iteration {
 	result := make([]Iteration, 0, len(index.iterations))
 	for number, roles := range index.iterations {
-		item := Iteration{Number: number}
+		item := Iteration{Number: number, Spans: activitySpans[number]}
 		if detail.Iteration == number && detail.Activity != "" {
 			item.Activity = detail.Activity
 		}
