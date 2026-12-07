@@ -79,6 +79,7 @@ type State struct {
 	Iteration          int                 `json:"iteration"`
 	MaxIterations      int                 `json:"max_iterations"`
 	Question           string              `json:"question,omitempty"`
+	QuestionID         string              `json:"question_id,omitempty"`
 	ExhaustionReason   string              `json:"exhaustion_reason,omitempty"`
 	NitBudgetOverrides []NitBudgetOverride `json:"nit_budget_overrides,omitempty"`
 	PID                int                 `json:"pid"`

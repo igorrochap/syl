@@ -80,6 +80,7 @@ func (r *runStateTracker) startActivitySpanWithAttempt(
 	}
 	r.state.Activity = activity
 	r.state.Question = ""
+	r.state.QuestionID = ""
 	r.save()
 	return start, nil
 }
@@ -221,13 +222,14 @@ func (r *runStateTracker) recordNitBudgetOverride(iteration, count, budget int) 
 	r.save()
 }
 
-func (r *runStateTracker) questionAsked(question string) {
+func (r *runStateTracker) questionAsked(question, questionID string) {
 	if r.finalized {
 		return
 	}
 	r.previousActivity = r.state.Activity
 	r.state.Activity = runrecord.AwaitingAnswer
 	r.state.Question = question
+	r.state.QuestionID = questionID
 	r.save()
 }
 
@@ -241,6 +243,7 @@ func (r *runStateTracker) questionAnswered() {
 		r.state.Activity = r.previousActivity
 	}
 	r.state.Question = ""
+	r.state.QuestionID = ""
 	r.save()
 }
 
@@ -252,6 +255,7 @@ func (r *runStateTracker) finish(status runrecord.Status) {
 	r.state.Status = status
 	r.state.Activity = ""
 	r.state.Question = ""
+	r.state.QuestionID = ""
 	r.state.EndedAt = &ended
 	r.save()
 	r.finalized = true
@@ -274,7 +278,7 @@ func (r *runStateTracker) save() {
 }
 
 type questionStateObserver interface {
-	questionAsked(question string)
+	questionAsked(question, questionID string)
 	questionAnswered()
 }
 

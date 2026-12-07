@@ -2,8 +2,15 @@
 
 {{define "span-panel"}}<section class="span-panel" role="region" aria-label="{{.Title}} details" data-live="{{.Live}}"><div class="span-panel-heading"><strong>{{.Title}}</strong>{{if .Outcome}}<span class="status-pill {{.OutcomeClass}}">{{.Outcome}}</span>{{end}}<button class="span-panel-close" type="button" aria-label="Close details">Close</button></div>{{if .Fields}}<dl class="span-panel-fields">{{range .Fields}}<div><dt>{{.Label}}</dt><dd>{{if .URL}}<a href="{{.URL}}">{{.Value}}</a>{{else}}{{.Value}}{{end}}</dd></div>{{end}}</dl>{{end}}{{if .ContentLabel}}<h3>{{.ContentLabel}}</h3><pre class="span-panel-content">{{.Content}}</pre>{{end}}{{if .ArtifactURL}}<a class="span-panel-artifact" href="{{.ArtifactURL}}">Open full Gate output</a>{{end}}</section>{{end}}
 
-{{define "run"}}{{template "layout-start" .}}{{template "run-content" .}}<script>
+{{define "run"}}{{template "layout-start" .}}{{template "answer-panel" .}}{{template "run-content" .}}<script>
 (function(){
+  if(!window.sylAnswerConflictListener){
+    window.sylAnswerConflictListener=true;
+    document.body.addEventListener('htmx:beforeSwap',function(event){
+      var target=event.detail.target;
+      if(target&&target.hasAttribute('data-answer-feedback')&&event.detail.xhr.status===409){event.detail.shouldSwap=true;event.detail.isError=false;}
+    });
+  }
   if(window.sylSpanPanels){return;}
   window.sylSpanPanels=true;
   var pendingRow=null;
@@ -216,6 +223,15 @@
   });
 }());
 </script>{{end}}{{template "layout-end" .}}{{end}}
+
+{{define "answer-panel"}}
+<div id="answer-panel"{{if .Page.Run.Refreshing}} hx-get="/runs/answer/content?path={{urlquery .Page.Run.RunDir}}" hx-trigger="every 3s [document.visibilityState === 'visible']" hx-target="#answer-panel" hx-swap="outerHTML"{{end}}>
+{{if .Page.Run.Question}}<section class="section run-card waiting" aria-labelledby="answer-question-heading"><h2 id="answer-question-heading">Waiting for your answer</h2><blockquote class="question">{{.Page.Run.Question}}</blockquote>
+{{if .Page.Run.QuestionID}}<form method="post" action="/runs/answer?path={{urlquery .Page.Run.RunDir}}" hx-post="/runs/answer?path={{urlquery .Page.Run.RunDir}}" hx-target="#answer-feedback-{{.Page.Run.QuestionID}}" hx-swap="innerHTML" hx-headers='{"X-Syl-Token":"{{.Token}}"}'><input type="hidden" name="token" value="{{.Token}}"><input type="hidden" name="question_id" value="{{.Page.Run.QuestionID}}"><label for="run-answer-{{.Page.Run.QuestionID}}">Answer</label><textarea id="run-answer-{{.Page.Run.QuestionID}}" name="answer" rows="3" maxlength="65536" required hx-preserve></textarea><button type="submit">Send answer</button></form>{{else}}<p>Answer in the terminal running this Run.</p>{{end}}
+</section>{{end}}{{if or .Page.Run.Question .AnswerNotice}}
+{{$feedbackID := "notice"}}{{if .Page.Run.QuestionID}}{{$feedbackID = .Page.Run.QuestionID}}{{end}}<div id="answer-feedback-{{$feedbackID}}" data-answer-feedback role="status" aria-live="polite" hx-preserve>{{.AnswerNotice}}</div>{{end}}
+</div>
+{{end}}
 
 {{define "run-content"}}
 <div id="run-content"{{if .Page.Run.Refreshing}} hx-get="/runs/content?path={{urlquery .Page.Run.RunDir}}" hx-trigger="every 3s [document.visibilityState === 'visible']" hx-target="#run-content" hx-swap="outerHTML"{{end}}>

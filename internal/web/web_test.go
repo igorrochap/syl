@@ -509,6 +509,195 @@ func TestRunPageShowsPublicationOutcomes(t *testing.T) {
 	}
 }
 
+func TestRunPageShowsPendingQuestionAnswerFormAndAcceptsWebAnswer(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000001")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	for _, required := range []string{
+		"Which option should I use?",
+		`name="question_id" value="span-000001"`,
+		`name="answer"`,
+		`hx-post="/runs/answer?path=`,
+		`id="answer-panel" hx-get="/runs/answer/content?path=`,
+		`id="run-answer-span-000001" name="answer"`,
+		`hx-preserve`,
+		`hx-target="#answer-feedback-span-000001"`,
+		`event.detail.shouldSwap=true;event.detail.isError=false;`,
+		`window.sylAnswerConflictListener=true`,
+	} {
+		if !strings.Contains(page, required) {
+			t.Errorf("pending Run page is missing %q", required)
+		}
+	}
+	answerPanelPosition := strings.Index(page, `id="answer-panel"`)
+	runContentPosition := strings.Index(page, `id="run-content"`)
+	if answerPanelPosition < 0 || runContentPosition < 0 || answerPanelPosition > runContentPosition {
+		t.Fatal("answer panel is nested in the auto-refreshing Run content")
+	}
+	panel := serveRun(t, server.Handler(), runDir, "/runs/answer/content")
+	if !strings.Contains(panel, `id="run-answer-span-000001" name="answer"`) ||
+		!strings.Contains(panel, `id="answer-feedback-span-000001"`) {
+		t.Fatalf("answer panel refresh = %q, want same question input and feedback targets", panel)
+	}
+
+	form := url.Values{"question_id": {"span-000001"}, "answer": {"Use option A."}}
+	response := rawMutation(
+		t, server.Handler(), http.MethodPost,
+		"/runs/answer?path="+url.QueryEscape(runDir), form.Encode(), tokenFromPage(t, page), true,
+	)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Answer submitted") {
+		t.Fatalf("web answer response = %d/%q, want submitted confirmation", response.Code, response.Body.String())
+	}
+	answer, found, err := runrecord.ReadQuestionAnswer(runDir, "span-000001")
+	if err != nil || !found || answer.Answer != "Use option A." || answer.Source != runrecord.QuestionAnswerWeb {
+		t.Fatalf("mailbox answer = %#v, found=%v, error=%v", answer, found, err)
+	}
+}
+
+func TestRunPageInstallsAnswerConflictListenerBeforeQuestionAppears(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.Implementing, "")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	if !strings.Contains(page, `window.sylAnswerConflictListener=true`) ||
+		!strings.Contains(page, `target.hasAttribute('data-answer-feedback')`) {
+		t.Fatalf("non-pending Run page is missing the global answer conflict listener: %q", page)
+	}
+}
+
+func TestAnswerRejectsMalformedAndIncompleteRequests(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000006")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	token := tokenFromPage(t, page)
+	route := "/runs/answer?path=" + url.QueryEscape(runDir)
+
+	malformed := rawMutation(t, server.Handler(), http.MethodPost, route, "answer=%", token, true)
+	if malformed.Code != http.StatusBadRequest {
+		t.Fatalf("malformed answer form status = %d, want bad request", malformed.Code)
+	}
+
+	incomplete := rawMutation(t, server.Handler(), http.MethodPost, route, "", token, true)
+	if incomplete.Code != http.StatusBadRequest {
+		t.Fatalf("incomplete answer form status = %d, want bad request", incomplete.Code)
+	}
+
+	invalidQuestion := url.Values{"question_id": {"../outside"}, "answer": {"Answer"}}
+	invalid := rawMutation(t, server.Handler(), http.MethodPost, route, invalidQuestion.Encode(), token, true)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid question ID status = %d, want bad request", invalid.Code)
+	}
+
+	valid := url.Values{"question_id": {"span-000006"}, "answer": {"Use option B."}}
+	redirect := rawMutation(t, server.Handler(), http.MethodPost, route, valid.Encode(), token, false)
+	if redirect.Code != http.StatusSeeOther || !strings.Contains(redirect.Header().Get("Location"), "answer=sent") {
+		t.Fatalf("answer redirect = %d/%q, want sent confirmation redirect", redirect.Code, redirect.Header().Get("Location"))
+	}
+}
+
+func TestAnswerRejectsTerminalWinnerAndRunsNotAwaitingAnswer(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000002")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	if err := runrecord.SubmitQuestionAnswer(runDir, runrecord.QuestionAnswer{
+		QuestionID: "span-000002", Answer: "Terminal answer", Source: runrecord.QuestionAnswerTerminal,
+	}); err != nil {
+		t.Fatalf("submit terminal answer: %v", err)
+	}
+	form := url.Values{"question_id": {"span-000002"}, "answer": {"Later web answer"}}
+	response := rawMutation(t, server.Handler(), http.MethodPost,
+		"/runs/answer?path="+url.QueryEscape(runDir), form.Encode(), tokenFromPage(t, page), true)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "This question is already answered") {
+		t.Fatalf("late web answer response = %d/%q, want already answered", response.Code, response.Body.String())
+	}
+
+	notAwaitingDir := createQuestionRun(t, runrecord.Implementing, "")
+	notAwaitingPage := serveRun(t, server.Handler(), notAwaitingDir, "/runs")
+	form.Set("question_id", "span-000003")
+	response = rawMutation(t, server.Handler(), http.MethodPost,
+		"/runs/answer?path="+url.QueryEscape(notAwaitingDir), form.Encode(), tokenFromPage(t, notAwaitingPage), true)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "This Run is not awaiting an answer") {
+		t.Fatalf("non-pending Run answer response = %d/%q, want not-awaiting conflict", response.Code, response.Body.String())
+	}
+}
+
+func TestAnswerRequiresExistingMutationTokenAndSameOrigin(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000004")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	form := url.Values{"question_id": {"span-000004"}, "answer": {"Use option A."}}
+	route := "/runs/answer?path=" + url.QueryEscape(runDir)
+	if response := postMutation(t, server.Handler(), route, form, ""); response.Code != http.StatusForbidden {
+		t.Fatalf("answer without token status = %d, want forbidden", response.Code)
+	}
+	form.Set("token", tokenFromPage(t, page))
+	if response := postMutation(t, server.Handler(), route, form, "http://evil.example:7777"); response.Code != http.StatusForbidden {
+		t.Fatalf("foreign-origin answer status = %d, want forbidden", response.Code)
+	}
+}
+
+func TestInterruptedRunDoesNotOfferOrAcceptAnAnswer(t *testing.T) {
+	runDir := createQuestionRun(t, runrecord.AwaitingAnswer, "span-000005")
+	state, err := runrecord.Read(runrecord.Path(runDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.PID = testDeadPID
+	if err := runrecord.Write(runrecord.Path(runDir), state); err != nil {
+		t.Fatal(err)
+	}
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := serveRun(t, server.Handler(), runDir, "/runs")
+	if strings.Contains(page, `name="answer"`) {
+		t.Fatal("interrupted Run page offers an answer input")
+	}
+	form := url.Values{"question_id": {"span-000005"}, "answer": {"Late answer"}}
+	response := rawMutation(t, server.Handler(), http.MethodPost,
+		"/runs/answer?path="+url.QueryEscape(runDir), form.Encode(), tokenFromPage(t, page), true)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "This Run is not awaiting an answer") {
+		t.Fatalf("interrupted Run answer response = %d/%q, want not-awaiting conflict", response.Code, response.Body.String())
+	}
+}
+
+func createQuestionRun(t *testing.T, activity runrecord.Activity, questionID string) string {
+	t.Helper()
+	project := t.TempDir()
+	runDir := filepath.Join(project, ".syl", "runs", "20261207T130000.000000000Z-306")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	question := ""
+	if activity == runrecord.AwaitingAnswer {
+		question = "Which option should I use?"
+	}
+	if err := runrecord.Write(runrecord.Path(runDir), runrecord.State{
+		Status: runrecord.Running, Activity: activity, Iteration: 1, MaxIterations: 1,
+		Question: question, QuestionID: questionID, PID: testAlivePID, Hostname: testHostname(t),
+		StartedAt: time.Now().UTC(), Kind: runrecord.Implement, TicketRef: "#306",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, runDir, "metadata.txt", "Branch: feat/web-question-answer\n")
+	return runDir
+}
+
 func TestRunPageShowsActivitySpansInTheirSections(t *testing.T) {
 	project := t.TempDir()
 	runDir := filepath.Join(project, ".syl", "runs", "20260920T195033.518469000Z-173")

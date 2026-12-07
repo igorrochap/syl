@@ -37,6 +37,18 @@ type RunRecorder interface {
 	WriteSessions() error
 }
 
+type questionAnswerDirectoryProvider interface {
+	QuestionAnswerDirectory() string
+}
+
+func questionAnswerDirectory(recorder RunRecorder) string {
+	provider, ok := recorder.(questionAnswerDirectoryProvider)
+	if !ok {
+		return ""
+	}
+	return provider.QuestionAnswerDirectory()
+}
+
 // RunSpec describes the metadata and lifecycle settings for a Run.
 type RunSpec = runrecord.Spec
 
@@ -107,6 +119,10 @@ func (recorder *diskRunRecorder) failOpen(err error) error {
 	failed.EndedAt = &ended
 	recorder.RecordState(failed)
 	return err
+}
+
+func (recorder *diskRunRecorder) QuestionAnswerDirectory() string {
+	return recorder.dir
 }
 
 func (recorder *diskRunRecorder) createLiveRunMarker(sylHome sylhome.Dir, projectRoot string) {

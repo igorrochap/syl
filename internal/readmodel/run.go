@@ -50,6 +50,8 @@ type RunDetail struct {
 	Activity      string
 	Iteration     int
 	MaxIterations int
+	Question      string
+	QuestionID    string
 	StartedAt     time.Time
 	EndedAt       *time.Time
 	Duration      time.Duration
@@ -351,6 +353,10 @@ func applyRunStateValues(detail *RunDetail, state runrecord.State, runDir string
 	detail.Activity = string(state.Activity)
 	detail.Iteration = state.Iteration
 	detail.MaxIterations = state.MaxIterations
+	if detail.Status == runrecord.ObservedRunning && state.Activity == runrecord.AwaitingAnswer {
+		detail.Question = state.Question
+		detail.QuestionID = state.QuestionID
+	}
 	detail.StartedAt = state.StartedAt
 	if detail.StartedAt.IsZero() {
 		detail.StartedAt = runrecord.DirectoryTimestamp(filepath.Base(runDir))
