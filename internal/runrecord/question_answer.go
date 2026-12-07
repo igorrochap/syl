@@ -48,43 +48,74 @@ func SubmitQuestionAnswer(runDir string, answer QuestionAnswer) (returnErr error
 	if err != nil {
 		return err
 	}
+	if err := validateQuestionAnswer(answer); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create question answer directory: %w", err)
+	}
+
+	temporaryPath, err := writeTemporaryQuestionAnswer(filepath.Dir(path), answer)
+	if temporaryPath != "" {
+		defer func() {
+			if removeErr := removeTemporaryQuestionAnswer(temporaryPath); removeErr != nil {
+				returnErr = errors.Join(returnErr, removeErr)
+			}
+		}()
+	}
+	if err != nil {
+		return err
+	}
+	return publishQuestionAnswer(temporaryPath, path)
+}
+
+func validateQuestionAnswer(answer QuestionAnswer) error {
 	if strings.TrimSpace(answer.Answer) == "" {
 		return errors.New("question answer must not be empty")
 	}
 	if !validQuestionAnswerSource(answer.Source) {
 		return fmt.Errorf("invalid question answer source %q", answer.Source)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create question answer directory: %w", err)
-	}
+	return nil
+}
 
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".answer-*")
-	if err != nil {
-		return fmt.Errorf("create temporary question answer: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer func() {
-		if removeErr := os.Remove(temporaryPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			returnErr = errors.Join(returnErr, fmt.Errorf("remove temporary question answer: %w", removeErr))
-		}
-	}()
-
+// writeTemporaryQuestionAnswer returns the temporary file's path whenever the
+// file was created, even on error, so the caller can remove it.
+func writeTemporaryQuestionAnswer(directory string, answer QuestionAnswer) (string, error) {
 	contents, err := json.Marshal(answer)
 	if err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("encode question answer: %w", err)
+		return "", fmt.Errorf("encode question answer: %w", err)
+	}
+	temporary, err := os.CreateTemp(directory, ".answer-*")
+	if err != nil {
+		return "", fmt.Errorf("create temporary question answer: %w", err)
 	}
 	if _, err := temporary.Write(contents); err != nil {
 		_ = temporary.Close()
-		return fmt.Errorf("write question answer: %w", err)
+		return temporary.Name(), fmt.Errorf("write question answer: %w", err)
 	}
 	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close question answer: %w", err)
+		return temporary.Name(), fmt.Errorf("close question answer: %w", err)
 	}
-	if err := os.Link(temporaryPath, path); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return ErrQuestionAlreadyAnswered
-		}
+	return temporary.Name(), nil
+}
+
+func removeTemporaryQuestionAnswer(temporaryPath string) error {
+	err := os.Remove(temporaryPath)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return fmt.Errorf("remove temporary question answer: %w", err)
+}
+
+// publishQuestionAnswer links the written answer into place; the link fails if
+// another source already published one.
+func publishQuestionAnswer(temporaryPath, path string) error {
+	err := os.Link(temporaryPath, path)
+	if errors.Is(err, os.ErrExist) {
+		return ErrQuestionAlreadyAnswered
+	}
+	if err != nil {
 		return fmt.Errorf("publish question answer: %w", err)
 	}
 	return nil
@@ -118,12 +149,15 @@ func validQuestionID(questionID string) bool {
 		return false
 	}
 	for _, char := range questionID {
-		if char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-' {
-			continue
+		if !questionIDChar(char) {
+			return false
 		}
-		return false
 	}
 	return true
+}
+
+func questionIDChar(char rune) bool {
+	return char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-'
 }
 
 func validQuestionAnswerSource(source QuestionAnswerSource) bool {
