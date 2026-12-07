@@ -20,6 +20,10 @@
 </header>
 <main class="run-main-page">
 
+<div id="answer-panel">
+
+</div>
+
 <div id="run-content">
 <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/">Overview</a><span>/</span><a href="/projects?path=PROJECT_DIRECTORY">001</a><span>/</span><span>Run #172</span></nav>
 
@@ -89,6 +93,13 @@
 </div>
 <script>
 (function(){
+  if(!window.sylAnswerConflictListener){
+    window.sylAnswerConflictListener=true;
+    document.body.addEventListener('htmx:beforeSwap',function(event){
+      var target=event.detail.target;
+      if(target&&target.hasAttribute('data-answer-feedback')&&event.detail.xhr.status===409){event.detail.shouldSwap=true;event.detail.isError=false;}
+    });
+  }
   if(window.sylSpanPanels){return;}
   window.sylSpanPanels=true;
   var pendingRow=null;

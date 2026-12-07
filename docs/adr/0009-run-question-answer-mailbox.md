@@ -1,0 +1,3 @@
+# Deliver Run answers through a per-question mailbox
+
+Web and terminal answers share a per-question mailbox at `<Run>/.question-answers/<question span id>.json`. Each source publishes a complete temporary file with an atomic hard link, so the first link wins and later submissions are rejected; the Run state carries the pending question span ID so the web server can validate the current question before writing. The orchestrator watches the mailbox while it waits for terminal input, then resumes the Role with the winning answer and reports its source in the terminal. A web answer cancels that question's terminal read; buffered late input is discarded before a later question is presented.

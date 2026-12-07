@@ -100,6 +100,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/projects/config/save", s.saveConfig)
 	mux.HandleFunc("/runs/artifact", s.artifact)
 	mux.HandleFunc("/runs/span", s.spanPanel)
+	mux.HandleFunc("/runs/answer/content", s.answerContent)
+	mux.HandleFunc("/runs/answer", s.answer)
 	mux.HandleFunc("/runs", s.run)
 	mux.HandleFunc("/runs/", s.run)
 	mux.HandleFunc("/runs/dismiss", s.dismiss)

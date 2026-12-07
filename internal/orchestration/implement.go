@@ -429,6 +429,7 @@ func initializeImplementRun(options ImplementOptions, setup implementSetup) (imp
 	}
 	notifier = withNotificationContext(notifier, options.OriginRoot, setup.git)
 	questions := NewQuestionHandler(options.Input, options.Output, "#"+strconv.Itoa(options.Ticket.Number), notifier, runState)
+	questions.setAnswerRunDirectory(questionAnswerDirectory(recorder))
 	run := implementRunState{setup: setup, notifier: notifier, questions: questions, recorder: recorder, runState: runState}
 	if options.IdentificationBanner != nil {
 		artifactDir := filepath.Dir(recorder.ImplementHandoffPath(1))

@@ -269,6 +269,8 @@ type RunDetail struct {
 	Status      RunStatus
 	Activity    string
 	Iteration   string
+	Question    string
+	QuestionID  string
 	Started     string
 	Ended       string
 	Duration    string
@@ -450,6 +452,8 @@ func buildRunDetail(run readmodel.RunDetail) RunDetail {
 		Status:      PresentRunStatus(run.Status),
 		Activity:    run.Activity,
 		Iteration:   FormatIteration(run.Iteration, run.MaxIterations, IterationRunSummary),
+		Question:    run.Question,
+		QuestionID:  run.QuestionID,
 		Started:     FormatAbsoluteTime(run.StartedAt, AbsoluteDateTime),
 		Ended:       ended,
 		Duration:    duration,
