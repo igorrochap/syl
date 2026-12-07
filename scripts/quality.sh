@@ -13,6 +13,21 @@ golangci_lint_version=v2.13.1
 concurrent_result_directory=""
 concurrent_gate_pids=()
 quality_index=""
+caller_git_index="${GIT_INDEX_FILE:-}"
+unset GIT_INDEX_FILE
+
+run_git() {
+  local index_file="$quality_index"
+
+  if [[ -z "$index_file" ]]; then
+    index_file="$caller_git_index"
+  fi
+  if [[ -n "$index_file" ]]; then
+    GIT_INDEX_FILE="$index_file" command git "$@"
+    return $?
+  fi
+  command git "$@"
+}
 
 format() {
   local go_file
@@ -20,7 +35,7 @@ format() {
 
   while IFS= read -r go_file; do
     go_files+=("$go_file")
-  done < <(git ls-files '*.go')
+  done < <(run_git ls-files '*.go')
 
   if (( ${#go_files[@]} == 0 )); then
     return 0
@@ -40,7 +55,7 @@ vet() {
   shellcheck scripts/*.sh || failed=1
   go vet ./... || failed=1
   go mod tidy || failed=1
-  git diff --exit-code -- go.mod go.sum || failed=1
+  run_git diff --exit-code -- go.mod go.sum || failed=1
 
   return "$failed"
 }
@@ -52,7 +67,7 @@ quality_base_ref() {
   local -a candidate_refs=()
 
   if [[ -n "$requested_base_ref" ]]; then
-    if git rev-parse --verify "${requested_base_ref}^{commit}" >/dev/null 2>&1; then
+    if run_git rev-parse --verify "${requested_base_ref}^{commit}" >/dev/null 2>&1; then
       printf '%s\n' "$requested_base_ref"
       return 0
     fi
@@ -63,7 +78,7 @@ quality_base_ref() {
   if [[ -n "$github_base_ref" ]]; then
     candidate_refs+=("origin/$github_base_ref" "$github_base_ref")
     for base_ref in "${candidate_refs[@]}"; do
-      if git rev-parse --verify "${base_ref}^{commit}" >/dev/null 2>&1; then
+      if run_git rev-parse --verify "${base_ref}^{commit}" >/dev/null 2>&1; then
         printf '%s\n' "$base_ref"
         return 0
       fi
@@ -76,7 +91,7 @@ quality_base_ref() {
   candidate_refs+=(origin/main main)
 
   for base_ref in "${candidate_refs[@]}"; do
-    if git rev-parse --verify "${base_ref}^{commit}" >/dev/null 2>&1; then
+    if run_git rev-parse --verify "${base_ref}^{commit}" >/dev/null 2>&1; then
       printf '%s\n' "$base_ref"
       return 0
     fi
@@ -90,7 +105,7 @@ quality_merge_base() {
   local base_ref=$1
   local merge_base
 
-  if ! merge_base="$(git merge-base "$base_ref" HEAD 2>/dev/null)"; then
+  if ! merge_base="$(run_git merge-base "$base_ref" HEAD 2>/dev/null)"; then
     printf "Could not determine the merge base for quality-gate base ref '%s'.\n" "$base_ref" >&2
     return 1
   fi
@@ -123,7 +138,7 @@ style() {
     return 1
   fi
 
-  if ! changed_files="$(git diff --name-only --diff-filter=ACMR "$merge_base" --)"; then
+  if ! changed_files="$(run_git diff --name-only --diff-filter=ACMR "$merge_base" --)"; then
     printf "Could not list files changed from quality-gate merge base '%s'.\n" "$merge_base" >&2
     return 1
   fi
@@ -207,7 +222,7 @@ complexity() {
     return 1
   fi
 
-  if ! all_changed_files="$(git diff --name-only --diff-filter=ACMR "$merge_base" --)"; then
+  if ! all_changed_files="$(run_git diff --name-only --diff-filter=ACMR "$merge_base" --)"; then
     printf "Could not list files changed from quality-gate merge base '%s'.\n" "$merge_base" >&2
     return 1
   fi
@@ -235,7 +250,7 @@ complexity() {
   fi
 
   changed_ranges="$(
-    git diff --no-ext-diff --unified=0 "$merge_base" -- "${changed_files[@]}" |
+    run_git diff --no-ext-diff --unified=0 "$merge_base" -- "${changed_files[@]}" |
       awk '
         /^\+\+\+ b\// {
           file = substr($0, 7)
@@ -379,7 +394,7 @@ coverage() {
     return 1
   fi
 
-  test_output="$(go test ./... -coverprofile="$coverage_profile" 2>&1)" || test_status=$?
+  test_output="$(env -u GIT_INDEX_FILE go test ./... -coverprofile="$coverage_profile" 2>&1)" || test_status=$?
   if (( test_status != 0 )); then
     printf '%s\n' "Coverage test run failed:"
     printf '%s\n' "$test_output"
@@ -398,7 +413,7 @@ coverage() {
     return 1
   fi
 
-  if ! all_changed_files="$(git diff --name-only --diff-filter=ACMR "$merge_base" --)"; then
+  if ! all_changed_files="$(run_git diff --name-only --diff-filter=ACMR "$merge_base" --)"; then
     rm -f "$coverage_profile"
     printf "Could not list files changed from quality-gate merge base '%s'.\n" "$merge_base" >&2
     return 1
@@ -419,7 +434,7 @@ coverage() {
 
   coverage_diff=""
   if (( changed_go_file_count > 0 )); then
-    if ! coverage_diff="$(git diff --no-ext-diff --unified=0 "$merge_base" -- '*.go' ':(exclude)*_test.go')"; then
+    if ! coverage_diff="$(run_git diff --no-ext-diff --unified=0 "$merge_base" -- '*.go' ':(exclude)*_test.go')"; then
       rm -f "$coverage_profile"
       printf "Could not collect changed lines from quality-gate merge base '%s'.\n" "$merge_base" >&2
       return 1
@@ -602,7 +617,7 @@ tests() {
 
   # The coverage gate runs the non-race test suite while writing its profile.
   # Keep this gate's race run separate without running the same suite twice.
-  go test -race ./... || failed=1
+  env -u GIT_INDEX_FILE go test -race ./... || failed=1
   scripts/install_test.sh || failed=1
 
   return "$failed"
@@ -885,7 +900,7 @@ include_untracked_files() {
   local git_index
   local untracked_files
 
-  if ! untracked_files="$(git ls-files --others --exclude-standard)"; then
+  if ! untracked_files="$(run_git ls-files --others --exclude-standard)"; then
     printf '%s\n' "Could not list untracked files; Gates will not examine them." >&2
     return 0
   fi
@@ -893,7 +908,7 @@ include_untracked_files() {
     return 0
   fi
 
-  if ! git_index="$(git rev-parse --git-path index)" ||
+  if ! git_index="$(run_git rev-parse --git-path index)" ||
     ! quality_index="$(mktemp "${TMPDIR:-/tmp}/syl-quality-index.XXXXXX")"; then
     printf '%s\n' "Could not prepare a private index; Gates will not examine untracked files." >&2
     quality_index=""
@@ -906,10 +921,9 @@ include_untracked_files() {
     return 0
   fi
 
-  export GIT_INDEX_FILE="$quality_index"
-  if ! git ls-files -z --others --exclude-standard | xargs -0 git add --intent-to-add --; then
+  if ! run_git ls-files -z --others --exclude-standard |
+    GIT_INDEX_FILE="$quality_index" xargs -0 git add --intent-to-add --; then
     printf '%s\n' "Could not mark untracked files; Gates will not examine them." >&2
-    unset GIT_INDEX_FILE
     rm -f -- "$quality_index"
     quality_index=""
   fi
