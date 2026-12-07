@@ -12,6 +12,7 @@ failed_gates=()
 golangci_lint_version=v2.13.1
 concurrent_result_directory=""
 concurrent_gate_pids=()
+quality_index=""
 
 format() {
   local go_file
@@ -855,14 +856,6 @@ cleanup_concurrent_gates() {
   fi
 }
 
-# shellcheck disable=SC2329
-stop_concurrent_gates() {
-  local exit_status=$1
-
-  cleanup_concurrent_gates
-  exit "$exit_status"
-}
-
 run_all_gates_concurrently() {
   if ! concurrent_result_directory="$(mktemp -d "${TMPDIR:-/tmp}/syl-quality.XXXXXX")"; then
     printf '%s\n' "Could not create the Gate result directory; running Gates sequentially." >&2
@@ -885,9 +878,64 @@ run_all_gates_concurrently() {
   fi
 }
 
-trap cleanup_concurrent_gates EXIT
-trap 'stop_concurrent_gates 130' INT
-trap 'stop_concurrent_gates 143' TERM
+# Gates read changes through git diff and git ls-files, which ignore untracked files.
+# Mark them intent-to-add in a private copy of the index so new files are gated
+# without touching the index the user stages from.
+include_untracked_files() {
+  local git_index
+  local untracked_files
+
+  if ! untracked_files="$(git ls-files --others --exclude-standard)"; then
+    printf '%s\n' "Could not list untracked files; Gates will not examine them." >&2
+    return 0
+  fi
+  if [[ -z "$untracked_files" ]]; then
+    return 0
+  fi
+
+  if ! git_index="$(git rev-parse --git-path index)" ||
+    ! quality_index="$(mktemp "${TMPDIR:-/tmp}/syl-quality-index.XXXXXX")"; then
+    printf '%s\n' "Could not prepare a private index; Gates will not examine untracked files." >&2
+    quality_index=""
+    return 0
+  fi
+  if [[ -f "$git_index" ]] && ! cp "$git_index" "$quality_index"; then
+    printf '%s\n' "Could not copy the index; Gates will not examine untracked files." >&2
+    rm -f -- "$quality_index"
+    quality_index=""
+    return 0
+  fi
+
+  export GIT_INDEX_FILE="$quality_index"
+  if ! git ls-files -z --others --exclude-standard | xargs -0 git add --intent-to-add --; then
+    printf '%s\n' "Could not mark untracked files; Gates will not examine them." >&2
+    unset GIT_INDEX_FILE
+    rm -f -- "$quality_index"
+    quality_index=""
+  fi
+  return 0
+}
+
+# shellcheck disable=SC2329
+cleanup_quality_run() {
+  cleanup_concurrent_gates
+  if [[ -n "$quality_index" ]]; then
+    rm -f -- "$quality_index"
+    quality_index=""
+  fi
+}
+
+# shellcheck disable=SC2329
+stop_quality_run() {
+  local exit_status=$1
+
+  cleanup_quality_run
+  exit "$exit_status"
+}
+
+trap cleanup_quality_run EXIT
+trap 'stop_quality_run 130' INT
+trap 'stop_quality_run 143' TERM
 
 build_summary() {
   local summary="QUALITY GATE"
@@ -951,6 +999,8 @@ else
   fi
   selected_gates=("$1")
 fi
+
+include_untracked_files
 
 if (( $# == 0 )); then
   run_all_gates_concurrently
