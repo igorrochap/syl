@@ -2894,6 +2894,7 @@ type resumingLoopHarness struct {
 	handoffCalls         []resumeCall
 	resumeErr            error
 	resumeWaitErr        error
+	implementResumeHook  func(harness.Request) error
 }
 
 type resumeCall struct {
@@ -2927,6 +2928,11 @@ func (h *resumingLoopHarness) Resume(_ context.Context, sessionID string, reques
 	}
 	if strings.Contains(request.Prompt, "/implement") || strings.Contains(request.Prompt, "/fix-review") {
 		h.implementResumeCalls = append(h.implementResumeCalls, resumeCall{sessionID: sessionID, request: request})
+		if h.implementResumeHook != nil {
+			if err := h.implementResumeHook(request); err != nil {
+				return nil, err
+			}
+		}
 		if err := os.WriteFile(filepath.Join(h.root, "change.txt"), []byte(fmt.Sprintf("implemented-resume-%d\n", len(h.implementResumeCalls))), 0o644); err != nil {
 			return nil, err
 		}

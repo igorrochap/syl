@@ -28,7 +28,8 @@ type Spec struct {
 	ReviewContext      string
 	PublishOnApprove   bool
 	// Rollover is the implementer Rollover mode of an implement Run.
-	Rollover string
+	Rollover    string
+	Predecessor string
 }
 
 // SummaryInput contains the values that are formatted into summary.txt.
@@ -98,6 +99,9 @@ func (writer *Writer) WriteMetadata(spec Spec) error {
 		}
 		if spec.PublishOnApprove {
 			metadata += "Publish on approve: true\n"
+		}
+		if spec.Predecessor != "" {
+			metadata += fmt.Sprintf("Predecessor: %s\n", spec.Predecessor)
 		}
 		metadata = appendRoleContext(metadata, "Implementer", spec.ImplementContext)
 		metadata = appendRoleContext(metadata, "Reviewer", spec.ReviewContext)

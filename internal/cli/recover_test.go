@@ -1,0 +1,299 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/igorrochap/syl/internal/harness"
+	"github.com/igorrochap/syl/internal/runrecord"
+)
+
+func TestRecoverContinuesFailedImplementRun(t *testing.T) {
+	fixture := newImplementLoopFixture(t)
+	predecessorName := "20261208T150000.000000000Z-1"
+	gitOutput(t, fixture.root, "switch", "-c", "feat/add-resilient-workflow")
+	writer, err := runrecord.CreateNamedWriter(fixture.root, predecessorName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := runrecord.Spec{Kind: runrecord.Implement, Branch: "feat/add-resilient-workflow", BranchPoint: gitOutput(t, fixture.root, "rev-parse", "HEAD"), WorkRoot: fixture.root, ImplementerHarness: "codex", ReviewerHarness: "claude"}
+	if err := writer.WriteMetadata(spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordSessions(3, "implement", []string{"implement-session-3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordSessions(2, "review", []string{"review-session-2"}); err != nil {
+		t.Fatal(err)
+	}
+	priorVerdict := "VERDICT: revise\nSUMMARY: Prior feedback\nFINDINGS:\n- [blocking] change.go:1 — finish prior finding\n"
+	if err := os.WriteFile(filepath.Join(writer.Directory(), runrecord.ArtifactName(runrecord.VerdictFile, 2)), []byte(priorVerdict), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteState(runrecord.State{Status: runrecord.Failed, Iteration: 3, MaxIterations: 5, PID: 1, Kind: runrecord.Implement, TicketRef: "#42"}); err != nil {
+		t.Fatal(err)
+	}
+	start, _ := json.Marshal(runrecord.ActivitySpanStart{Type: runrecord.ActivityStart, SpanID: "implementing", Activity: runrecord.Implementing, Iteration: "3", StartedAt: time.Now()})
+	if err := os.WriteFile(filepath.Join(writer.Directory(), "activities.jsonl"), append(start, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	priorRecord, err := runrecord.NewReader(nil).Read(writer.Directory())
+	if err != nil || len(priorRecord.Verdicts[2].Findings) != 1 {
+		t.Fatalf("prior verdict not readable: %#v artifacts=%#v, %v", priorRecord.Verdicts, priorRecord.Artifacts, err)
+	}
+	predecessorStatePath := runrecord.Path(writer.Directory())
+	predecessorBefore, err := os.ReadFile(predecessorStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncommitted := filepath.Join(fixture.root, "interrupted.txt")
+	if err := os.WriteFile(uncommitted, []byte("interrupted work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &resumingLoopHarness{
+		root:    fixture.root,
+		resumes: [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-session-2"}, {Type: harness.EventAssistantText, Text: approveVerdictText}}},
+		implementResumeHook: func(harness.Request) error {
+			contents, err := os.ReadFile(uncommitted)
+			if err != nil || string(contents) != "interrupted work\n" {
+				return fmt.Errorf("pre-existing work at implementer start = %q, %v", contents, err)
+			}
+			return nil
+		},
+	}
+	fixture.harnesses["codex"], fixture.harnesses["claude"] = adapter, adapter
+	fixture.app.workRoot = "different-root"
+	var harnessRoots []string
+	fixture.app.deps.Harnesses = func(root string) map[string]harness.Adapter {
+		harnessRoots = append(harnessRoots, root)
+		return fixture.harnesses
+	}
+	fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+	if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code != 0 {
+		t.Fatalf("recover exit = %d, stderr = %s", code, fixture.stderr.String())
+	}
+	if len(adapter.implementResumeCalls) != 1 || adapter.implementResumeCalls[0].sessionID != "implement-session-3" {
+		t.Fatalf("implement resume calls = %#v", adapter.implementResumeCalls)
+	}
+	if prompt := adapter.implementResumeCalls[0].request.Prompt; !strings.Contains(prompt, "previous implementer turn was interrupted") {
+		t.Fatalf("recovery prompt = %q", prompt)
+	}
+	if !strings.Contains(adapter.implementResumeCalls[0].request.Prompt, "finish prior finding") {
+		t.Fatalf("recovery prompt lost Predecessor findings: %q", adapter.implementResumeCalls[0].request.Prompt)
+	}
+	if len(adapter.resumeCalls) != 1 || adapter.resumeCalls[0].sessionID != "review-session-2" {
+		t.Fatalf("review resume calls = %#v", adapter.resumeCalls)
+	}
+	if len(harnessRoots) != 2 || harnessRoots[0] != fixture.root || harnessRoots[1] != fixture.root {
+		t.Fatalf("Harness invocation roots = %#v, want the Predecessor work root %q", harnessRoots, fixture.root)
+	}
+	if got, err := os.ReadFile(uncommitted); err != nil || string(got) != "interrupted work\n" {
+		t.Fatalf("interrupted file = %q, %v", got, err)
+	}
+	predecessorAfter, err := os.ReadFile(predecessorStatePath)
+	if err != nil || string(predecessorBefore) != string(predecessorAfter) {
+		t.Fatalf("predecessor state changed: before %q, after %q (%v)", predecessorBefore, predecessorAfter, err)
+	}
+	entries, err := os.ReadDir(runrecord.RunsDirectory(fixture.root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recovery runrecord.Record
+	for _, entry := range entries {
+		candidate, readErr := runrecord.NewReader(nil).Read(filepath.Join(runrecord.RunsDirectory(fixture.root), entry.Name()))
+		if readErr == nil && candidate.Metadata.Predecessor == predecessorName {
+			recovery = candidate
+		}
+	}
+	if recovery.Metadata.Predecessor != predecessorName || recovery.State.Iteration != 3 {
+		t.Fatalf("Recovery record = %#v, want predecessor %s starting iteration 3", recovery.Metadata, predecessorName)
+	}
+}
+
+func TestRecoveryEligibility(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		status    runrecord.Status
+		host      string
+		pid       int
+		force     bool
+		recovered bool
+		wantCode  int
+	}{
+		{name: "cancelled Run", status: runrecord.Cancelled, wantCode: 0},
+		{name: "live local Run refused", status: runrecord.Running, host: hostname(t), pid: os.Getpid(), wantCode: 1},
+		{name: "vanished local process", status: runrecord.Running, host: hostname(t), pid: 99999999, wantCode: 0},
+		{name: "remote host refused without force", status: runrecord.Running, host: "old-vm", pid: 99999999, wantCode: 1},
+		{name: "remote host recovered with force", status: runrecord.Running, host: "old-vm", pid: os.Getpid(), force: true, wantCode: 0},
+		{name: "already recovered Run refused", status: runrecord.Failed, recovered: true, wantCode: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newImplementLoopFixture(t)
+			gitOutput(t, fixture.root, "switch", "-c", "feat/add-resilient-workflow")
+			predecessor := writeRecoveryPredecessor(t, fixture.root, test.status)
+			state := runrecord.State{Status: test.status, Iteration: 3, MaxIterations: 5, PID: test.pid, Hostname: test.host, Kind: runrecord.Implement, TicketRef: "#42"}
+			if err := predecessor.WriteState(state); err != nil {
+				t.Fatal(err)
+			}
+			if err := predecessor.RecordSessions(3, implementRoleName, []string{"implement-3"}); err != nil {
+				t.Fatal(err)
+			}
+			if test.recovered {
+				recovery, err := runrecord.CreateNamedWriter(fixture.root, "20261208T150001.000000000Z-2")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := recovery.WriteMetadata(runrecord.Spec{Kind: runrecord.Implement, Branch: "feat/42", WorkRoot: fixture.root, Predecessor: filepath.Base(predecessor.Directory())}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			adapter := &resumingLoopHarness{root: fixture.root, streams: [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-3"}, {Type: harness.EventAssistantText, Text: approveVerdictText}}}}
+			fixture.harnesses["codex"], fixture.harnesses["claude"] = adapter, adapter
+			fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+			commandArgs := []string{"recover", "42"}
+			if test.force {
+				commandArgs = []string{"recover", "--force", "42"}
+			}
+			code := fixture.app.Run(context.Background(), commandArgs, &fixture.stdout, &fixture.stderr)
+			if code != test.wantCode {
+				t.Fatalf("recover exit = %d, want %d; stderr = %s", code, test.wantCode, fixture.stderr.String())
+			}
+			if test.wantCode == 0 && len(adapter.implementResumeCalls) != 1 {
+				t.Fatalf("implement Resume calls = %d, want command to recover", len(adapter.implementResumeCalls))
+			}
+		})
+	}
+}
+
+func hostname(t *testing.T) string {
+	t.Helper()
+	value, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func TestRecoverRejectsTicketWithoutPredecessor(t *testing.T) {
+	fixture := newImplementLoopFixture(t)
+	if err := os.MkdirAll(runrecord.RunsDirectory(fixture.root), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+	if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code == 0 {
+		t.Fatal("recover exit = 0, want missing predecessor error")
+	}
+	if !strings.Contains(fixture.stderr.String(), "no recoverable implement Run") {
+		t.Fatalf("recover error = %q", fixture.stderr.String())
+	}
+}
+
+func TestRecoverySharesIterationBudget(t *testing.T) {
+	for _, limit := range []int{5, 6} {
+		t.Run(fmt.Sprintf("max_%d", limit), func(t *testing.T) {
+			fixture := newImplementLoopFixture(t)
+			configureBannerMaxIterations(t, fixture.root, limit)
+			gitOutput(t, fixture.root, "switch", "-c", "feat/add-resilient-workflow")
+			predecessor := writeRecoveryPredecessor(t, fixture.root, runrecord.Failed)
+			if err := predecessor.RecordSessions(3, implementRoleName, []string{"implement-session-3"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := predecessor.RecordSessions(2, reviewRoleName, []string{"review-session-2"}); err != nil {
+				t.Fatal(err)
+			}
+			writePriorFinding(t, predecessor.Directory())
+			adapter := &resumingLoopHarness{root: fixture.root}
+			for iteration := 3; iteration <= limit; iteration++ {
+				adapter.resumes = append(adapter.resumes, []harness.Event{
+					{Type: harness.EventSession, SessionID: fmt.Sprintf("review-session-%d", iteration)},
+					{Type: harness.EventAssistantText, Text: "VERDICT: revise\nSUMMARY: Continue revising\nFINDINGS:\n- [blocking] change.go:1 — keep revising\n"},
+				})
+			}
+			fixture.harnesses["codex"], fixture.harnesses["claude"] = adapter, adapter
+			fixture.app.workRoot = "different-root"
+			fixture.app.deps.Harnesses = func(string) map[string]harness.Adapter { return fixture.harnesses }
+			fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+			if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code == 0 {
+				t.Fatal("recover exit = 0, want exhaustion after revise at configured limit")
+			}
+			wantIterations := limit - 2
+			if len(adapter.implementResumeCalls) != wantIterations || len(adapter.resumeCalls) != wantIterations {
+				t.Fatalf("implement resumes/reviewer resumes = %d/%d, want %d/%d; stderr=%s", len(adapter.implementResumeCalls), len(adapter.resumeCalls), wantIterations, wantIterations, fixture.stderr.String())
+			}
+			for index, call := range adapter.implementResumeCalls {
+				finding := "keep revising"
+				if index == 0 {
+					finding = "finish prior finding"
+				}
+				if !strings.Contains(call.request.Prompt, finding) {
+					t.Errorf("implement prompt = %q, missing carried finding %q", call.request.Prompt, finding)
+				}
+			}
+			var recovery runrecord.Record
+			entries, err := os.ReadDir(runrecord.RunsDirectory(fixture.root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				candidate, readErr := runrecord.NewReader(nil).Read(filepath.Join(runrecord.RunsDirectory(fixture.root), entry.Name()))
+				if readErr == nil && candidate.Metadata.Predecessor != "" {
+					recovery = candidate
+				}
+			}
+			if recovery.State.Status != runrecord.Exhausted || recovery.State.Iteration != limit {
+				t.Fatalf("Recovery state = %#v, want exhausted at iteration %d", recovery.State, limit)
+			}
+			var gotIterations []int
+			for _, session := range recovery.Sessions {
+				if session.Role == implementRoleName {
+					gotIterations = append(gotIterations, session.Iteration)
+				}
+			}
+			wantIterationsRecorded := make([]int, wantIterations)
+			for index := range wantIterationsRecorded {
+				wantIterationsRecorded[index] = index + 3
+			}
+			if !reflect.DeepEqual(gotIterations, wantIterationsRecorded) {
+				t.Fatalf("implement session iterations = %v, want %v", gotIterations, wantIterationsRecorded)
+			}
+		})
+	}
+}
+
+func writeRecoveryPredecessor(t *testing.T, origin string, status runrecord.Status) *runrecord.Writer {
+	t.Helper()
+	writer, err := runrecord.CreateNamedWriter(origin, "20261208T150000.000000000Z-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	branchPoint := "base"
+	if _, err := os.Stat(filepath.Join(origin, ".git")); err == nil {
+		branchPoint = gitOutput(t, origin, "rev-parse", "HEAD")
+	}
+	if err := writer.WriteMetadata(runrecord.Spec{Kind: runrecord.Implement, Branch: "feat/add-resilient-workflow", BranchPoint: branchPoint, WorkRoot: origin}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteState(runrecord.State{Status: status, Iteration: 3, MaxIterations: 5, PID: os.Getpid(), Kind: runrecord.Implement, TicketRef: "#42"}); err != nil {
+		t.Fatal(err)
+	}
+	start, _ := json.Marshal(runrecord.ActivitySpanStart{Type: runrecord.ActivityStart, SpanID: "implementing", Activity: runrecord.Implementing, Iteration: "3", StartedAt: time.Now()})
+	if err := os.WriteFile(filepath.Join(writer.Directory(), "activities.jsonl"), append(start, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return writer
+}
+
+func writePriorFinding(t *testing.T, runDir string) {
+	t.Helper()
+	contents := "VERDICT: revise\nSUMMARY: Prior feedback\nFINDINGS:\n- [blocking] change.go:1 — finish prior finding\n"
+	if err := os.WriteFile(filepath.Join(runDir, runrecord.ArtifactName(runrecord.VerdictFile, 2)), []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

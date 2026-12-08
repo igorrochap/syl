@@ -31,6 +31,7 @@ type Metadata struct {
 	ImplementContext   string
 	ReviewContext      string
 	TicketRef          string
+	Predecessor        string
 	Kind               Kind
 	PublishOnApprove   bool
 }
@@ -459,6 +460,7 @@ var metadataFields = map[string]func(metadata *Metadata, value string){
 	},
 	"branch point":        func(metadata *Metadata, value string) { metadata.BranchPoint = value },
 	"work root":           func(metadata *Metadata, value string) { metadata.WorkRoot = value },
+	"predecessor":         func(metadata *Metadata, value string) { metadata.Predecessor = value },
 	"implementer harness": func(metadata *Metadata, value string) { metadata.ImplementerHarness = value },
 	"reviewer harness": func(metadata *Metadata, value string) {
 		metadata.ReviewerHarness = value
