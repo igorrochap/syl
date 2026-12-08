@@ -58,6 +58,7 @@ type implementCommandOptions struct {
 	useWorktree       bool
 	base              string
 	publishOnApprove  bool
+	recovery          *orchestration.RecoveryOptions
 }
 
 // New constructs an in-process CLI application with its three filesystem roots.
@@ -115,6 +116,7 @@ func (a *App) Command() *cobra.Command {
 		a.syncCommand(),
 		a.planCommand(),
 		a.implementCommand(),
+		a.recoverCommand(),
 		a.reviewCommand(),
 		a.resumeCommand(),
 		a.usageCommand(),
@@ -383,6 +385,7 @@ func (a *App) runImplementLoop(
 		CompactTranscript:   transcript,
 		PublishOnApprove:    commandOptions.publishOnApprove,
 		ProvisionedWorktree: provisionedWorktree,
+		Recovery:            commandOptions.recovery,
 		WorktreeSetup:       projectConfig.Worktree.Setup,
 		IdentificationBanner: func(artifactDir string) error {
 			worktreePath := provisionedWorktreePath(provisionedWorktree)

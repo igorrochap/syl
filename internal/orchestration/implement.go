@@ -44,6 +44,17 @@ type implementSummary struct {
 	publication        runrecord.Publication
 }
 
+// RecoveryOptions supplies the Predecessor context for one Recovery Run.
+type RecoveryOptions struct {
+	Predecessor      string
+	Iteration        int
+	ImplementSession string
+	ReviewerSession  string
+	Branch           string
+	BranchPoint      string
+	Findings         []verdict.Finding
+}
+
 type ImplementOptions struct {
 	OriginRoot           string
 	WorkRoot             string
@@ -69,6 +80,7 @@ type ImplementOptions struct {
 	PublishOnApprove     bool
 	GateRunner           GateRunner
 	ProvisionedWorktree  *Worktree
+	Recovery             *RecoveryOptions
 	WorktreeSetup        string
 	IdentificationBanner func(artifactDir string) error
 }
@@ -178,6 +190,7 @@ func executeImplementRun(ctx context.Context, options ImplementOptions, run impl
 		clock:                options.Clock,
 		allowEmptyDiff:       options.PublishOnApprove,
 		gateRunner:           options.GateRunner,
+		recovery:             options.Recovery,
 	})
 	if err != nil {
 		return err
@@ -274,6 +287,10 @@ func appendPublicationNotice(existing, notice string) string {
 func prepareImplementRun(ctx context.Context, options ImplementOptions, originGit GitRunner) (implementRunState, error) {
 	if err := validateImplementOptions(options); err != nil {
 		return implementRunState{}, err
+	}
+	if options.Recovery != nil {
+		setup := implementSetup{git: options.Git, branch: options.Recovery.Branch, branchPoint: options.Recovery.BranchPoint}
+		return initializeImplementRun(options, setup)
 	}
 	preparationSpan, err := startUnrecordedActivitySpan(
 		options.Output, harnessOutputMode(options.Verbose, options.Raw), options.Clock, "preparing worktree", options.CompactTranscript,
@@ -414,6 +431,7 @@ func initializeImplementRun(options ImplementOptions, setup implementSetup) (imp
 		ReviewContext:      options.ReviewContext,
 		PublishOnApprove:   options.PublishOnApprove,
 		Rollover:           string(options.ProjectConfig.Loop.RolloverMode()),
+		Predecessor:        recoveryPredecessor(options.Recovery),
 	}
 	recorder, err := options.OpenRun(spec)
 	if err != nil {
@@ -605,6 +623,7 @@ type implementIterationsParams struct {
 	clock                ui.Clock
 	allowEmptyDiff       bool
 	gateRunner           GateRunner
+	recovery             *RecoveryOptions
 }
 
 type implementReviewParams struct {
@@ -635,15 +654,13 @@ func runImplementIterations(
 ) (int, verdict.Verdict, []verdict.Finding, publicationGateVerification, error) {
 	params.runState = ensureImplementRunState(params)
 	params.output = ensureLineTrackingWriter(params.output)
-	var findings []verdict.Finding
+	findings, previousReviewerSession := recoveryReviewContext(params.recovery)
 	var final verdict.Verdict
-	var previousImplementerSession string
 	var rolloverSeedPath string
-	var previousReviewerSession string
 	var gateVerification publicationGateVerification
 	branchGate := branchGateSource{}
-	iterations := 0
-	for iteration := 1; iteration <= params.projectConfig.Loop.MaxIterations; iteration++ {
+	startIteration, iterations, previousImplementerSession := initialImplementIteration(params)
+	for iteration := startIteration; iteration <= params.projectConfig.Loop.MaxIterations; iteration++ {
 		iterations = iteration
 		mode := harnessOutputMode(params.verbose, params.raw)
 		iterationStartedAt := spanNow(params.clock)
@@ -701,6 +718,31 @@ func runImplementIterations(
 		}
 	}
 	return iterations, final, nitFindings(final), gateVerification, nil
+}
+
+func recoveryReviewContext(recovery *RecoveryOptions) ([]verdict.Finding, string) {
+	if recovery == nil {
+		return nil, ""
+	}
+	return recovery.Findings, recovery.ReviewerSession
+}
+
+func initialImplementIteration(params implementIterationsParams) (int, int, string) {
+	if params.recovery == nil || params.recovery.Iteration < 1 {
+		return 1, 0, ""
+	}
+	return params.recovery.Iteration, params.recovery.Iteration - 1, params.recovery.ImplementSession
+}
+
+func recoveryPredecessor(recovery *RecoveryOptions) string {
+	if recovery == nil {
+		return ""
+	}
+	return recovery.Predecessor
+}
+
+func isRecoveryTurn(params implementIterationsParams, iteration int) bool {
+	return params.recovery != nil && iteration == params.recovery.Iteration
 }
 
 func processApproval(params implementIterationsParams, iteration int, final verdict.Verdict) bool {
@@ -1054,7 +1096,7 @@ func runImplementTurn(
 		mode:           turn.mode,
 		request:        implementerRequest(params, implementTurnPrompt(params, turn)),
 		sessionID:      turn.previousSession,
-		resumeOnly:     turn.gateAttemptFeedback != nil,
+		resumeOnly:     turn.gateAttemptFeedback != nil || isRecoveryTurn(params, turn.iteration),
 		usageStartedAt: turn.usageStartedAt,
 	})
 	if err != nil {
@@ -1143,7 +1185,11 @@ func implementTurnPrompt(params implementIterationsParams, turn implementTurnPar
 	if turn.gateAttemptFeedback != nil {
 		return composeGateAttemptPrompt(params.ticket, options, formatGateAttemptFeedback(*turn.gateAttemptFeedback))
 	}
-	return composeImplementPrompt(params.ticket, turn.findings, turn.iteration, options)
+	prompt := composeImplementPrompt(params.ticket, turn.findings, turn.iteration, options)
+	if isRecoveryTurn(params, turn.iteration) {
+		return "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress.\n\n" + prompt
+	}
+	return prompt
 }
 
 func implementerRequest(params implementIterationsParams, prompt string) harness.Request {

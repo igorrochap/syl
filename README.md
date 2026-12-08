@@ -20,7 +20,10 @@ coding agents.
   - [3. Plan work](#3-plan-work)
   - [4. Implement an issue](#4-implement-an-issue)
   - [5. Review working-tree changes](#5-review-working-tree-changes)
-  - [6. Resume a recorded session](#6-resume-a-recorded-session)
+  - [6. Open the local Overview](#6-open-the-local-overview)
+  - [7. Resume a recorded session](#7-resume-a-recorded-session)
+  - [8. Recover a broken implement Run](#8-recover-a-broken-implement-run)
+  - [9. Inspect run usage](#9-inspect-run-usage)
   - [Answer a QUESTION from a harness](#answer-a-question-from-a-harness)
 - [Configuration reference](#configuration-reference)
 - [Run artifacts](#run-artifacts)
@@ -422,7 +425,26 @@ The resumed Harness and Work root come from that run's `metadata.txt`, not the
 current `.syl/config.toml`. The current Role's `mcp` setting is passed to the
 Harness. Pre-#160 runs have no recorded Work root and cannot be resumed.
 
-### 8. Inspect run usage
+### 8. Recover a broken implement Run
+
+```sh
+syl recover 118
+syl recover 118 --force
+```
+
+`recover` starts a new implement Run linked to the broken Run as its
+Predecessor. It continues in the Predecessor's Work root and branch, resumes
+the implementer session recorded for the interrupted iteration, and reruns
+that iteration through Gates and review. Uncommitted changes stay in place.
+The current configuration supplies the Roles, models, effort, Gates, and
+iteration limit; iterations keep their numbering and share the chain's budget.
+If the Predecessor is recorded on another host or its process may still be
+running, `--force` asserts that the process is gone and allows Recovery.
+
+`resume` only re-enters a Harness session interactively. It does not start a
+new Run or continue the implement/review loop.
+
+### 9. Inspect run usage
 
 ```sh
 syl usage
