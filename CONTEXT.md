@@ -115,8 +115,15 @@ A user-level pointer a Run creates when it starts and removes when it ends, so w
 _Avoid_: lock, active state, index
 
 **Interrupted**:
-A Run whose status is still running but whose process is gone. Always derived when observed, never recorded.
+A Run whose status is still running but whose process is gone — or which already has a Recovery, since starting one asserts the process is gone. Always derived when observed, never recorded.
 _Avoid_: crashed, stale, dead
+
+**Recovery**:
+A Run started from a broken Predecessor that continues the Predecessor's work at the point where it stopped. The Predecessor keeps its own Run status; the Recovery never rewrites it.
+_Avoid_: resume, retry, restart, continue
+
+**Predecessor**:
+The Run a Recovery continues. A Recovery has exactly one Predecessor, and a Run is the Predecessor of at most one Recovery. A Recovery may itself become a Predecessor, forming a chain that shares one iteration budget and one iteration numbering.
 
 **resume**:
 Re-enter an existing Harness session, keeping its history.
