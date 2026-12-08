@@ -150,7 +150,7 @@ func TestRecoveryEligibility(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := recovery.WriteMetadata(runrecord.Spec{Kind: runrecord.Implement, Branch: "feat/42", WorkRoot: fixture.root, Predecessor: filepath.Base(predecessor.Directory())}); err != nil {
+				if err := recovery.WriteMetadata(runrecord.Spec{Kind: runrecord.Implement, Branch: "feat/add-resilient-workflow", WorkRoot: fixture.root, Predecessor: filepath.Base(predecessor.Directory())}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -167,6 +167,117 @@ func TestRecoveryEligibility(t *testing.T) {
 			}
 			if test.wantCode == 0 && len(adapter.implementResumeCalls) != 1 {
 				t.Fatalf("implement Resume calls = %d, want command to recover", len(adapter.implementResumeCalls))
+			}
+		})
+	}
+}
+
+func TestRecoverRefusalsHaveNoSideEffects(t *testing.T) {
+	for _, test := range []struct {
+		name              string
+		status            runrecord.Status
+		kind              runrecord.Kind
+		host              string
+		pid               int
+		workRoot          func(string) string
+		activity          runrecord.Activity
+		missingSession    bool
+		recovered         bool
+		publicationFailed bool
+		wantReason        string
+	}{
+		{name: "exhausted", status: runrecord.Exhausted, kind: runrecord.Implement, wantReason: "exhausted"},
+		{name: "approved", status: runrecord.Approved, kind: runrecord.Implement, wantReason: "approved"},
+		{name: "approved publication failed", status: runrecord.Approved, kind: runrecord.Implement, publicationFailed: true, wantReason: "manual publication commands"},
+		{name: "review", status: runrecord.Failed, kind: runrecord.Review, wantReason: "re-run `syl review`"},
+		{name: "live local pid", status: runrecord.Running, kind: runrecord.Implement, host: hostname(t), pid: os.Getpid(), wantReason: fmt.Sprintf("host %s with pid %d", hostname(t), os.Getpid())},
+		{name: "remote host", status: runrecord.Running, kind: runrecord.Implement, host: "old-vm", pid: 123, wantReason: "host old-vm with pid 123"},
+		{name: "missing work root", status: runrecord.Failed, kind: runrecord.Implement, workRoot: func(string) string { return "/missing/predecessor/work-root" }, wantReason: "does not exist"},
+		{name: "work root is not a directory", status: runrecord.Failed, kind: runrecord.Implement, workRoot: func(root string) string {
+			path := filepath.Join(root, "not-a-directory")
+			if err := os.WriteFile(path, []byte("file"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}, wantReason: "restore it as a directory before recovering"},
+		{name: "wrong branch", status: runrecord.Failed, kind: runrecord.Implement, workRoot: func(root string) string { gitOutput(t, root, "switch", "-c", "other-branch"); return root }, wantReason: "expected \"feat/add-resilient-workflow\""},
+		{name: "detached HEAD", status: runrecord.Failed, kind: runrecord.Implement, workRoot: func(root string) string { gitOutput(t, root, "switch", "--detach", "HEAD"); return root }, wantReason: "check out recorded branch \"feat/add-resilient-workflow\""},
+		{name: "already recovered", status: runrecord.Failed, kind: runrecord.Implement, recovered: true, wantReason: "Recovery 20261208T150001.000000000Z-2"},
+		{name: "outside implement turn", status: runrecord.Failed, kind: runrecord.Implement, activity: runrecord.Gating, wantReason: "use `syl implement` to start a new Run"},
+		{name: "missing implement session", status: runrecord.Failed, kind: runrecord.Implement, missingSession: true, wantReason: "no recorded implement session at iteration 3; use `syl implement` to start a new Run"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newImplementLoopFixture(t)
+			gitOutput(t, fixture.root, "switch", "-c", "feat/add-resilient-workflow")
+			predecessor := writeRecoveryPredecessor(t, fixture.root, test.status)
+			metadata := runrecord.Spec{Kind: test.kind, Branch: "feat/add-resilient-workflow", WorkRoot: fixture.root, TicketRef: "#42"}
+			if test.workRoot != nil {
+				metadata.WorkRoot = test.workRoot(fixture.root)
+			}
+			if err := predecessor.WriteMetadata(metadata); err != nil {
+				t.Fatal(err)
+			}
+			if test.activity != "" {
+				activity, _ := json.Marshal(runrecord.ActivitySpanStart{Type: runrecord.ActivityStart, SpanID: "stopped", Activity: test.activity, Iteration: "3", StartedAt: time.Now()})
+				if err := os.WriteFile(filepath.Join(predecessor.Directory(), "activities.jsonl"), append(activity, '\n'), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.kind == runrecord.Review {
+				if err := predecessor.WriteState(runrecord.State{Status: test.status, Iteration: 3, Kind: runrecord.Review, TicketRef: "#42"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.publicationFailed {
+				if err := predecessor.WriteSummary(runrecord.SummaryInput{Publication: runrecord.Publication{Status: runrecord.PublicationFailed}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.status == runrecord.Running {
+				if err := predecessor.WriteState(runrecord.State{Status: test.status, Iteration: 3, PID: test.pid, Hostname: test.host, Kind: test.kind, TicketRef: "#42"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !test.missingSession && test.kind == runrecord.Implement {
+				if err := predecessor.RecordSessions(3, implementRoleName, []string{"implement-3"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.recovered {
+				recovery, err := runrecord.CreateNamedWriter(fixture.root, "20261208T150001.000000000Z-2")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := recovery.WriteMetadata(runrecord.Spec{Kind: runrecord.Implement, Branch: metadata.Branch, WorkRoot: fixture.root, Predecessor: filepath.Base(predecessor.Directory())}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadDir(runrecord.RunsDirectory(fixture.root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter := &resumingLoopHarness{root: fixture.root}
+			fixture.harnesses["codex"], fixture.harnesses["claude"] = adapter, adapter
+			fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+			if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code == 0 || !strings.Contains(fixture.stderr.String(), test.wantReason) {
+				t.Fatalf("recover code = %d, stderr = %q; want refusal containing %q", code, fixture.stderr.String(), test.wantReason)
+			}
+			after, err := os.ReadDir(runrecord.RunsDirectory(fixture.root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(after) != len(before) {
+				t.Fatalf("Run directories = %d, want unchanged at %d", len(after), len(before))
+			}
+			active, err := os.ReadDir(filepath.Join(fixture.app.sylHome.String(), "active"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if err == nil && len(active) != 0 {
+				t.Fatalf("active markers = %v, want none", active)
+			}
+			if len(adapter.implementResumeCalls) != 0 || len(adapter.resumeCalls) != 0 || len(adapter.requests) != 0 {
+				t.Fatalf("Harness calls = implement resumes %d, other resumes %d, runs %d; want none", len(adapter.implementResumeCalls), len(adapter.resumeCalls), len(adapter.requests))
 			}
 		})
 	}
@@ -190,7 +301,7 @@ func TestRecoverRejectsTicketWithoutPredecessor(t *testing.T) {
 	if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code == 0 {
 		t.Fatal("recover exit = 0, want missing predecessor error")
 	}
-	if !strings.Contains(fixture.stderr.String(), "no recoverable implement Run") {
+	if !strings.Contains(fixture.stderr.String(), "no recoverable implement Run") || !strings.Contains(fixture.stderr.String(), "check the ticket number and Run history") {
 		t.Fatalf("recover error = %q", fixture.stderr.String())
 	}
 }

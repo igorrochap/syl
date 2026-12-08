@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/igorrochap/syl/internal/orchestration"
 	"github.com/igorrochap/syl/internal/runrecord"
@@ -14,6 +16,16 @@ import (
 
 const implementRoleName = "implement"
 const reviewRoleName = "review"
+
+type recoverySearch struct {
+	ctx           context.Context
+	ticketRef     string
+	localHost     string
+	force         bool
+	reader        *runrecord.Reader
+	git           func(string) orchestration.GitRunner
+	recoveredRuns map[string]string
+}
 
 func (a *App) recoverCommand() *cobra.Command {
 	var force bool
@@ -26,7 +38,7 @@ func (a *App) recoverCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			recovery, workRoot, err := findRecoveryPredecessor(a.originRoot, "#"+fmt.Sprint(ticket.Number), force)
+			recovery, workRoot, err := findRecoveryPredecessor(cmd.Context(), a.originRoot, "#"+fmt.Sprint(ticket.Number), force, a.gitRunner)
 			if err != nil {
 				return err
 			}
@@ -37,7 +49,7 @@ func (a *App) recoverCommand() *cobra.Command {
 	return command
 }
 
-func findRecoveryPredecessor(originRoot, ticketRef string, force bool) (*orchestration.RecoveryOptions, string, error) {
+func findRecoveryPredecessor(ctx context.Context, originRoot, ticketRef string, force bool, git func(string) orchestration.GitRunner) (*orchestration.RecoveryOptions, string, error) {
 	reader := runrecord.NewReader(nil)
 	runDirs, err := reader.Directories(originRoot)
 	if err != nil {
@@ -49,11 +61,15 @@ func findRecoveryPredecessor(originRoot, ticketRef string, force bool) (*orchest
 	if err != nil {
 		return nil, "", fmt.Errorf("identify local host for Recovery eligibility: %w", err)
 	}
-	return latestRecoveryCandidate(records, recoveredRuns, ticketRef, localHost, force, reader)
+	search := recoverySearch{
+		ctx: ctx, ticketRef: ticketRef, localHost: localHost, force: force,
+		reader: reader, git: git, recoveredRuns: recoveredRuns,
+	}
+	return latestRecoveryCandidate(records, search)
 }
 
-func readRecoveryRecords(reader *runrecord.Reader, runDirs []string) ([]runrecord.Record, map[string]bool) {
-	recoveredRuns := make(map[string]bool)
+func readRecoveryRecords(reader *runrecord.Reader, runDirs []string) ([]runrecord.Record, map[string]string) {
+	recoveredRuns := make(map[string]string)
 	records := make([]runrecord.Record, 0, len(runDirs))
 	for _, runDir := range runDirs {
 		record, readErr := reader.Read(runDir)
@@ -62,30 +78,47 @@ func readRecoveryRecords(reader *runrecord.Reader, runDirs []string) ([]runrecor
 		}
 		records = append(records, record)
 		if record.Metadata.Predecessor != "" {
-			recoveredRuns[record.Metadata.Predecessor] = true
+			recoveredRuns[record.Metadata.Predecessor] = filepath.Base(record.Directory)
 		}
 	}
 	return records, recoveredRuns
 }
 
-func latestRecoveryCandidate(records []runrecord.Record, recoveredRuns map[string]bool, ticketRef, localHost string, force bool, reader *runrecord.Reader) (*orchestration.RecoveryOptions, string, error) {
+func latestRecoveryCandidate(records []runrecord.Record, search recoverySearch) (*orchestration.RecoveryOptions, string, error) {
 	for _, record := range records {
-		if recoveredRuns[filepath.Base(record.Directory)] {
+		if !matchesRecoveryTicket(record, search.ticketRef) || !record.HasState {
 			continue
 		}
-		recovery, ok := recoveryOptionsFromRecord(record, ticketRef, localHost, force, reader)
-		if !ok {
-			continue
-		}
-		return recovery, record.Metadata.WorkRoot, nil
+		return recoveryCandidate(record, search)
 	}
-	return nil, "", errors.New("no recoverable implement Run found for this ticket")
+	return nil, "", errors.New("no recoverable implement Run found for this ticket; check the ticket number and Run history")
 }
 
-func recoveryOptionsFromRecord(record runrecord.Record, ticketRef, localHost string, force bool, reader *runrecord.Reader) (*orchestration.RecoveryOptions, bool) {
-	if !eligibleRecoveryRecord(record, ticketRef, localHost, force, reader) {
-		return nil, false
+func recoveryCandidate(record runrecord.Record, search recoverySearch) (*orchestration.RecoveryOptions, string, error) {
+	predecessor := filepath.Base(record.Directory)
+	if recoveryID := search.recoveredRuns[predecessor]; recoveryID != "" {
+		return nil, "", fmt.Errorf("Run %s already has Recovery %s; recover the Recovery instead", predecessor, recoveryID)
 	}
+	if record.Metadata.Kind != runrecord.Implement {
+		return nil, "", fmt.Errorf("Run %s is kind %s; re-run `syl review` for review Runs", predecessor, record.Metadata.Kind)
+	}
+	if err := eligibleRecoveryStatus(record, search); err != nil {
+		return nil, "", fmt.Errorf("Run %s: %w", predecessor, err)
+	}
+	if record.State.Iteration < 1 || lastRunActivity(record) != runrecord.Implementing {
+		return nil, "", fmt.Errorf("Run %s stopped outside an interrupted implement turn and cannot be recovered; use `syl implement` to start a new Run for this ticket", predecessor)
+	}
+	if err := checkRecoveryWorkRoot(search.ctx, record, search.git); err != nil {
+		return nil, "", err
+	}
+	recovery, ok := recoveryOptionsFromRecord(record)
+	if !ok {
+		return nil, "", fmt.Errorf("Run %s has no recorded implement session at iteration %d; use `syl implement` to start a new Run for this ticket", predecessor, record.State.Iteration)
+	}
+	return recovery, record.Metadata.WorkRoot, nil
+}
+
+func recoveryOptionsFromRecord(record runrecord.Record) (*orchestration.RecoveryOptions, bool) {
 	implementSession, ok := recoverySession(record, implementRoleName, record.State.Iteration)
 	if !ok {
 		return nil, false
@@ -104,24 +137,48 @@ func recoveryOptionsFromRecord(record runrecord.Record, ticketRef, localHost str
 	return recovery, true
 }
 
-func eligibleRecoveryRecord(record runrecord.Record, ticketRef, localHost string, force bool, reader *runrecord.Reader) bool {
-	if record.Metadata.Kind != runrecord.Implement || !matchesRecoveryTicket(record, ticketRef) || !record.HasState {
-		return false
-	}
-	if record.State.Iteration < 1 || lastRunActivity(record) != runrecord.Implementing {
-		return false
-	}
+func eligibleRecoveryStatus(record runrecord.Record, search recoverySearch) error {
 	switch record.State.Status {
 	case runrecord.Failed, runrecord.Cancelled:
-		return true
+		return nil
 	case runrecord.Running:
-		if force {
-			return true
+		if search.force {
+			return nil
 		}
-		return reader.ObserveStatus(record.Directory, "", localHost) == runrecord.ObservedInterrupted
+		state := record.State
+		if search.reader.AppearsRunning(state, "", search.localHost) {
+			return fmt.Errorf("appears running on host %s with pid %d; confirm it is gone and retry with --force", state.Hostname, state.PID)
+		}
+		return nil
 	default:
-		return false
+		if record.State.Status == runrecord.Exhausted {
+			return errors.New("status is exhausted and is not recoverable; raise the iteration limit separately")
+		}
+		if record.State.Status == runrecord.Approved {
+			return errors.New("status is approved and is not recoverable; use the manual publication commands in the Run output if publication failed")
+		}
+		return fmt.Errorf("status is %s and is not recoverable; only failed, cancelled, or Interrupted Runs can be recovered", record.State.Status)
 	}
+}
+
+func checkRecoveryWorkRoot(ctx context.Context, record runrecord.Record, git func(string) orchestration.GitRunner) error {
+	workRoot := record.Metadata.WorkRoot
+	info, err := os.Stat(workRoot)
+	if err != nil {
+		return fmt.Errorf("predecessor Work root %q does not exist; restore it before recovering: %w", workRoot, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("predecessor Work root %q is not a directory; restore it as a directory before recovering", workRoot)
+	}
+	branch, err := git(workRoot).Run(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		return fmt.Errorf("check Predecessor branch in Work root %q: %w; check out recorded branch %q before recovering", workRoot, err, record.Metadata.Branch)
+	}
+	branch = strings.TrimSpace(branch)
+	if branch != record.Metadata.Branch {
+		return fmt.Errorf("predecessor Work root %q is on branch %q, expected %q; switch it back before recovering", workRoot, branch, record.Metadata.Branch)
+	}
+	return nil
 }
 
 func recoverySession(record runrecord.Record, role string, iteration int) (runrecord.Session, bool) {
