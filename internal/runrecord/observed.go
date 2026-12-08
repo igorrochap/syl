@@ -42,7 +42,17 @@ func (reader *Reader) ObserveStatus(
 	if state.Status != Running {
 		return ObservedStatus(state.Status)
 	}
+	if reader.AppearsRunning(state, markerHost, localHost) {
+		return ObservedRunning
+	}
+	return ObservedInterrupted
+}
 
+// AppearsRunning reports whether the recorded process may still be running.
+func (reader *Reader) AppearsRunning(state State, markerHost, localHost string) bool {
+	if state.Status != Running {
+		return false
+	}
 	host := markerHost
 	if host == "" {
 		host = state.Hostname
@@ -50,12 +60,9 @@ func (reader *Reader) ObserveStatus(
 	// Older state files have no hostname; preserve their local-run behavior.
 	isLocalRun := host == "" || (localHost != "" && host == localHost)
 	if !isLocalRun {
-		return ObservedRunning
+		return true
 	}
-	if reader.processAlive(state.PID) {
-		return ObservedRunning
-	}
-	return ObservedInterrupted
+	return reader.processAlive(state.PID)
 }
 
 func (reader *Reader) legacyStatus(runDir string, stateErr error) ObservedStatus {
