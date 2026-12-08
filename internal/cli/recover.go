@@ -9,8 +9,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/orchestration"
 	"github.com/igorrochap/syl/internal/runrecord"
+	"github.com/igorrochap/syl/internal/tracker"
 	"github.com/spf13/cobra"
 )
 
@@ -19,7 +21,7 @@ const reviewRoleName = "review"
 
 type recoverySearch struct {
 	ctx           context.Context
-	ticketRef     string
+	selection     recoverySelection
 	localHost     string
 	force         bool
 	reader        *runrecord.Reader
@@ -27,45 +29,112 @@ type recoverySearch struct {
 	recoveredRuns map[string]string
 }
 
+type recoverySelection struct {
+	ticketRef string
+	runID     string
+	hasRunID  bool
+}
+
+type recoveryTarget struct {
+	recovery  *orchestration.RecoveryOptions
+	workRoot  string
+	ticketRef string
+}
+
 func (a *App) recoverCommand() *cobra.Command {
 	var force bool
+	var runID string
 	command := &cobra.Command{
-		Use:   "recover <ticket>",
+		Use:   "recover [ticket]",
 		Short: "continue a broken implement Run in a new Run",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectConfig, issueTracker, ticket, err := a.resolveImplementTarget(cmd.Context(), args, cmd.ErrOrStderr(), false)
+			if err := validateRecoveryFlags(cmd, args); err != nil {
+				return err
+			}
+			projectConfig, err := a.loadProjectConfig(cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
-			recovery, workRoot, err := findRecoveryPredecessor(cmd.Context(), a.originRoot, "#"+fmt.Sprint(ticket.Number), force, a.gitRunner)
+			issueTracker, ticket, ticketRef, err := a.resolveRecoveryTicket(cmd.Context(), projectConfig, args)
 			if err != nil {
 				return err
 			}
-			return a.runImplementLoop(cmd, projectConfig, ticket, issueTracker, nil, workRoot, implementCommandOptions{recovery: recovery})
+			target, err := findRecoveryPredecessor(cmd.Context(), a.originRoot, recoverySelection{ticketRef: ticketRef, runID: runID, hasRunID: cmd.Flags().Changed("run")}, force, a.gitRunner)
+			if err != nil {
+				return err
+			}
+			issueTracker, ticket, err = a.resolveSelectedRecoveryTicket(cmd.Context(), projectConfig, issueTracker, ticket, target.ticketRef)
+			if err != nil {
+				return err
+			}
+			return a.runImplementLoop(cmd, projectConfig, ticket, issueTracker, nil, target.workRoot, implementCommandOptions{recovery: target.recovery})
 		},
 	}
 	command.Flags().BoolVar(&force, "force", false, "assert the Predecessor process is gone")
+	command.Flags().StringVar(&runID, "run", "", "recover this Run ID exactly")
 	return command
 }
 
-func findRecoveryPredecessor(ctx context.Context, originRoot, ticketRef string, force bool, git func(string) orchestration.GitRunner) (*orchestration.RecoveryOptions, string, error) {
+func validateRecoveryFlags(cmd *cobra.Command, args []string) error {
+	if !cmd.Flags().Changed("run") {
+		return nil
+	}
+	if len(args) > 0 {
+		return errors.New("--run cannot be used with a ticket")
+	}
+	return nil
+}
+
+func (a *App) resolveRecoveryTicket(ctx context.Context, projectConfig config.Config, args []string) (tracker.Tracker, tracker.Ticket, string, error) {
+	if len(args) == 0 {
+		return nil, tracker.Ticket{}, "", nil
+	}
+	issueTracker, err := a.newIssueTracker(projectConfig)
+	if err != nil {
+		return nil, tracker.Ticket{}, "", err
+	}
+	ticket, err := issueTracker.Resolve(ctx, args[0])
+	if err != nil {
+		return nil, tracker.Ticket{}, "", err
+	}
+	return issueTracker, ticket, canonicalIssueReference(fmt.Sprint(ticket.Number)), nil
+}
+
+func (a *App) resolveSelectedRecoveryTicket(ctx context.Context, projectConfig config.Config, issueTracker tracker.Tracker, ticket tracker.Ticket, ticketRef string) (tracker.Tracker, tracker.Ticket, error) {
+	if issueTracker != nil {
+		return issueTracker, ticket, nil
+	}
+	issueTracker, err := a.newIssueTracker(projectConfig)
+	if err != nil {
+		return nil, tracker.Ticket{}, err
+	}
+	ticket, err = issueTracker.Resolve(ctx, ticketRef)
+	if err != nil {
+		return nil, tracker.Ticket{}, err
+	}
+	return issueTracker, ticket, nil
+}
+
+func findRecoveryPredecessor(ctx context.Context, originRoot string, selection recoverySelection, force bool, git func(string) orchestration.GitRunner) (recoveryTarget, error) {
 	reader := runrecord.NewReader(nil)
 	runDirs, err := reader.Directories(originRoot)
 	if err != nil {
-		return nil, "", fmt.Errorf("find Run to recover: %w", err)
+		if !errors.Is(err, os.ErrNotExist) {
+			return recoveryTarget{}, fmt.Errorf("find Run to recover: %w", err)
+		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(runDirs)))
 	records, recoveredRuns := readRecoveryRecords(reader, runDirs)
 	localHost, err := os.Hostname()
 	if err != nil {
-		return nil, "", fmt.Errorf("identify local host for Recovery eligibility: %w", err)
+		return recoveryTarget{}, fmt.Errorf("identify local host for Recovery eligibility: %w", err)
 	}
 	search := recoverySearch{
-		ctx: ctx, ticketRef: ticketRef, localHost: localHost, force: force,
+		ctx: ctx, selection: selection, localHost: localHost, force: force,
 		reader: reader, git: git, recoveredRuns: recoveredRuns,
 	}
-	return latestRecoveryCandidate(records, search)
+	return selectRecoveryCandidate(records, search)
 }
 
 func readRecoveryRecords(reader *runrecord.Reader, runDirs []string) ([]runrecord.Record, map[string]string) {
@@ -84,18 +153,68 @@ func readRecoveryRecords(reader *runrecord.Reader, runDirs []string) ([]runrecor
 	return records, recoveredRuns
 }
 
-func latestRecoveryCandidate(records []runrecord.Record, search recoverySearch) (*orchestration.RecoveryOptions, string, error) {
+func selectRecoveryCandidate(records []runrecord.Record, search recoverySearch) (recoveryTarget, error) {
+	if search.selection.hasRunID {
+		return selectRunID(records, search)
+	}
+	if search.selection.ticketRef == "" {
+		return selectProjectRun(records, search)
+	}
+	return selectTicketRun(records, search)
+}
+
+func selectRunID(records []runrecord.Record, search recoverySearch) (recoveryTarget, error) {
 	for _, record := range records {
-		if !matchesRecoveryTicket(record, search.ticketRef) || !record.HasState {
+		if filepath.Base(record.Directory) == search.selection.runID {
+			return selectedRecoveryCandidate(record, search)
+		}
+	}
+	return recoveryTarget{}, fmt.Errorf("Run %s not found", search.selection.runID)
+}
+
+func selectProjectRun(records []runrecord.Record, search recoverySearch) (recoveryTarget, error) {
+	for _, record := range records {
+		if record.Metadata.Kind != runrecord.Implement || !record.HasState {
 			continue
 		}
-		return recoveryCandidate(record, search)
+		if search.recoveredRuns[filepath.Base(record.Directory)] != "" || eligibleRecoveryStatus(record, search) != nil {
+			continue
+		}
+		return selectedRecoveryCandidate(record, search)
 	}
-	return nil, "", errors.New("no recoverable implement Run found for this ticket; check the ticket number and Run history")
+	return recoveryTarget{}, errors.New("no recoverable implement Run exists in this Project")
+}
+
+func selectTicketRun(records []runrecord.Record, search recoverySearch) (recoveryTarget, error) {
+	for _, record := range records {
+		if record.Metadata.Kind != runrecord.Implement || !matchesRecoveryTicket(record, search.selection.ticketRef) {
+			continue
+		}
+		return selectedRecoveryCandidate(record, search)
+	}
+	return recoveryTarget{}, errors.New("no recoverable implement Run found for this ticket; check the ticket number and Run history")
+}
+
+func selectedRecoveryCandidate(record runrecord.Record, search recoverySearch) (recoveryTarget, error) {
+	recovery, workRoot, err := recoveryCandidate(record, search)
+	if err != nil {
+		return recoveryTarget{}, err
+	}
+	ticketRef := record.Metadata.TicketRef
+	if ticketRef == "" {
+		ticketRef = record.State.TicketRef
+	}
+	if ticketRef == "" {
+		return recoveryTarget{}, fmt.Errorf("Run %s has no ticket reference", filepath.Base(record.Directory))
+	}
+	return recoveryTarget{recovery: recovery, workRoot: workRoot, ticketRef: canonicalIssueReference(ticketRef)}, nil
 }
 
 func recoveryCandidate(record runrecord.Record, search recoverySearch) (*orchestration.RecoveryOptions, string, error) {
 	predecessor := filepath.Base(record.Directory)
+	if !record.HasState {
+		return nil, "", fmt.Errorf("Run %s has no recorded status and cannot be recovered", predecessor)
+	}
 	if recoveryID := search.recoveredRuns[predecessor]; recoveryID != "" {
 		return nil, "", fmt.Errorf("Run %s already has Recovery %s; recover the Recovery instead", predecessor, recoveryID)
 	}
@@ -195,7 +314,10 @@ func matchesRecoveryTicket(record runrecord.Record, ticketRef string) bool {
 	if record.Metadata.TicketRef != "" {
 		return record.Metadata.TicketRef == ticketRef
 	}
-	return record.State.TicketRef == ticketRef
+	if record.State.TicketRef != "" {
+		return record.State.TicketRef == ticketRef
+	}
+	return strings.HasSuffix(filepath.Base(record.Directory), "-"+strings.TrimPrefix(ticketRef, "#"))
 }
 
 func lastRunActivity(record runrecord.Record) runrecord.Activity {
