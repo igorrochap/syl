@@ -42,6 +42,9 @@ type rolloverScenario struct {
 	// harness uses iteration-boundary, the mode the ADR 0008 scenarios in this
 	// file exercise; production treats an empty value as off.
 	rollover config.Rollover
+	recovery *RecoveryOptions
+	model    string
+	effort   config.Effort
 	// onWorkRoot receives the scenario's Work root before the loop starts.
 	onWorkRoot func(workRoot string)
 }
@@ -84,6 +87,12 @@ func runRolloverScenario(t *testing.T, scenario rolloverScenario) rolloverOutcom
 		}
 	}
 	projectConfig := gateTestConfig(scenario.maxIterations)
+	if scenario.model != "" {
+		projectConfig.Roles.Implement.Model = scenario.model
+	}
+	if scenario.effort != "" {
+		projectConfig.Roles.Implement.Effort = scenario.effort
+	}
 	if scenario.claude {
 		projectConfig.Roles.Implement.Harness = config.HarnessClaude
 	}
@@ -105,6 +114,7 @@ func runRolloverScenario(t *testing.T, scenario rolloverScenario) rolloverOutcom
 		implementer: scenario.implementer, reviewer: reviewer, projectConfig: projectConfig,
 		ticket: rolloverTicket, branchPoint: branchPoint, recorder: recorder, gateRunner: gate,
 		worktreeArtifactRoot: scenario.worktreeRoot, output: &output, allowEmptyDiff: true,
+		recovery: scenario.recovery,
 	})
 	outcome.final, outcome.err, outcome.output = final, err, output.String()
 	return outcome

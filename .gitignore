@@ -2,5 +2,6 @@
 .claude
 .scratch
 .syl
+.cache/
 AGENTS.md
 CLAUDE.md

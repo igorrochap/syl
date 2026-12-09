@@ -337,6 +337,23 @@ func TestRecoveryQuestionRequiresRecordedTextAndRole(t *testing.T) {
 	}
 }
 
+func TestRecoveryOptionsKeepPredecessorImplementerHarness(t *testing.T) {
+	record := runrecord.Record{
+		Directory: "/runs/predecessor",
+		Metadata:  runrecord.Metadata{ImplementerHarness: "codex"},
+		State:     runrecord.State{Iteration: 3},
+		Sessions:  []runrecord.Session{{Role: implementRoleName, Iteration: 3, SessionID: "codex-session"}},
+		Activities: []runrecord.ActivityEvent{{
+			Type:  runrecord.ActivityStart,
+			Start: &runrecord.ActivitySpanStart{Activity: runrecord.Implementing, Iteration: "3"},
+		}},
+	}
+	recovery, ok := recoveryOptionsFromRecord(record)
+	if !ok || recovery.ImplementHarness != "codex" || recovery.ImplementSession != "codex-session" {
+		t.Fatalf("Recovery context = %#v, %t; want recorded Harness and session", recovery, ok)
+	}
+}
+
 func TestPublicationRecoveryUsesPredecessorApproveVerdict(t *testing.T) {
 	for _, activity := range []runrecord.Activity{runrecord.Committing, runrecord.Pushing, runrecord.Publishing} {
 		t.Run(string(activity), func(t *testing.T) {

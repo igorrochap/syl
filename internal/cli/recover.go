@@ -256,7 +256,8 @@ func recoveryOptionsFromRecord(record runrecord.Record) (*orchestration.Recovery
 	}
 	recovery := &orchestration.RecoveryOptions{
 		Predecessor: filepath.Base(record.Directory), Iteration: record.State.Iteration,
-		Activity: recordedActivity, ImplementSession: implementSession.SessionID, Branch: record.Metadata.Branch,
+		Activity: recordedActivity, ImplementSession: implementSession.SessionID,
+		ImplementHarness: record.Metadata.ImplementerHarness, Branch: record.Metadata.Branch,
 		BranchPoint: record.Metadata.BranchPoint,
 	}
 	var hasApprovedPublicationVerdict bool

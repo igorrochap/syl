@@ -2,7 +2,10 @@ package orchestration
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +13,7 @@ import (
 	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
+	"github.com/igorrochap/syl/internal/verdict"
 )
 
 func TestAnswerRecoveryQuestionUsesQuestionHandler(t *testing.T) {
@@ -42,6 +46,40 @@ func TestRecoveryReviewStartsFreshReviewerSession(t *testing.T) {
 	}
 }
 
+func TestReviewRecoveryNextIterationDoesNotCallImplementerTurnInterrupted(t *testing.T) {
+	params := implementIterationsParams{
+		ticket: tracker.Ticket{Number: 42},
+		recovery: &RecoveryOptions{
+			Iteration: 2, Activity: runrecord.Reviewing, ImplementSession: "implement-2",
+		},
+	}
+	got := implementTurnPrompt(params, implementTurnParams{iteration: 3, recoverySessionTurn: true})
+	if strings.Contains(got, "previous implementer turn was interrupted") {
+		t.Fatalf("next-iteration prompt = %q, want no interrupted implementer instructions", got)
+	}
+}
+
+func TestOrdinaryStalledResumeFailureDoesNotStartFreshSession(t *testing.T) {
+	stall := &harness.SessionStalledError{SessionID: "implement-session", Limit: harness.NoProgressLimit}
+	implementer := &scriptedConversationAdapter{
+		resumes: [][]harness.Event{
+			{{Type: harness.EventSession, SessionID: "implement-session"}, {Type: harness.EventAssistantText, Text: "First resume stalled."}},
+			{{Type: harness.EventSession, SessionID: "implement-session"}, {Type: harness.EventAssistantText, Text: "Second resume stalled."}},
+		},
+		resumeWaitErrors: []error{stall, stall},
+	}
+	_, err := runImplementRoleWithResumeFallback(context.Background(), implementer, implementExecutionOptions{
+		request: harness.Request{Prompt: "Continue the implementation."}, initialSessionID: "implement-session",
+		output: io.Discard, mode: ParsedHarnessOutput,
+	})
+	if err == nil || !strings.Contains(err.Error(), "resume stalled implementer session") {
+		t.Fatalf("resume error = %v, want stalled resume failure", err)
+	}
+	if implementer.runCalls != 0 || len(implementer.resumeCalls) != 2 {
+		t.Fatalf("implementer calls = (%d runs, %d resumes), want no fresh run after two stalled resumes", implementer.runCalls, len(implementer.resumeCalls))
+	}
+}
+
 func TestReviewQuestionAnswerIsSentWhenReviewerResumes(t *testing.T) {
 	params := implementIterationsParams{
 		ticket:        tracker.Ticket{Number: 42},
@@ -56,5 +94,200 @@ func TestReviewQuestionAnswerIsSentWhenReviewerResumes(t *testing.T) {
 	}
 	if options.request.Completion != harness.CompletionReviewVerdict {
 		t.Fatalf("review completion = %q, want review verdict", options.request.Completion)
+	}
+}
+
+func TestRecoveryStartsFreshClaudeSessionWhenHarnessChanged(t *testing.T) {
+	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{implementerTurn("fresh-claude")}}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 1, claude: true, implementer: implementer, verdicts: []string{approveVerdict},
+		gateResults: passingGates(1),
+		recovery:    &RecoveryOptions{Iteration: 1, Activity: runrecord.Implementing, ImplementSession: "codex-session", ImplementHarness: "codex"},
+		onWorkRoot:  recoverySeedWorkRoot(t),
+	})
+	if outcome.err != nil || outcome.final.Status != verdict.Approve {
+		t.Fatalf("Recovery result = (%q, %v), want approve", outcome.final.Status, outcome.err)
+	}
+	if len(implementer.resumeCalls) != 0 || implementer.runCalls != 1 {
+		t.Fatalf("implementer calls = (%d runs, %d resumes), want one fresh session and no resume", implementer.runCalls, len(implementer.resumeCalls))
+	}
+	request := implementer.runRequests[0]
+	assertContainsAll(t, request.Prompt, rolloverTicket.Title, rolloverTicket.Body, "current diff content")
+	assertContainsAll(t, outcome.output, "starts a fresh implementer session", "configured implementer Harness is \"claude\"")
+}
+
+func TestRecoveryResumesSameHarnessWithCurrentModelAndEffort(t *testing.T) {
+	implementer := &scriptedConversationAdapter{resumes: [][]harness.Event{implementerTurn("resumed-session")}}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 1, implementer: implementer, verdicts: []string{approveVerdict}, gateResults: passingGates(1),
+		model: "gpt-new", effort: "low",
+		recovery: &RecoveryOptions{Iteration: 1, Activity: runrecord.Implementing, ImplementSession: "codex-session", ImplementHarness: "codex"},
+	})
+	if outcome.err != nil || outcome.final.Status != verdict.Approve {
+		t.Fatalf("Recovery result = (%q, %v), want approve", outcome.final.Status, outcome.err)
+	}
+	if implementer.runCalls != 0 || len(implementer.resumeCalls) != 1 || implementer.resumeCalls[0].sessionID != "codex-session" {
+		t.Fatalf("implementer calls = (%d runs, %#v resumes), want old session resumed", implementer.runCalls, implementer.resumeCalls)
+	}
+	if got := implementer.resumeCalls[0]; got.model != "gpt-new" || got.effort != "low" {
+		t.Fatalf("resume model/effort = (%q, %q), want current Role config", got.model, got.effort)
+	}
+	if !strings.Contains(outcome.output, "resumed implementer session codex-session") {
+		t.Fatalf("terminal output = %q, want resumed-session path", outcome.output)
+	}
+}
+
+func TestRecoveryFallsBackToSeededFreshSessionWhenResumeFails(t *testing.T) {
+	implementer := &scriptedConversationAdapter{
+		runs:              [][]harness.Event{implementerTurn("fresh-after-error")},
+		resumes:           [][]harness.Event{{}},
+		resumeStartErrors: []error{errors.New("session unavailable")},
+	}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 1, implementer: implementer, verdicts: []string{approveVerdict}, gateResults: passingGates(1),
+		recovery: &RecoveryOptions{
+			Iteration: 1, Activity: runrecord.Implementing, ImplementSession: "codex-session", ImplementHarness: "codex",
+			Findings: []verdict.Finding{{Kind: verdict.Blocking, Location: "worker.go", Issue: "carry this finding"}},
+		},
+		onWorkRoot: recoverySeedWorkRoot(t),
+	})
+	if outcome.err != nil || outcome.final.Status != verdict.Approve {
+		t.Fatalf("Recovery result = (%q, %v), want approve in the same Run", outcome.final.Status, outcome.err)
+	}
+	if implementer.runCalls != 1 || len(implementer.resumeCalls) != 1 {
+		t.Fatalf("implementer calls = (%d runs, %d resumes), want one failed resume then one fresh session", implementer.runCalls, len(implementer.resumeCalls))
+	}
+	assertContainsAll(t, implementer.runRequests[0].Prompt, rolloverTicket.Title, rolloverTicket.Body, "carry this finding", "current diff content")
+	assertContainsAll(t, outcome.output, "fresh implementer session", "resume failed:", "session unavailable")
+}
+
+func TestRecoveryFallsBackWhenResumedStreamFails(t *testing.T) {
+	implementer := &scriptedConversationAdapter{
+		runs:             [][]harness.Event{implementerTurn("fresh-after-stream-error")},
+		resumes:          [][]harness.Event{implementerTurn("codex-session")},
+		resumeWaitErrors: []error{errors.New("session no longer exists")},
+	}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 1, implementer: implementer, verdicts: []string{approveVerdict}, gateResults: passingGates(1),
+		recovery:   &RecoveryOptions{Iteration: 1, Activity: runrecord.Implementing, ImplementSession: "codex-session", ImplementHarness: "codex"},
+		onWorkRoot: recoverySeedWorkRoot(t),
+	})
+	if outcome.err != nil || outcome.final.Status != verdict.Approve {
+		t.Fatalf("Recovery result = (%q, %v), want approve after asynchronous resume failure", outcome.final.Status, outcome.err)
+	}
+	if implementer.runCalls != 1 || len(implementer.resumeCalls) != 1 {
+		t.Fatalf("implementer calls = (%d runs, %d resumes), want fresh fallback after stream failure", implementer.runCalls, len(implementer.resumeCalls))
+	}
+	assertContainsAll(t, implementer.runRequests[0].Prompt, "current diff content", rolloverTicket.Body)
+	assertContainsAll(t, outcome.output, "fresh implementer session", "session no longer exists")
+}
+
+func TestRecoveryFallsBackWhenStalledResumeRecoveryFails(t *testing.T) {
+	firstStall := &harness.SessionStalledError{
+		SessionID: "codex-session", Limit: harness.NoProgressLimit, StateSummary: "predecessor resume stalled",
+	}
+	secondStall := &harness.SessionStalledError{
+		SessionID: "codex-session", Limit: harness.NoProgressLimit, StateSummary: "stalled-session retry failed",
+	}
+	implementer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{implementerTurn("fresh-after-stalled-resume")},
+		resumes: [][]harness.Event{
+			implementerTurn("codex-session"),
+			implementerTurn("codex-session"),
+		},
+		resumeWaitErrors: []error{firstStall, secondStall},
+	}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 1, implementer: implementer, verdicts: []string{approveVerdict}, gateResults: passingGates(1),
+		recovery:   &RecoveryOptions{Iteration: 1, Activity: runrecord.Implementing, ImplementSession: "codex-session", ImplementHarness: "codex"},
+		onWorkRoot: recoverySeedWorkRoot(t),
+	})
+	if outcome.err != nil || outcome.final.Status != verdict.Approve {
+		t.Fatalf("Recovery result = (%q, %v), want approve after stalled-session fallback", outcome.final.Status, outcome.err)
+	}
+	if implementer.runCalls != 1 || len(implementer.resumeCalls) != 2 {
+		t.Fatalf("implementer calls = (%d runs, %d resumes), want two stalled resumes then one fresh run", implementer.runCalls, len(implementer.resumeCalls))
+	}
+	assertContainsAll(t, implementer.runRequests[0].Prompt, rolloverTicket.Title, rolloverTicket.Body, "current diff content")
+	assertContainsAll(t, outcome.output, "fresh implementer session", "stalled-session retry failed")
+}
+
+func TestRecoveryWithoutRecordedSessionStartsSeededFreshSession(t *testing.T) {
+	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{implementerTurn("fresh-without-predecessor-session")}}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 1, implementer: implementer, verdicts: []string{approveVerdict}, gateResults: passingGates(1),
+		recovery:   &RecoveryOptions{Iteration: 1, Activity: runrecord.Implementing, ImplementHarness: "codex"},
+		onWorkRoot: recoverySeedWorkRoot(t),
+	})
+	if outcome.err != nil || outcome.final.Status != verdict.Approve {
+		t.Fatalf("Recovery result = (%q, %v), want approve", outcome.final.Status, outcome.err)
+	}
+	if len(implementer.resumeCalls) != 0 || implementer.runCalls != 1 {
+		t.Fatalf("implementer calls = (%d runs, %d resumes), want fresh session without resume", implementer.runCalls, len(implementer.resumeCalls))
+	}
+	assertContainsAll(t, outcome.output, "fresh implementer session", "no recorded implementer session ID")
+	assertContainsAll(t, implementer.runRequests[0].Prompt, "current diff content", rolloverTicket.Body)
+}
+
+func TestRecoveryAfterReviewUsesCurrentHarnessOnNextIteration(t *testing.T) {
+	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{implementerTurn("fresh-claude")}}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 2, claude: true, implementer: implementer,
+		verdicts: []string{reviseVerdict, approveVerdict}, gateResults: passingGates(2),
+		recovery:   &RecoveryOptions{Iteration: 1, Activity: runrecord.Reviewing, ImplementSession: "codex-session", ImplementHarness: "codex"},
+		onWorkRoot: recoverySeedWorkRoot(t),
+	})
+	if outcome.err != nil || outcome.final.Status != verdict.Approve {
+		t.Fatalf("Recovery result = (%q, %v), want approve", outcome.final.Status, outcome.err)
+	}
+	if len(implementer.resumeCalls) != 0 || implementer.runCalls != 1 {
+		t.Fatalf("implementer calls = (%d runs, %d resumes), want fresh Claude turn after Recovery review", implementer.runCalls, len(implementer.resumeCalls))
+	}
+	assertContainsAll(t, implementer.runRequests[0].Prompt, rolloverTicket.Title, rolloverTicket.Body, "worker.go")
+	assertContainsAll(t, outcome.output, "configured implementer Harness is \"claude\"")
+}
+
+func TestRecoveryGateAttemptsResumeOnlyTheFirstRecoverySession(t *testing.T) {
+	red := GateExecution{ExitStatus: 1, Output: qualitySummary("FAIL")}
+	for _, test := range []struct {
+		name        string
+		claude      bool
+		wantRuns    int
+		wantResumes []string
+	}{
+		{name: "same Harness", wantResumes: []string{"codex-session", "codex-session"}},
+		{name: "changed Harness", claude: true, wantRuns: 1, wantResumes: []string{"fresh-claude"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			implementer := &scriptedConversationAdapter{
+				runs:    [][]harness.Event{implementerTurn("fresh-claude")},
+				resumes: [][]harness.Event{implementerTurn("codex-session"), implementerTurn("codex-session")},
+			}
+			outcome := runRolloverScenario(t, rolloverScenario{
+				maxIterations: 1, maxGateAttempts: 4, claude: test.claude, implementer: implementer,
+				verdicts: []string{approveVerdict}, gateResults: []GateExecution{red, red, {Output: qualitySummary("PASS")}},
+				recovery: &RecoveryOptions{Iteration: 1, Activity: runrecord.Gating, GateAttempt: 1, ImplementSession: "codex-session", ImplementHarness: "codex"},
+			})
+			if outcome.err != nil || outcome.final.Status != verdict.Approve {
+				t.Fatalf("Recovery result = (%q, %v), want approve", outcome.final.Status, outcome.err)
+			}
+			if implementer.runCalls != test.wantRuns || len(implementer.resumeCalls) != len(test.wantResumes) {
+				t.Fatalf("implementer calls = (%d runs, %#v resumes), want %d runs and %d resumes", implementer.runCalls, implementer.resumeCalls, test.wantRuns, len(test.wantResumes))
+			}
+			for index, want := range test.wantResumes {
+				if got := implementer.resumeCalls[index].sessionID; got != want {
+					t.Errorf("resume %d session = %q, want %q", index+1, got, want)
+				}
+			}
+		})
+	}
+}
+
+func recoverySeedWorkRoot(t *testing.T) func(string) {
+	t.Helper()
+	return func(root string) {
+		if err := os.WriteFile(filepath.Join(root, "recovery-seed.txt"), []byte("current diff content\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
