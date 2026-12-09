@@ -48,12 +48,22 @@ type implementSummary struct {
 type RecoveryOptions struct {
 	Predecessor      string
 	Iteration        int
+	Activity         runrecord.Activity
+	GateAttempt      int
+	Question         string
+	QuestionRole     string
+	QuestionAnswer   string
 	ImplementSession string
 	ReviewerSession  string
 	Branch           string
 	BranchPoint      string
 	Findings         []verdict.Finding
 }
+
+const (
+	implementRole = "implement"
+	reviewRole    = "review"
+)
 
 type ImplementOptions struct {
 	OriginRoot           string
@@ -290,6 +300,9 @@ func prepareImplementRun(ctx context.Context, options ImplementOptions, originGi
 	}
 	if options.Recovery != nil {
 		setup := implementSetup{git: options.Git, branch: options.Recovery.Branch, branchPoint: options.Recovery.BranchPoint}
+		if options.Recovery.Activity == runrecord.Preparing {
+			return prepareAndInitializeImplementWorktree(ctx, options, setup)
+		}
 		return initializeImplementRun(options, setup)
 	}
 	preparationSpan, err := startUnrecordedActivitySpan(
@@ -344,6 +357,10 @@ func prepareImplementRunWithWorktree(
 	if err != nil {
 		return implementRunState{}, err
 	}
+	return prepareAndInitializeImplementWorktree(ctx, options, setup)
+}
+
+func prepareAndInitializeImplementWorktree(ctx context.Context, options ImplementOptions, setup implementSetup) (implementRunState, error) {
 	preparation, setupOutput, err := prepareImplementWorktree(ctx, options)
 	if err != nil {
 		return implementRunState{}, err
@@ -664,48 +681,26 @@ func runImplementIterations(
 		iterations = iteration
 		mode := harnessOutputMode(params.verbose, params.raw)
 		iterationStartedAt := spanNow(params.clock)
-		gateCycle, err := runImplementerGateCycle(ctx, params, implementGateCycleParams{
+		cycle := implementGateCycleParams{
 			iteration: iteration, findings: findings, previousSession: previousImplementerSession,
-			rolloverSeedPath: rolloverSeedPath, usageStartedAt: iterationStartedAt, mode: mode,
-		}, &branchGate)
+			previousReviewerSession: previousReviewerSession, rolloverSeedPath: rolloverSeedPath,
+			usageStartedAt: iterationStartedAt, mode: mode,
+		}
+		iterationResult, err := runOneImplementIteration(ctx, params, cycle, &branchGate)
 		if err != nil {
 			return 0, verdict.Verdict{}, nil, publicationGateVerification{}, err
 		}
-		previousImplementerSession = gateCycle.previousSession
-		gateVerification = gateCycle.gateVerification
-		if gateCycle.exhausted {
+		previousImplementerSession = iterationResult.gateCycle.previousSession
+		gateVerification = iterationResult.gateCycle.gateVerification
+		if iterationResult.gateCycle.exhausted {
 			return iterations, verdict.Verdict{}, nil, gateVerification, nil
 		}
-		diffPath, protectedPaths, err := prepareIterationReviewDiff(ctx, params, iteration)
-		if err != nil {
-			return 0, verdict.Verdict{}, nil, publicationGateVerification{}, err
-		}
-
-		reviewResult, err := runImplementReview(ctx, params, implementReviewParams{
-			iteration:               iteration,
-			findings:                findings,
-			previousReviewerSession: previousReviewerSession,
-			diffPath:                diffPath,
-			protectedPaths:          protectedPaths,
-			gateResultPath:          gateCycle.gateResultPath,
-			implementerFeedPaths:    gateCycle.implementerFeedPaths,
-			mode:                    mode,
-		})
-		if err != nil {
-			return 0, verdict.Verdict{}, nil, publicationGateVerification{}, err
-		}
-		final = reviewResult.Verdict
-		renderer := ui.NewWithCompactTranscript(params.output, ui.DetectCaps(params.output), params.transcript)
-		if err := renderer.ReviewVerdict(ui.ReviewVerdict{
-			Status: string(final.Status), Summary: final.Summary, Findings: toUIFindings(final.Findings),
-		}); err != nil {
-			return 0, verdict.Verdict{}, nil, publicationGateVerification{}, fmt.Errorf("write review verdict: %w", err)
-		}
+		final = iterationResult.review.Verdict
 		if processApproval(params, iteration, final) {
 			break
 		}
 		findings = final.Findings
-		previousReviewerSession = lastUsableSessionID(reviewResult.SessionIDs)
+		previousReviewerSession = lastUsableSessionID(iterationResult.review.SessionIDs)
 		if !rollsOverAtBoundary(params, iteration) {
 			continue
 		}
@@ -720,11 +715,142 @@ func runImplementIterations(
 	return iterations, final, nitFindings(final), gateVerification, nil
 }
 
+type implementIterationResult struct {
+	gateCycle implementGateCycleResult
+	review    ReviewExecution
+}
+
+func runOneImplementIteration(
+	ctx context.Context,
+	params implementIterationsParams,
+	cycle implementGateCycleParams,
+	branchGate *branchGateSource,
+) (implementIterationResult, error) {
+	answer, err := answerRecoveryQuestion(ctx, params, cycle.iteration)
+	if err != nil {
+		return implementIterationResult{}, err
+	}
+	if params.recovery != nil {
+		recovery := *params.recovery
+		recovery.QuestionAnswer = answer
+		params.recovery = &recovery
+	}
+	gateCycle := implementGateCycleResult{previousSession: cycle.previousSession}
+	if !isRecoveryReviewTurn(params, cycle.iteration) {
+		gateCycle, err = runRecoveryGateOrImplementCycle(ctx, params, cycle, branchGate)
+		if err != nil || gateCycle.exhausted {
+			return implementIterationResult{gateCycle: gateCycle}, err
+		}
+	}
+	reviewResult, err := runIterationReview(ctx, params, cycle, gateCycle)
+	if err != nil {
+		return implementIterationResult{}, err
+	}
+	renderer := ui.NewWithCompactTranscript(params.output, ui.DetectCaps(params.output), params.transcript)
+	if err := renderer.ReviewVerdict(ui.ReviewVerdict{
+		Status: string(reviewResult.Verdict.Status), Summary: reviewResult.Verdict.Summary,
+		Findings: toUIFindings(reviewResult.Verdict.Findings),
+	}); err != nil {
+		return implementIterationResult{}, fmt.Errorf("write review verdict: %w", err)
+	}
+	return implementIterationResult{gateCycle: gateCycle, review: reviewResult}, nil
+}
+
+func runIterationReview(
+	ctx context.Context,
+	params implementIterationsParams,
+	cycle implementGateCycleParams,
+	gateCycle implementGateCycleResult,
+) (ReviewExecution, error) {
+	diffPath, protectedPaths, err := prepareIterationReviewDiff(ctx, params, cycle.iteration)
+	if err != nil {
+		return ReviewExecution{}, err
+	}
+	return runImplementReview(ctx, params, implementReviewParams{
+		iteration:               cycle.iteration,
+		findings:                cycle.findings,
+		previousReviewerSession: recoveryReviewerSession(params, cycle.iteration, cycle.previousReviewerSession),
+		diffPath:                diffPath,
+		protectedPaths:          protectedPaths,
+		gateResultPath:          gateCycle.gateResultPath,
+		implementerFeedPaths:    gateCycle.implementerFeedPaths,
+		mode:                    cycle.mode,
+	})
+}
+
+func answerRecoveryQuestion(ctx context.Context, params implementIterationsParams, iteration int) (string, error) {
+	if params.recovery == nil || params.recovery.Question == "" || iteration != params.recovery.Iteration {
+		return "", nil
+	}
+	answer, err := params.questions.handle(
+		ctx, questionRole(params.recovery.QuestionRole), params.recovery.Question,
+		questionPresentationFor(harnessOutputMode(params.verbose, params.raw)),
+	)
+	if err != nil {
+		return "", err
+	}
+	return answer, nil
+}
+
 func recoveryReviewContext(recovery *RecoveryOptions) ([]verdict.Finding, string) {
 	if recovery == nil {
 		return nil, ""
 	}
 	return recovery.Findings, recovery.ReviewerSession
+}
+
+func recoveryReviewerSession(params implementIterationsParams, iteration int, fallback string) string {
+	if isRecoveryActivity(params, iteration, runrecord.Reviewing) {
+		return ""
+	}
+	return fallback
+}
+
+func isRecoveryActivity(params implementIterationsParams, iteration int, activity runrecord.Activity) bool {
+	return params.recovery != nil && params.recovery.Iteration == iteration && params.recovery.Activity == activity
+}
+
+func isRecoveryReviewTurn(params implementIterationsParams, iteration int) bool {
+	return isRecoveryActivity(params, iteration, runrecord.Reviewing) ||
+		isRecoveryReviewerQuestion(params, iteration)
+}
+
+func isRecoveryReviewerQuestion(params implementIterationsParams, iteration int) bool {
+	return params.recovery != nil && params.recovery.Iteration == iteration &&
+		params.recovery.Question != "" && params.recovery.QuestionRole == reviewRole
+}
+
+func isInterruptedRecovery(params implementIterationsParams, iteration int) bool {
+	return isRecoveryTurn(params, iteration) && !isRecoveryActivity(params, iteration, runrecord.Preparing)
+}
+
+func runRecoveryGateOrImplementCycle(
+	ctx context.Context,
+	params implementIterationsParams,
+	cycle implementGateCycleParams,
+	branchGate *branchGateSource,
+) (implementGateCycleResult, error) {
+	if !isRecoveryActivity(params, cycle.iteration, runrecord.Gating) {
+		return runImplementerGateCycle(ctx, params, cycle, branchGate)
+	}
+	if err := resolveBranchGate(ctx, params, branchGate); err != nil {
+		return implementGateCycleResult{}, err
+	}
+	if !branchGate.script.loaded {
+		return implementGateCycleResult{previousSession: cycle.previousSession}, nil
+	}
+	attempt := params.recovery.GateAttempt + 1
+	feedback, path, green, err := recordGateAttempt(ctx, params, cycle.iteration, attempt, gateScriptPath(branchGate.script))
+	if err != nil {
+		return implementGateCycleResult{}, err
+	}
+	cycle.previousGateAttempts = params.recovery.GateAttempt
+	cycle.previousGateAttemptResult = &implementGateTurnResult{
+		previousSession: cycle.previousSession, gateResultPath: path, gateFeedback: feedback,
+		gatePresent: true, green: green,
+		gateVerification: publicationGateVerification{ran: true, feedback: feedback},
+	}
+	return runImplementerGateCycle(ctx, params, cycle, branchGate)
 }
 
 func initialImplementIteration(params implementIterationsParams) (int, int, string) {
@@ -767,12 +893,15 @@ type branchGateSource struct {
 }
 
 type implementGateCycleParams struct {
-	iteration        int
-	findings         []verdict.Finding
-	previousSession  string
-	rolloverSeedPath string
-	usageStartedAt   time.Time
-	mode             HarnessOutputMode
+	iteration                 int
+	findings                  []verdict.Finding
+	previousSession           string
+	previousReviewerSession   string
+	rolloverSeedPath          string
+	usageStartedAt            time.Time
+	mode                      HarnessOutputMode
+	previousGateAttempts      int
+	previousGateAttemptResult *implementGateTurnResult
 }
 
 type implementGateCycleResult struct {
@@ -799,14 +928,21 @@ func runImplementerGateCycle(
 	cycle implementGateCycleParams,
 	branchGate *branchGateSource,
 ) (implementGateCycleResult, error) {
-	iteration := cycle.iteration
 	result := implementGateCycleResult{previousSession: cycle.previousSession}
-	gateAttempts := 0
+	gateAttempts := cycle.previousGateAttempts
 	var previousGateAttemptFeedback *gateAttemptFeedback
+	firstGateResult := cycle.previousGateAttemptResult
 	for {
-		turnResult, err := runImplementerGateTurn(ctx, params, cycle, result.previousSession, previousGateAttemptFeedback, gateAttempts+1, branchGate)
-		if err != nil {
-			return implementGateCycleResult{}, err
+		turnResult := implementGateTurnResult{}
+		if firstGateResult != nil {
+			turnResult = *firstGateResult
+			firstGateResult = nil
+		} else {
+			var err error
+			turnResult, err = runImplementerGateTurn(ctx, params, cycle, result.previousSession, previousGateAttemptFeedback, gateAttempts+1, branchGate)
+			if err != nil {
+				return implementGateCycleResult{}, err
+			}
 		}
 		result.previousSession = turnResult.previousSession
 		result.gateResultPath = turnResult.gateResultPath
@@ -818,13 +954,20 @@ func runImplementerGateCycle(
 			return result, nil
 		}
 		gateAttempts++
-		if gateAttempts >= params.projectConfig.Loop.MaxGateAttempts {
-			params.runState.setExhaustionReason(fmt.Sprintf("Gate attempt limit (%d) in iteration %d", gateAttempts, iteration))
+		if gateAttemptLimitReached(params, cycle.iteration, gateAttempts) {
 			result.exhausted = true
 			return result, nil
 		}
 		previousGateAttemptFeedback = &turnResult.gateFeedback
 	}
+}
+
+func gateAttemptLimitReached(params implementIterationsParams, iteration, attempts int) bool {
+	if attempts < params.projectConfig.Loop.MaxGateAttempts {
+		return false
+	}
+	params.runState.setExhaustionReason(fmt.Sprintf("Gate attempt limit (%d) in iteration %d", attempts, iteration))
+	return true
 }
 
 func runImplementerGateTurn(
@@ -919,36 +1062,7 @@ func runImplementReview(ctx context.Context, params implementIterationsParams, r
 		additionalContext:    params.reviewContext,
 		implementerFeedPaths: reviewParams.implementerFeedPaths,
 	}
-	reviewPrompt := composeReviewPrompt(
-		"#"+strconv.Itoa(params.ticket.Number), &params.ticket, params.branchPoint, promptContext,
-	)
-	if reviewParams.iteration > 1 {
-		carryoverContext := promptContext
-		carryoverContext.additionalContext = ""
-		reviewPrompt += "\n\n" + composeReviewCarryoverPrompt(carryoverContext)
-	}
-	reviewPrompt = appendProtectedPaths(reviewPrompt, reviewParams.protectedPaths)
-	reviewPrompt = appendGateResultPath(reviewPrompt, reviewParams.gateResultPath)
-	reviewRequest := harness.Request{
-		Completion:  harness.CompletionReviewVerdict,
-		Model:       params.projectConfig.Roles.Review.Model,
-		Effort:      params.projectConfig.Roles.Review.Effort,
-		Prompt:      reviewPrompt,
-		MCP:         params.projectConfig.Roles.Review.MCP,
-		SandboxMode: params.projectConfig.Roles.Review.SandboxMode,
-	}
-	reviewOptions := reviewResumeOptions{
-		sessionID: reviewParams.previousReviewerSession,
-		request:   reviewRequest,
-		output:    params.output,
-		mode:      reviewParams.mode,
-		questions: params.questions,
-	}
-	if reviewParams.previousReviewerSession != "" {
-		resumePrompt := composeResumedReviewCarryoverPrompt(promptContext)
-		resumePrompt = appendProtectedPaths(resumePrompt, reviewParams.protectedPaths)
-		reviewOptions.resumePrompt = appendGateResultPath(resumePrompt, reviewParams.gateResultPath)
-	}
+	reviewOptions := buildReviewExecutionOptions(params, reviewParams, promptContext)
 	span, err := startActivitySpan(
 		params.runState, params.output, reviewParams.mode, params.clock,
 		reviewParams.iteration, runrecord.Reviewing, label, params.transcript,
@@ -991,6 +1105,45 @@ func runImplementReview(ctx context.Context, params implementIterationsParams, r
 	return recordReviewSessions(params.recorder, reviewParams.iteration, reviewResult)
 }
 
+func buildReviewExecutionOptions(
+	params implementIterationsParams,
+	reviewParams implementReviewParams,
+	promptContext reviewPromptContext,
+) reviewResumeOptions {
+	reviewPrompt := composeReviewPrompt(
+		"#"+strconv.Itoa(params.ticket.Number), &params.ticket, params.branchPoint, promptContext,
+	)
+	if reviewParams.iteration > 1 {
+		carryoverContext := promptContext
+		carryoverContext.additionalContext = ""
+		reviewPrompt += "\n\n" + composeReviewCarryoverPrompt(carryoverContext)
+	}
+	reviewPrompt = appendProtectedPaths(reviewPrompt, reviewParams.protectedPaths)
+	reviewPrompt = appendGateResultPath(reviewPrompt, reviewParams.gateResultPath)
+	options := reviewResumeOptions{
+		sessionID: reviewParams.previousReviewerSession,
+		request: harness.Request{
+			Completion:  harness.CompletionReviewVerdict,
+			Model:       params.projectConfig.Roles.Review.Model,
+			Effort:      params.projectConfig.Roles.Review.Effort,
+			Prompt:      reviewPrompt,
+			MCP:         params.projectConfig.Roles.Review.MCP,
+			SandboxMode: params.projectConfig.Roles.Review.SandboxMode,
+		},
+		output: params.output, mode: reviewParams.mode, questions: params.questions,
+	}
+	if options.sessionID == "" {
+		return options
+	}
+	resumePrompt := composeResumedReviewCarryoverPrompt(promptContext)
+	if params.recovery != nil && params.recovery.QuestionAnswer != "" && params.recovery.QuestionRole == reviewRole {
+		resumePrompt += "\n\nAnswer to your pending question: " + params.recovery.QuestionAnswer
+	}
+	resumePrompt = appendProtectedPaths(resumePrompt, reviewParams.protectedPaths)
+	options.resumePrompt = appendGateResultPath(resumePrompt, reviewParams.gateResultPath)
+	return options
+}
+
 func recordImplementReviewFailure(
 	ctx context.Context,
 	params implementIterationsParams,
@@ -1023,7 +1176,7 @@ func recordImplementReviewFailure(
 }
 
 func recordReviewSessions(recorder RunRecorder, iteration int, review ReviewExecution) (ReviewExecution, error) {
-	if err := recorder.RecordSessions(iteration, "review", review.SessionIDs); err != nil {
+	if err := recorder.RecordSessions(iteration, reviewRole, review.SessionIDs); err != nil {
 		return ReviewExecution{}, fmt.Errorf("record review sessions: %w", err)
 	}
 	return review, nil
@@ -1096,7 +1249,7 @@ func runImplementTurn(
 		mode:           turn.mode,
 		request:        implementerRequest(params, implementTurnPrompt(params, turn)),
 		sessionID:      turn.previousSession,
-		resumeOnly:     turn.gateAttemptFeedback != nil || isRecoveryTurn(params, turn.iteration),
+		resumeOnly:     turn.gateAttemptFeedback != nil || isInterruptedRecovery(params, turn.iteration),
 		usageStartedAt: turn.usageStartedAt,
 	})
 	if err != nil {
@@ -1186,8 +1339,11 @@ func implementTurnPrompt(params implementIterationsParams, turn implementTurnPar
 		return composeGateAttemptPrompt(params.ticket, options, formatGateAttemptFeedback(*turn.gateAttemptFeedback))
 	}
 	prompt := composeImplementPrompt(params.ticket, turn.findings, turn.iteration, options)
-	if isRecoveryTurn(params, turn.iteration) {
-		return "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress.\n\n" + prompt
+	if isInterruptedRecovery(params, turn.iteration) {
+		prompt = "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress.\n\n" + prompt
+		if params.recovery.QuestionAnswer != "" && params.recovery.QuestionRole == implementRole {
+			prompt += "\n\nAnswer to your pending question: " + params.recovery.QuestionAnswer
+		}
 	}
 	return prompt
 }
@@ -1211,7 +1367,7 @@ func implementUsage(
 ) usage.Entry {
 	return usage.CollectInvocation(usage.Invocation{
 		Iteration:  iteration,
-		Role:       "implement",
+		Role:       implementRole,
 		Harness:    string(params.projectConfig.Roles.Implement.Harness),
 		Model:      params.projectConfig.Roles.Implement.Model,
 		SessionIDs: execution.SessionIDs,
@@ -1233,7 +1389,7 @@ func recordSuccessfulImplementTurn(
 	); err != nil {
 		return err
 	}
-	if err := params.recorder.RecordSessions(turn.iteration, "implement", execution.SessionIDs); err != nil {
+	if err := params.recorder.RecordSessions(turn.iteration, implementRole, execution.SessionIDs); err != nil {
 		return fmt.Errorf("record implement sessions: %w", err)
 	}
 	if err := ensureHeadUnchanged(ctx, params.git, params.branchPoint); err != nil {
@@ -1351,7 +1507,7 @@ func runImplementRoleFrom(
 	var feed bytes.Buffer
 	visibleOutput := options.output
 	if options.mode != RawHarnessOutput {
-		visibleOutput = newLiveHarnessOutput(options.output, options.mode, "implement", options.span)
+		visibleOutput = newLiveHarnessOutput(options.output, options.mode, implementRole, options.span)
 	}
 	artifactOutput := newPlainHarnessOutput(&feed, options.mode)
 	result, err := runHarnessConversation(ctx, adapter, options.start, conversationOptions{
@@ -1360,7 +1516,7 @@ func runImplementRoleFrom(
 		artifact:   artifactOutput,
 		mode:       options.mode,
 		questions:  options.questions,
-		role:       "implement",
+		role:       implementRole,
 		sessionID:  options.initialSessionID,
 		childSpans: options.childSpans,
 	})
@@ -1430,7 +1586,7 @@ func recoverStalledImplementer(
 		artifact:   recoveryArtifact,
 		mode:       options.mode,
 		questions:  options.questions,
-		role:       "implement",
+		role:       implementRole,
 		sessionID:  sessionID,
 		childSpans: options.childSpans,
 	})
@@ -1486,10 +1642,10 @@ func recordFailedImplementTurn(recorder RunRecorder, iteration int, execution im
 	if err := recorder.RecordImplementTurn(iteration, execution.Feed, execution.Transcript); err != nil {
 		return err
 	}
-	if err := recorder.RecordFailure(iteration, "implement", failure.Error()); err != nil {
+	if err := recorder.RecordFailure(iteration, implementRole, failure.Error()); err != nil {
 		return err
 	}
-	return recorder.RecordSessions(iteration, "implement", execution.SessionIDs)
+	return recorder.RecordSessions(iteration, implementRole, execution.SessionIDs)
 }
 
 func appendImplementExecutions(first, next implementExecution) implementExecution {
