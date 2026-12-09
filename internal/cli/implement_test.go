@@ -2895,6 +2895,8 @@ type resumingLoopHarness struct {
 	resumeErr            error
 	resumeWaitErr        error
 	implementResumeHook  func(harness.Request) error
+	runHook              func(harness.Request) error
+	resumeHook           func(string, harness.Request) error
 }
 
 type resumeCall struct {
@@ -2903,6 +2905,11 @@ type resumeCall struct {
 }
 
 func (h *resumingLoopHarness) Run(_ context.Context, request harness.Request) (harness.Stream, error) {
+	if h.runHook != nil {
+		if err := h.runHook(request); err != nil {
+			return nil, err
+		}
+	}
 	h.requests = append(h.requests, request)
 	index := len(h.requests) - 1
 	if strings.Contains(request.Prompt, "/implement") || strings.Contains(request.Prompt, "/fix-review") {
@@ -2920,6 +2927,11 @@ func (h *resumingLoopHarness) Run(_ context.Context, request harness.Request) (h
 }
 
 func (h *resumingLoopHarness) Resume(_ context.Context, sessionID string, request harness.Request) (harness.Stream, error) {
+	if h.resumeHook != nil {
+		if err := h.resumeHook(sessionID, request); err != nil {
+			return nil, err
+		}
+	}
 	if strings.HasPrefix(request.Prompt, "/handoff ") {
 		// The handoff turn writes no handoff document here, so the next
 		// iteration keeps resuming the same implementer session.

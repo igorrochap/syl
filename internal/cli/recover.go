@@ -212,22 +212,7 @@ func selectedRecoveryCandidate(record runrecord.Record, search recoverySearch) (
 
 func recoveryCandidate(record runrecord.Record, search recoverySearch) (*orchestration.RecoveryOptions, string, error) {
 	predecessor := filepath.Base(record.Directory)
-	if !record.HasState {
-		return nil, "", fmt.Errorf("Run %s has no recorded status and cannot be recovered", predecessor)
-	}
-	if recoveryID := search.recoveredRuns[predecessor]; recoveryID != "" {
-		return nil, "", fmt.Errorf("Run %s already has Recovery %s; recover the Recovery instead", predecessor, recoveryID)
-	}
-	if record.Metadata.Kind != runrecord.Implement {
-		return nil, "", fmt.Errorf("Run %s is kind %s; re-run `syl review` for review Runs", predecessor, record.Metadata.Kind)
-	}
-	if err := eligibleRecoveryStatus(record, search); err != nil {
-		return nil, "", fmt.Errorf("Run %s: %w", predecessor, err)
-	}
-	if record.State.Iteration < 1 || lastRunActivity(record) != runrecord.Implementing {
-		return nil, "", fmt.Errorf("Run %s stopped outside an interrupted implement turn and cannot be recovered; use `syl implement` to start a new Run for this ticket", predecessor)
-	}
-	if err := checkRecoveryWorkRoot(search.ctx, record, search.git); err != nil {
+	if err := validateRecoveryCandidate(record, search, predecessor); err != nil {
 		return nil, "", err
 	}
 	recovery, ok := recoveryOptionsFromRecord(record)
@@ -237,23 +222,132 @@ func recoveryCandidate(record runrecord.Record, search recoverySearch) (*orchest
 	return recovery, record.Metadata.WorkRoot, nil
 }
 
+func validateRecoveryCandidate(record runrecord.Record, search recoverySearch, predecessor string) error {
+	if !record.HasState {
+		return fmt.Errorf("Run %s has no recorded status and cannot be recovered", predecessor)
+	}
+	if recoveryID := search.recoveredRuns[predecessor]; recoveryID != "" {
+		return fmt.Errorf("Run %s already has Recovery %s; recover the Recovery instead", predecessor, recoveryID)
+	}
+	if record.Metadata.Kind != runrecord.Implement {
+		return fmt.Errorf("Run %s is kind %s; re-run `syl review` for review Runs", predecessor, record.Metadata.Kind)
+	}
+	if err := eligibleRecoveryStatus(record, search); err != nil {
+		return fmt.Errorf("Run %s: %w", predecessor, err)
+	}
+	activity := lastRunActivity(record)
+	preparationInterrupted := activity == runrecord.Preparing && record.State.Iteration == 0
+	if (!preparationInterrupted && record.State.Iteration < 1) || !recoverableActivity(activity) {
+		return fmt.Errorf("Run %s stopped outside a recoverable loop Activity and cannot be recovered; use `syl implement` to start a new Run for this ticket", predecessor)
+	}
+	if err := checkRecoveryWorkRoot(search.ctx, record, search.git); err != nil {
+		return err
+	}
+	return nil
+}
+
 func recoveryOptionsFromRecord(record runrecord.Record) (*orchestration.RecoveryOptions, bool) {
-	implementSession, ok := recoverySession(record, implementRoleName, record.State.Iteration)
-	if !ok {
+	recordedActivity := lastRunActivity(record)
+	activity := recoveryRoleActivity(recordedActivity, record)
+	implementSession, hasImplementSession := recoverySession(record, implementRoleName, record.State.Iteration)
+	needsImplementSession := activity == runrecord.Implementing || activity == runrecord.Gating || activity == runrecord.Reviewing
+	if needsImplementSession && !hasImplementSession {
 		return nil, false
 	}
 	recovery := &orchestration.RecoveryOptions{
 		Predecessor: filepath.Base(record.Directory), Iteration: record.State.Iteration,
-		ImplementSession: implementSession.SessionID, Branch: record.Metadata.Branch,
+		Activity: recordedActivity, ImplementSession: implementSession.SessionID, Branch: record.Metadata.Branch,
 		BranchPoint: record.Metadata.BranchPoint,
 	}
-	if record.State.Iteration > 1 {
-		recovery.Findings = record.Verdicts[record.State.Iteration-1].Findings
-		if session, ok := recoverySession(record, reviewRoleName, record.State.Iteration-1); ok {
-			recovery.ReviewerSession = session.SessionID
+	if !recoveryQuestionFromRecord(record, recovery, recordedActivity, activity) {
+		return nil, false
+	}
+	if recovery.Activity == runrecord.Gating {
+		recovery.GateAttempt = lastGateAttempt(record, record.State.Iteration)
+	}
+	setRecoveryIterationContext(record, recovery, recordedActivity, activity)
+	return recovery, true
+}
+
+func setRecoveryIterationContext(
+	record runrecord.Record,
+	recovery *orchestration.RecoveryOptions,
+	recordedActivity, roleActivity runrecord.Activity,
+) {
+	if record.State.Iteration <= 1 {
+		return
+	}
+	recovery.Findings = record.Verdicts[record.State.Iteration-1].Findings
+	if recordedActivity == runrecord.AwaitingAnswer && roleActivity == runrecord.Reviewing {
+		return
+	}
+	if session, ok := recoverySession(record, reviewRoleName, record.State.Iteration-1); ok {
+		recovery.ReviewerSession = session.SessionID
+	}
+}
+
+func recoveryRoleActivity(activity runrecord.Activity, record runrecord.Record) runrecord.Activity {
+	if activity != runrecord.AwaitingAnswer {
+		return activity
+	}
+	return interruptedRoleActivity(record)
+}
+
+func recoveryQuestionFromRecord(
+	record runrecord.Record,
+	recovery *orchestration.RecoveryOptions,
+	recordedActivity, roleActivity runrecord.Activity,
+) bool {
+	if recordedActivity != runrecord.AwaitingAnswer {
+		return true
+	}
+	recovery.Question = record.State.Question
+	switch roleActivity {
+	case runrecord.Implementing:
+		recovery.QuestionRole = implementRoleName
+	case runrecord.Reviewing:
+		recovery.QuestionRole = reviewRoleName
+		session, ok := recoverySession(record, reviewRoleName, record.State.Iteration)
+		if !ok {
+			return false
+		}
+		recovery.ReviewerSession = session.SessionID
+	default:
+		return false
+	}
+	return recovery.Question != ""
+}
+
+func recoverableActivity(activity runrecord.Activity) bool {
+	switch activity {
+	case runrecord.Preparing, runrecord.Implementing, runrecord.Gating, runrecord.Reviewing, runrecord.AwaitingAnswer:
+		return true
+	default:
+		return false
+	}
+}
+
+func interruptedRoleActivity(record runrecord.Record) runrecord.Activity {
+	for index := len(record.Activities) - 1; index >= 0; index-- {
+		event := record.Activities[index]
+		if event.Type != runrecord.ActivityStart || event.Start == nil || event.Start.ParentSpanID != "" {
+			continue
+		}
+		if event.Start.Activity == runrecord.Implementing || event.Start.Activity == runrecord.Reviewing {
+			return event.Start.Activity
 		}
 	}
-	return recovery, true
+	return ""
+}
+
+func lastGateAttempt(record runrecord.Record, iteration int) int {
+	attempt := 0
+	for _, artifact := range record.Artifacts {
+		if artifact.Kind == runrecord.GateAttemptFile && artifact.Iteration == iteration && artifact.Attempt > attempt {
+			attempt = artifact.Attempt
+		}
+	}
+	return attempt
 }
 
 func eligibleRecoveryStatus(record runrecord.Record, search recoverySearch) error {
@@ -321,6 +415,9 @@ func matchesRecoveryTicket(record runrecord.Record, ticketRef string) bool {
 }
 
 func lastRunActivity(record runrecord.Record) runrecord.Activity {
+	if record.State.Activity != "" {
+		return record.State.Activity
+	}
 	for index := len(record.Activities) - 1; index >= 0; index-- {
 		if event := record.Activities[index]; event.Type == runrecord.ActivityStart && event.Start != nil && event.Start.ParentSpanID == "" {
 			return event.Start.Activity

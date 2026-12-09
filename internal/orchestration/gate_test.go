@@ -137,6 +137,66 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 	}
 }
 
+func TestRecoveryFromGatingRerunsGateBeforeImplementer(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		results []GateExecution
+		wantTry int
+	}{
+		{name: "gate passes", results: []GateExecution{{Output: qualitySummary("PASS")}}, wantTry: 2},
+		{name: "gate stays red", results: []GateExecution{{Output: qualitySummary("FAIL")}, {Output: qualitySummary("PASS")}}, wantTry: 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho branch-point gate\n", true)
+			recorder := newMemoryRunRecorder()
+			recorder.dir = t.TempDir()
+			activityRecorder := &activityLogRunRecorder{memoryRunRecorder: recorder, writer: runrecord.NewWriter(recorder.dir)}
+			implementer := gateImplementer(2)
+			reviewer := gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n")
+			gateRunner := &scriptedGateRunner{
+				t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint,
+				results: test.results, wantScript: "#!/bin/sh\necho branch-point gate\n",
+			}
+			state := newRunStateTracker(activityRecorder, runrecord.New(runrecord.Implement, "#263", 1, 2, testNow()))
+			recovery := &RecoveryOptions{
+				Predecessor: "predecessor", Iteration: 1, Activity: runrecord.Gating,
+				GateAttempt: 1, ImplementSession: "implement-1",
+			}
+			iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+				git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer,
+				reviewer: reviewer, projectConfig: gateTestConfig(2), ticket: tracker.Ticket{Number: 263},
+				branchPoint: branchPoint, recorder: activityRecorder, runState: state,
+				gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true, recovery: recovery,
+			})
+			if err != nil {
+				t.Fatalf("runImplementIterations() error = %v", err)
+			}
+			if iterations != 1 || final.Status != verdict.Approve {
+				t.Fatalf("result = (%d, %q), want iteration 1 approved", iterations, final.Status)
+			}
+			wantImplementTurns := 0
+			if test.wantTry == 3 {
+				wantImplementTurns = 1
+			}
+			if gateRunner.calls != len(test.results) || implementer.runCalls != 0 || len(implementer.resumeCalls) != wantImplementTurns {
+				t.Fatalf("Gate calls=%d, implement runs/resumes=%d/%d; want %d, 0/%d", gateRunner.calls, implementer.runCalls, len(implementer.resumeCalls), len(test.results), wantImplementTurns)
+			}
+			var attempts []int
+			for _, event := range activityRecorder.activities {
+				if event.Start != nil && event.Start.Activity == runrecord.Gating {
+					attempts = append(attempts, event.Start.Attempt)
+				}
+			}
+			if first := attempts[0]; first != 2 {
+				t.Fatalf("first Recovery Gate attempt = %d, want 2 (attempts %v)", first, attempts)
+			}
+			if test.wantTry == 3 && attempts[1] != 3 {
+				t.Fatalf("Gate attempts after red Recovery Gate = %v, want [2 3]", attempts)
+			}
+		})
+	}
+}
+
 func assertGateFailureTranscripts(
 	t *testing.T,
 	events []runrecord.ActivityEvent,
@@ -333,6 +393,89 @@ func TestImplementResetsGateAttemptNumberAfterGreen(t *testing.T) {
 	gateAttemptPrompt := implementer.resumeCalls[2].prompt
 	if !strings.Contains(gateAttemptPrompt, "iteration-02-gate-attempt-01.output.txt") || strings.Contains(gateAttemptPrompt, "file.go:1") {
 		t.Fatalf("iteration-two Gate attempt prompt = %q, want its Gate output and no prior reviewer finding", gateAttemptPrompt)
+	}
+}
+
+func TestRecoveryResetsGateAttemptNumberAfterGreen(t *testing.T) {
+	repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho gate\n", true)
+	recorder := newMemoryRunRecorder()
+	recorder.dir = t.TempDir()
+	implementer := gateImplementer(3)
+	reviewer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: "VERDICT: revise\nSUMMARY: Fix required\nFINDINGS:\n- [blocking] file.go:1 — fix it\n"},
+		}},
+		resumes: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
+		}},
+	}
+	gateRunner := &scriptedGateRunner{
+		t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint,
+		results: []GateExecution{
+			{ExitStatus: 0, Output: qualitySummary("PASS")},
+			{ExitStatus: 0, Output: qualitySummary("FAIL")},
+			{ExitStatus: 0, Output: qualitySummary("PASS")},
+		},
+	}
+	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
+		implementer: implementer, reviewer: reviewer, projectConfig: gateTestConfig(2),
+		ticket: tracker.Ticket{Number: 342}, branchPoint: branchPoint, recorder: recorder,
+		gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true,
+		recovery: &RecoveryOptions{Predecessor: "predecessor", Iteration: 1, Activity: runrecord.Gating, GateAttempt: 1, ImplementSession: "implement-1"},
+	})
+	if err != nil || iterations != 2 || final.Status != verdict.Approve {
+		t.Fatalf("runImplementIterations() = (%d, %q, %v), want two iterations ending in approve", iterations, final.Status, err)
+	}
+	if _, ok := recorder.files["iteration-02-gate-attempt-01.txt"]; !ok {
+		t.Fatalf("Gate attempt count did not reset after the green Recovery Gate: %#v", recorder.files)
+	}
+	if _, ok := recorder.files["iteration-02-gate-attempt-02.txt"]; !ok {
+		t.Fatalf("second iteration did not continue after its red Gate: %#v", recorder.files)
+	}
+}
+
+func TestReviewerQuestionRecoveryImplementsOnNextIteration(t *testing.T) {
+	repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho gate\n", true)
+	recorder := newMemoryRunRecorder()
+	recorder.dir = t.TempDir()
+	implementer := gateImplementer(1)
+	reviewer := &scriptedConversationAdapter{
+		resumes: [][]harness.Event{
+			{
+				{Type: harness.EventSession, SessionID: "review-1"},
+				{Type: harness.EventAssistantText, Text: "VERDICT: revise\nSUMMARY: Fix required\nFINDINGS:\n- [blocking] file.go:1 — fix it\n"},
+			},
+			{
+				{Type: harness.EventSession, SessionID: "review-1"},
+				{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
+			},
+		},
+	}
+	gateRunner := &scriptedGateRunner{
+		t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint,
+		results: []GateExecution{{ExitStatus: 0, Output: qualitySummary("PASS")}},
+	}
+	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer, reviewer: reviewer,
+		projectConfig: gateTestConfig(2), ticket: tracker.Ticket{Number: 342}, branchPoint: branchPoint,
+		recorder: recorder, gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true,
+		questions: NewQuestionHandler(strings.NewReader("Continue with the existing design.\n"), io.Discard, "#342", nil, nil),
+		recovery: &RecoveryOptions{
+			Iteration: 1, Activity: runrecord.AwaitingAnswer, Question: "Which design should I use?",
+			QuestionRole: reviewRole, ReviewerSession: "review-1",
+		},
+	})
+	if err != nil || iterations != 2 || final.Status != verdict.Approve {
+		t.Fatalf("runImplementIterations() = (%d, %q, %v), want two iterations ending in approve", iterations, final.Status, err)
+	}
+	if implementer.runCalls != 1 || gateRunner.calls != 1 || len(reviewer.resumeCalls) != 2 {
+		t.Fatalf("implement runs=%d, Gate calls=%d, reviewer resumes=%d; want 1, 1, 2", implementer.runCalls, gateRunner.calls, len(reviewer.resumeCalls))
+	}
+	if _, ok := recorder.files["iteration-02-gate-attempt-01.txt"]; !ok {
+		t.Fatalf("next iteration skipped implementation Gates: %#v", recorder.files)
 	}
 }
 
