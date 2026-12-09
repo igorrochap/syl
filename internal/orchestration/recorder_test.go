@@ -1701,6 +1701,148 @@ func TestRunImplementTreatsExistingPullRequestAsPublished(t *testing.T) {
 	}
 }
 
+type publicationRecoveryScenario struct {
+	name       string
+	activity   runrecord.Activity
+	head       string
+	remoteHead string
+	existingPR bool
+	wantCommit bool
+	wantPush   bool
+}
+
+func TestRunImplementRecoversPublicationWithoutRepeatingCompletedSteps(t *testing.T) {
+	const branch = "feat/add-resilient-workflow"
+	const head = "123456789"
+	const existingURL = "https://github.com/example/project/pull/23"
+	for _, test := range []publicationRecoveryScenario{
+		{name: "stopped committing", activity: runrecord.Committing, wantCommit: true, wantPush: true},
+		{name: "stopped pushing after commit", activity: runrecord.Pushing, head: head, wantPush: true},
+		{name: "stopped publishing after push", activity: runrecord.Publishing, head: head, remoteHead: head},
+		{name: "pull request already open", activity: runrecord.Publishing, head: head, remoteHead: head, existingPR: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			git := &publishingTestGit{branchPoint: "branch-point", changed: true, head: test.head, remoteHead: test.remoteHead}
+			publisher := &recordingPullRequestTracker{}
+			var issueTracker tracker.Tracker = publisher
+			var ghRunner *existingPullRequestGitHubRunner
+			if test.existingPR {
+				ghRunner = &existingPullRequestGitHubRunner{output: `[{"url":"` + existingURL + `"}]`}
+				githubTracker, err := tracker.NewGitHub(ghRunner)
+				if err != nil {
+					t.Fatal(err)
+				}
+				issueTracker = &existingPullRequestTracker{creator: githubTracker}
+			}
+			recorder := newMemoryRunRecorder()
+			options := approvedPublicationOptions(t, git, issueTracker, recorder, io.Discard)
+			configurePublicationRecovery(&options, test.activity)
+			if test.activity == runrecord.Publishing && !test.existingPR {
+				evidenceDirectory := filepath.Join(t.TempDir(), "predecessor-evidence")
+				if err := os.MkdirAll(evidenceDirectory, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(evidenceDirectory, "evidence.md"), []byte(
+					"# Evidence\n\n- Outcome: pass.\n\n![Dashboard](./dashboard.png) PR-worthy\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				writeEvidenceImage(t, filepath.Join(evidenceDirectory, "dashboard.png"))
+				options.Recovery.EvidenceDirectory = evidenceDirectory
+				options.Recovery.GateVerification = PublicationGateVerification{
+					Ran: true, ResultsAvailable: true,
+					Results: []runrecord.GateResult{{Name: "tests", Result: "PASS"}},
+				}
+			}
+			if err := RunImplement(context.Background(), options); err != nil {
+				t.Fatalf("RunImplement() error = %v", err)
+			}
+			wantURL := "https://github.com/example/project/pull/23"
+			if test.existingPR {
+				wantURL = existingURL
+				if len(ghRunner.calls) != 1 || ghRunner.calls[0] != "pr list --head "+branch+" --state open --json url --limit 1" {
+					t.Fatalf("pull request lookup calls = %v", ghRunner.calls)
+				}
+			} else if publisher.createCalls != 1 {
+				t.Fatalf("pull request create calls = %d, want 1", publisher.createCalls)
+			}
+			assertPublicationRecoveryResult(t, git, recorder, options, test, wantURL)
+			if options.Recovery.EvidenceDirectory != "" {
+				if publisher.request == nil || !strings.Contains(publisher.request.Body, "## Verification") ||
+					!strings.Contains(publisher.request.Body, "Evidence summary:") ||
+					!strings.Contains(publisher.request.Body, "- tests: PASS") || len(publisher.attachments) != 1 {
+					t.Fatalf("Recovery PR body/attachments = %#v/%#v; want predecessor Verification, Evidence and one attachment", publisher.request, publisher.attachments)
+				}
+			}
+		})
+	}
+}
+
+func TestRunImplementPublicationRecoveryRequiresApproveVerdict(t *testing.T) {
+	git := &publishingTestGit{branchPoint: "branch-point", changed: true}
+	publisher := &recordingPullRequestTracker{}
+	recorder := newMemoryRunRecorder()
+	options := approvedPublicationOptions(t, git, publisher, recorder, io.Discard)
+	configurePublicationRecovery(&options, runrecord.Publishing)
+	options.Recovery.ApprovedVerdict.Status = verdict.Revise
+	err := RunImplement(context.Background(), options)
+	if err == nil || !strings.Contains(err.Error(), "publication Recovery requires the Predecessor's approve Verdict") {
+		t.Fatalf("RunImplement() error = %v, want reject non-approve Predecessor Verdict", err)
+	}
+	if publisher.createCalls != 0 || slices.Contains(git.calls, "commit -m feat: Add resilient workflow (#42)") ||
+		slices.Contains(git.calls, "push -u origin feat/add-resilient-workflow") {
+		t.Fatalf("publication effects after non-approve Verdict: calls=%v PR creates=%d", git.calls, publisher.createCalls)
+	}
+}
+
+func configurePublicationRecovery(options *ImplementOptions, activity runrecord.Activity) {
+	options.Recovery = &RecoveryOptions{
+		Predecessor: "predecessor", Iteration: 1, Activity: activity, Branch: "feat/add-resilient-workflow",
+		BranchPoint: "branch-point", ApprovedVerdict: verdict.Verdict{Status: verdict.Approve, Summary: "Approved implementation."},
+	}
+}
+
+func TestRunImplementRecoveryReportsRepeatedPushFailure(t *testing.T) {
+	git := &publishingTestGit{
+		branchPoint: "branch-point", head: "approved-commit", failCommand: "push -u origin feat/add-resilient-workflow",
+		failureOutput: "remote unavailable", failure: errors.New("connection reset"),
+	}
+	recorder := newMemoryRunRecorder()
+	options := approvedPublicationOptions(t, git, &recordingPullRequestTracker{}, recorder, io.Discard)
+	configurePublicationRecovery(&options, runrecord.Pushing)
+	err := RunImplement(context.Background(), options)
+	if err == nil || !strings.Contains(err.Error(), "publication failed during push:") || !strings.Contains(err.Error(), "connection reset") {
+		t.Fatalf("RunImplement() error = %v, want normal publication push failure", err)
+	}
+	assertPublicationFailureRun(t, recorder, runrecord.PublicationStepPush)
+}
+
+func assertPublicationRecoveryResult(
+	t *testing.T,
+	git *publishingTestGit,
+	recorder *memoryRunRecorder,
+	options ImplementOptions,
+	test publicationRecoveryScenario,
+	wantURL string,
+) {
+	t.Helper()
+	contains := func(command string) bool { return slices.Contains(git.calls, command) }
+	if contains("commit -m feat: Add resilient workflow (#42)") != test.wantCommit {
+		t.Fatalf("commit calls = %v, want commit=%t", git.calls, test.wantCommit)
+	}
+	if contains("push -u origin feat/add-resilient-workflow") != test.wantPush {
+		t.Fatalf("push calls = %v, want push=%t", git.calls, test.wantPush)
+	}
+	for _, adapter := range []harness.Adapter{options.Implementer, options.Reviewer} {
+		if capturing, ok := adapter.(*capturingImplementAdapter); ok && (capturing.runCalls != 0 || capturing.resumeCalls != 0) {
+			t.Fatalf("Harness calls = (%d runs, %d resumes), want no Harness turn", capturing.runCalls, capturing.resumeCalls)
+		}
+	}
+	publication := runrecord.ParseSummary([]byte(recorder.files[artifactFilename(summaryArtifact, 0)])).Publication
+	if publication.Status != runrecord.PublicationPublished || publication.URL != wantURL {
+		t.Fatalf("Recovery publication = %#v, want published URL %q", publication, wantURL)
+	}
+}
+
 func TestRunImplementReportsCommitFailureAndRemainingCommands(t *testing.T) {
 	git := &publishingTestGit{
 		branchPoint: "branch-point", changed: true,
@@ -1997,11 +2139,19 @@ func assertPublicationFailureRun(t *testing.T, recorder *memoryRunRecorder, step
 type publishingTestGit struct {
 	branchPoint   string
 	changed       bool
+	head          string
+	remoteHead    string
+	mergeBase     string
 	calls         []string
 	failCommand   string
 	failure       error
 	failureOutput string
 }
+
+type gitExitError int
+
+func (err gitExitError) Error() string { return fmt.Sprintf("git exited with status %d", err) }
+func (err gitExitError) ExitCode() int { return int(err) }
 
 func (g *publishingTestGit) Run(_ context.Context, args ...string) (string, error) {
 	command := strings.Join(args, " ")
@@ -2016,10 +2166,33 @@ func (g *publishingTestGit) Run(_ context.Context, args ...string) (string, erro
 	case "status --porcelain --untracked-files=all":
 		return "", nil
 	case "rev-parse HEAD":
+		if g.head != "" {
+			return g.head + "\n", nil
+		}
 		if slices.Contains(g.calls, "commit -m feat: Add resilient workflow (#42)") {
 			return "123456789\n", nil
 		}
 		return g.branchPoint, nil
+	case "rev-list --max-count=1 " + g.branchPoint + "..HEAD":
+		if g.head != "" && g.head != g.branchPoint {
+			return g.head + "\n", nil
+		}
+		if slices.Contains(g.calls, "commit -m feat: Add resilient workflow (#42)") {
+			return "123456789\n", nil
+		}
+		return "", nil
+	case "ls-remote --heads origin feat/add-resilient-workflow":
+		if g.remoteHead == "" {
+			return "", nil
+		}
+		return g.remoteHead + "\trefs/heads/feat/add-resilient-workflow\n", nil
+	case "fetch origin feat/add-resilient-workflow":
+		return "", nil
+	case "merge-base --is-ancestor HEAD FETCH_HEAD":
+		if g.mergeBase == "" {
+			return "", gitExitError(1)
+		}
+		return "", nil
 	case "show -s --format=%B HEAD":
 		return "feat: Add resilient workflow (#42)\n", nil
 	case "symbolic-ref --quiet --short HEAD":
@@ -2035,6 +2208,9 @@ func (g *publishingTestGit) Run(_ context.Context, args ...string) (string, erro
 		return " change.go | 1 +\n", nil
 	case "add -A", "diff --cached --name-only " + g.branchPoint,
 		"commit -m feat: Add resilient workflow (#42)", "push -u origin feat/add-resilient-workflow":
+		if command == "commit -m feat: Add resilient workflow (#42)" {
+			g.head = "123456789"
+		}
 		if strings.HasPrefix(command, "diff --cached") && g.changed {
 			return "change.go\n", nil
 		}
@@ -2456,11 +2632,14 @@ func (g *implementRunGit) Run(ctx context.Context, args ...string) (string, erro
 }
 
 type capturingImplementAdapter struct {
-	request  harness.Request
-	response string
+	request     harness.Request
+	response    string
+	runCalls    int
+	resumeCalls int
 }
 
 func (a *capturingImplementAdapter) Run(_ context.Context, request harness.Request) (harness.Stream, error) {
+	a.runCalls++
 	a.request = request
 	return scriptedConversationStream{events: []harness.Event{
 		{Type: harness.EventSession, SessionID: "implement-session"},
@@ -2468,7 +2647,8 @@ func (a *capturingImplementAdapter) Run(_ context.Context, request harness.Reque
 	}}, nil
 }
 
-func (*capturingImplementAdapter) Resume(context.Context, string, harness.Request) (harness.Stream, error) {
+func (a *capturingImplementAdapter) Resume(context.Context, string, harness.Request) (harness.Stream, error) {
+	a.resumeCalls++
 	return nil, errors.New("unexpected harness resume")
 }
 

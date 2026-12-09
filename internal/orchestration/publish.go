@@ -69,7 +69,7 @@ func publishApprovedImplement(
 	if !hasChanges {
 		return runrecord.Publication{Status: runrecord.PublicationSkipped}, notices, attachmentNotices
 	}
-	if err := pushApprovedImplementationWithActivity(ctx, setup, spans); err != nil {
+	if err := pushApprovedImplementationWithActivity(ctx, options, setup, spans); err != nil {
 		return failedPublication(runrecord.PublicationStepPush, err), notices, attachmentNotices
 	}
 	publication, notices := openApprovedPullRequestWithActivity(ctx, options, setup, summary, spans, notices)
@@ -98,6 +98,16 @@ func commitApprovedImplementationWithActivity(
 	err := spans.runWithDetails(
 		ctx, runrecord.Committing, "approved — committing",
 		func() (string, error) {
+			if isPublicationRecovery(options.Recovery) {
+				committed, err := approvedCommitExists(ctx, setup)
+				if err != nil {
+					return "", err
+				}
+				if committed {
+					hasChanges = true
+					return committedRevisionDetails(ctx, setup.git), nil
+				}
+			}
 			var stagingErr error
 			hasChanges, stagingErr = stageApprovedImplementation(ctx, setup)
 			if stagingErr != nil || !hasChanges {
@@ -120,12 +130,22 @@ func commitApprovedImplementationWithActivity(
 
 func pushApprovedImplementationWithActivity(
 	ctx context.Context,
+	options ImplementOptions,
 	setup implementSetup,
 	spans activitySpanContext,
 ) error {
 	return spans.runWithDetails(
 		ctx, runrecord.Pushing, "approved — pushing",
 		func() (string, error) {
+			if isPublicationRecovery(options.Recovery) {
+				pushed, err := approvedCommitIsOnRemote(ctx, setup)
+				if err != nil {
+					return err.Error(), err
+				}
+				if pushed {
+					return "", nil
+				}
+			}
 			output, err := setup.git.Run(ctx, "push", "-u", "origin", setup.branch)
 			if err != nil {
 				details := pushFailureDetails(output, err)
@@ -134,6 +154,56 @@ func pushApprovedImplementationWithActivity(
 			return "", nil
 		},
 	)
+}
+
+func approvedCommitExists(ctx context.Context, setup implementSetup) (bool, error) {
+	commit, err := setup.git.Run(ctx, "rev-list", "--max-count=1", setup.branchPoint+"..HEAD")
+	if err != nil {
+		return false, fmt.Errorf("check approved implementation commit: %w", err)
+	}
+	return strings.TrimSpace(commit) != "", nil
+}
+
+func approvedCommitIsOnRemote(ctx context.Context, setup implementSetup) (bool, error) {
+	remote, err := setup.git.Run(ctx, "ls-remote", "--heads", "origin", setup.branch)
+	if err != nil {
+		return false, fmt.Errorf("check remote implementation branch %q: %w", setup.branch, err)
+	}
+	remoteFields := strings.Fields(remote)
+	if len(remoteFields) == 0 {
+		return false, nil
+	}
+	head, err := approvedCommitHead(ctx, setup.git)
+	if err != nil {
+		return false, fmt.Errorf("check approved implementation commit: %w", err)
+	}
+	if remoteFields[0] == head {
+		return true, nil
+	}
+	if _, err := setup.git.Run(ctx, "fetch", "origin", setup.branch); err != nil {
+		return false, fmt.Errorf("check remote implementation branch %q: fetch: %w", setup.branch, err)
+	}
+	_, err = setup.git.Run(ctx, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD")
+	if err == nil {
+		return true, nil
+	}
+	if isGitExitCode(err, 1) {
+		return false, nil
+	}
+	return false, fmt.Errorf("check remote implementation branch %q ancestry: %w", setup.branch, err)
+}
+
+func approvedCommitHead(ctx context.Context, git GitRunner) (string, error) {
+	head, err := git.Run(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(head), nil
+}
+
+func isGitExitCode(err error, exitCode int) bool {
+	var exitError interface{ ExitCode() int }
+	return errors.As(err, &exitError) && exitError.ExitCode() == exitCode
 }
 
 func pushFailureDetails(output string, err error) string {

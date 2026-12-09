@@ -259,11 +259,20 @@ func recoveryOptionsFromRecord(record runrecord.Record) (*orchestration.Recovery
 		Activity: recordedActivity, ImplementSession: implementSession.SessionID, Branch: record.Metadata.Branch,
 		BranchPoint: record.Metadata.BranchPoint,
 	}
-	if !recoveryQuestionFromRecord(record, recovery, recordedActivity, activity) {
+	var hasApprovedPublicationVerdict bool
+	recovery.ApprovedVerdict, hasApprovedPublicationVerdict = orchestration.ApprovedPublicationVerdict(record)
+	isPublicationRecovery := orchestration.IsPublicationRecoveryActivity(activity)
+	hasValidQuestionContext := recoveryQuestionFromRecord(record, recovery, recordedActivity, activity)
+	hasValidPublicationContext := !isPublicationRecovery || hasApprovedPublicationVerdict
+	if !hasValidQuestionContext || !hasValidPublicationContext {
 		return nil, false
 	}
+	if isPublicationRecovery {
+		recovery.EvidenceDirectory = filepath.Join(record.Directory, runrecord.ArtifactName(runrecord.EvidenceDirectory, record.State.Iteration))
+		recovery.GateVerification = orchestration.LoadPublicationGateVerification(record, record.State.Iteration)
+	}
 	if recovery.Activity == runrecord.Gating {
-		recovery.GateAttempt = lastGateAttempt(record, record.State.Iteration)
+		recovery.GateAttempt = orchestration.LatestGateAttempt(record, record.State.Iteration)
 	}
 	setRecoveryIterationContext(record, recovery, recordedActivity, activity)
 	return recovery, true
@@ -323,7 +332,7 @@ func recoverableActivity(activity runrecord.Activity) bool {
 	case runrecord.Preparing, runrecord.Implementing, runrecord.Gating, runrecord.Reviewing, runrecord.AwaitingAnswer:
 		return true
 	default:
-		return false
+		return orchestration.IsPublicationRecoveryActivity(activity)
 	}
 }
 
@@ -338,16 +347,6 @@ func interruptedRoleActivity(record runrecord.Record) runrecord.Activity {
 		}
 	}
 	return ""
-}
-
-func lastGateAttempt(record runrecord.Record, iteration int) int {
-	attempt := 0
-	for _, artifact := range record.Artifacts {
-		if artifact.Kind == runrecord.GateAttemptFile && artifact.Iteration == iteration && artifact.Attempt > attempt {
-			attempt = artifact.Attempt
-		}
-	}
-	return attempt
 }
 
 func eligibleRecoveryStatus(record runrecord.Record, search recoverySearch) error {
