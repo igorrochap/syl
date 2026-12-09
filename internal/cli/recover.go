@@ -20,13 +20,13 @@ const implementRoleName = "implement"
 const reviewRoleName = "review"
 
 type recoverySearch struct {
-	ctx           context.Context
-	selection     recoverySelection
-	localHost     string
-	force         bool
-	reader        *runrecord.Reader
-	git           func(string) orchestration.GitRunner
-	recoveredRuns map[string]string
+	ctx       context.Context
+	selection recoverySelection
+	records   []runrecord.Record
+	localHost string
+	force     bool
+	reader    *runrecord.Reader
+	git       func(string) orchestration.GitRunner
 }
 
 type recoverySelection struct {
@@ -125,20 +125,19 @@ func findRecoveryPredecessor(ctx context.Context, originRoot string, selection r
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(runDirs)))
-	records, recoveredRuns := readRecoveryRecords(reader, runDirs)
+	records := readRecoveryRecords(reader, runDirs)
 	localHost, err := os.Hostname()
 	if err != nil {
 		return recoveryTarget{}, fmt.Errorf("identify local host for Recovery eligibility: %w", err)
 	}
 	search := recoverySearch{
 		ctx: ctx, selection: selection, localHost: localHost, force: force,
-		reader: reader, git: git, recoveredRuns: recoveredRuns,
+		records: records, reader: reader, git: git,
 	}
 	return selectRecoveryCandidate(records, search)
 }
 
-func readRecoveryRecords(reader *runrecord.Reader, runDirs []string) ([]runrecord.Record, map[string]string) {
-	recoveredRuns := make(map[string]string)
+func readRecoveryRecords(reader *runrecord.Reader, runDirs []string) []runrecord.Record {
 	records := make([]runrecord.Record, 0, len(runDirs))
 	for _, runDir := range runDirs {
 		record, readErr := reader.Read(runDir)
@@ -146,11 +145,8 @@ func readRecoveryRecords(reader *runrecord.Reader, runDirs []string) ([]runrecor
 			continue
 		}
 		records = append(records, record)
-		if record.Metadata.Predecessor != "" {
-			recoveredRuns[record.Metadata.Predecessor] = filepath.Base(record.Directory)
-		}
 	}
-	return records, recoveredRuns
+	return records
 }
 
 func selectRecoveryCandidate(records []runrecord.Record, search recoverySearch) (recoveryTarget, error) {
@@ -177,7 +173,7 @@ func selectProjectRun(records []runrecord.Record, search recoverySearch) (recove
 		if record.Metadata.Kind != runrecord.Implement || !record.HasState {
 			continue
 		}
-		if search.recoveredRuns[filepath.Base(record.Directory)] != "" || eligibleRecoveryStatus(record, search) != nil {
+		if runrecord.RecoveryForRun(search.records, record) != "" || eligibleRecoveryStatus(record, search) != nil {
 			continue
 		}
 		return selectedRecoveryCandidate(record, search)
@@ -187,7 +183,7 @@ func selectProjectRun(records []runrecord.Record, search recoverySearch) (recove
 
 func selectTicketRun(records []runrecord.Record, search recoverySearch) (recoveryTarget, error) {
 	for _, record := range records {
-		if record.Metadata.Kind != runrecord.Implement || !matchesRecoveryTicket(record, search.selection.ticketRef) {
+		if record.Metadata.Kind != runrecord.Implement || !runrecord.MatchesTicketReference(record, search.selection.ticketRef) {
 			continue
 		}
 		return selectedRecoveryCandidate(record, search)
@@ -226,7 +222,7 @@ func validateRecoveryCandidate(record runrecord.Record, search recoverySearch, p
 	if !record.HasState {
 		return fmt.Errorf("Run %s has no recorded status and cannot be recovered", predecessor)
 	}
-	if recoveryID := search.recoveredRuns[predecessor]; recoveryID != "" {
+	if recoveryID := runrecord.RecoveryForRun(search.records, record); recoveryID != "" {
 		return fmt.Errorf("Run %s already has Recovery %s; recover the Recovery instead", predecessor, recoveryID)
 	}
 	if record.Metadata.Kind != runrecord.Implement {
@@ -351,25 +347,25 @@ func interruptedRoleActivity(record runrecord.Record) runrecord.Activity {
 }
 
 func eligibleRecoveryStatus(record runrecord.Record, search recoverySearch) error {
-	switch record.State.Status {
-	case runrecord.Failed, runrecord.Cancelled:
-		return nil
-	case runrecord.Running:
+	status := runrecord.ObservedStatus(record.State.Status)
+	if record.State.Status == runrecord.Running {
 		if search.force {
 			return nil
 		}
-		state := record.State
-		if search.reader.AppearsRunning(state, "", search.localHost) {
-			return fmt.Errorf("appears running on host %s with pid %d; confirm it is gone and retry with --force", state.Hostname, state.PID)
+		if search.reader.AppearsRunning(record.State, "", search.localHost) {
+			return fmt.Errorf("appears running on host %s with pid %d; confirm it is gone and retry with --force", record.State.Hostname, record.State.PID)
 		}
+		status = runrecord.ObservedInterrupted
+	}
+	if runrecord.CanRecoverWithoutForce([]runrecord.Record{record}, record, status) {
 		return nil
+	}
+	switch record.State.Status {
+	case runrecord.Exhausted:
+		return errors.New("status is exhausted and is not recoverable; raise the iteration limit separately")
+	case runrecord.Approved:
+		return errors.New("status is approved and is not recoverable; use the manual publication commands in the Run output if publication failed")
 	default:
-		if record.State.Status == runrecord.Exhausted {
-			return errors.New("status is exhausted and is not recoverable; raise the iteration limit separately")
-		}
-		if record.State.Status == runrecord.Approved {
-			return errors.New("status is approved and is not recoverable; use the manual publication commands in the Run output if publication failed")
-		}
 		return fmt.Errorf("status is %s and is not recoverable; only failed, cancelled, or Interrupted Runs can be recovered", record.State.Status)
 	}
 }
@@ -402,16 +398,6 @@ func recoverySession(record runrecord.Record, role string, iteration int) (runre
 		}
 	}
 	return runrecord.Session{}, false
-}
-
-func matchesRecoveryTicket(record runrecord.Record, ticketRef string) bool {
-	if record.Metadata.TicketRef != "" {
-		return record.Metadata.TicketRef == ticketRef
-	}
-	if record.State.TicketRef != "" {
-		return record.State.TicketRef == ticketRef
-	}
-	return strings.HasSuffix(filepath.Base(record.Directory), "-"+strings.TrimPrefix(ticketRef, "#"))
 }
 
 func lastRunActivity(record runrecord.Record) runrecord.Activity {

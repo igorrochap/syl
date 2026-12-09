@@ -374,6 +374,23 @@ func (reader *Reader) Directories(originRoot string) ([]string, error) {
 	return directories, nil
 }
 
+// ReadRecords returns the readable Run records under originRoot.
+func (reader *Reader) ReadRecords(originRoot string) ([]Record, error) {
+	directories, err := reader.Directories(originRoot)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]Record, 0, len(directories))
+	for _, directory := range directories {
+		record, err := reader.Read(directory)
+		if err != nil {
+			continue
+		}
+		records = append(records, record)
+	}
+	return records, nil
+}
+
 // ResolveArtifact resolves an artifact name as a regular file inside runDir.
 func (reader *Reader) ResolveArtifact(runDir, artifactName string) (string, error) {
 	if strings.TrimSpace(runDir) == "" || strings.TrimSpace(artifactName) == "" {

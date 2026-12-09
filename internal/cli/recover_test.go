@@ -671,7 +671,7 @@ func TestRecoverTicketDoesNotFallBackFromLatestImplementRun(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if record.Metadata.TicketRef != "" || record.State.TicketRef != "" || !matchesRecoveryTicket(record, "#42") {
+				if record.Metadata.TicketRef != "" || record.State.TicketRef != "" || !runrecord.MatchesTicketReference(record, "#42") {
 					t.Fatalf("state-less fixture = metadata ticket %q, state ticket %q; want suffix-only #42 match", record.Metadata.TicketRef, record.State.TicketRef)
 				}
 			}
@@ -691,10 +691,10 @@ func TestMatchesRecoveryTicketUsesRunIDSuffixWhenTicketDataIsMissing(t *testing.
 	if record.Metadata.TicketRef != "" || record.State.TicketRef != "" {
 		t.Fatal("fixture unexpectedly has a ticket reference")
 	}
-	if !matchesRecoveryTicket(record, "#42") {
+	if !runrecord.MatchesTicketReference(record, "#42") {
 		t.Fatal("Run ID suffix did not match ticket #42")
 	}
-	if matchesRecoveryTicket(record, "#142") {
+	if runrecord.MatchesTicketReference(record, "#142") {
 		t.Fatal("Run ID suffix for ticket #42 also matched ticket #142")
 	}
 }
@@ -723,9 +723,10 @@ func TestRecoverTargetSelection(t *testing.T) {
 				writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150002.000000000Z-3", kind: runrecord.Implement, status: runrecord.Approved, ticketRef: "#42"})
 				writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150003.000000000Z-4", kind: runrecord.Review, status: runrecord.Failed, ticketRef: "#42"})
 			}
+			records := readSelectionRuns(t, fixture.root)
 			search := recoverySearch{ctx: context.Background(), selection: test.selection,
-				reader: runrecord.NewReader(nil), recoveredRuns: map[string]string{}, localHost: hostname(t), git: fixture.app.gitRunner}
-			target, err := selectRecoveryCandidate(readSelectionRuns(t, fixture.root), search)
+				records: records, reader: runrecord.NewReader(nil), localHost: hostname(t), git: fixture.app.gitRunner}
+			target, err := selectRecoveryCandidate(records, search)
 			if test.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 					t.Fatalf("selection error = %v, want %q", err, test.wantErr)
@@ -864,8 +865,7 @@ func readSelectionRuns(t *testing.T, root string) []runrecord.Record {
 		t.Fatal(err)
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(directories)))
-	records, _ := readRecoveryRecords(reader, directories)
-	return records
+	return readRecoveryRecords(reader, directories)
 }
 
 func latestRecoveryRecord(t *testing.T, root string) runrecord.Record {
