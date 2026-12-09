@@ -48,6 +48,20 @@ func (reader *Reader) ObserveStatus(
 	return ObservedInterrupted
 }
 
+// ObserveStatusWithRecovery derives Interrupted when a Recovery names a still-running Run.
+func (reader *Reader) ObserveStatusWithRecovery(
+	runDir string,
+	markerHost string,
+	localHost string,
+	recovered bool,
+) ObservedStatus {
+	status := reader.ObserveStatus(runDir, markerHost, localHost)
+	if status == ObservedRunning && recovered {
+		return ObservedInterrupted
+	}
+	return status
+}
+
 // AppearsRunning reports whether the recorded process may still be running.
 func (reader *Reader) AppearsRunning(state State, markerHost, localHost string) bool {
 	if state.Status != Running {

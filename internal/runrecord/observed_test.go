@@ -95,6 +95,32 @@ func TestReaderObservesRemoteRunningRunWithoutCheckingProcess(t *testing.T) {
 	}
 }
 
+func TestReaderObservesRecoveryChainWithoutOverridingTerminalStatus(t *testing.T) {
+	runDir := t.TempDir()
+	remote := observedState(Running, "old-host")
+	if err := Write(Path(runDir), *remote); err != nil {
+		t.Fatal(err)
+	}
+	reader := NewReaderWithProcessLiveness(nil, func(int) bool {
+		t.Fatal("remote process liveness should not be checked")
+		return false
+	})
+	if got := reader.ObserveStatusWithRecovery(runDir, "", "new-host", false); got != ObservedRunning {
+		t.Fatalf("status before Recovery = %q, want running", got)
+	}
+	if got := reader.ObserveStatusWithRecovery(runDir, "", "new-host", true); got != ObservedInterrupted {
+		t.Fatalf("status after Recovery = %q, want Interrupted", got)
+	}
+
+	failed := observedState(Failed, "old-host")
+	if err := Write(Path(runDir), *failed); err != nil {
+		t.Fatal(err)
+	}
+	if got := reader.ObserveStatusWithRecovery(runDir, "", "new-host", true); got != ObservedFailed {
+		t.Fatalf("failed status with Recovery = %q, want failed", got)
+	}
+}
+
 func TestReaderTreatsUnreadableRunStateAsUnknown(t *testing.T) {
 	runDir := t.TempDir()
 	if err := os.WriteFile(Path(runDir), []byte("not json"), 0o644); err != nil {

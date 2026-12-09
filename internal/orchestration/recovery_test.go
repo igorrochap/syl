@@ -34,6 +34,26 @@ func TestAnswerRecoveryQuestionUsesQuestionHandler(t *testing.T) {
 	}
 }
 
+func TestCompletingRecoveryPrintsItsPredecessor(t *testing.T) {
+	recorder := newMemoryRunRecorder()
+	output := &strings.Builder{}
+	run := implementRunState{
+		recorder: recorder,
+		runState: newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement, MaxIterations: 1})),
+	}
+	err := completeImplementRun(context.Background(), ImplementOptions{
+		Output: output, Recovery: &RecoveryOptions{Predecessor: "predecessor-345"},
+	}, run, implementSummary{
+		iterations: 1, final: verdict.Verdict{Status: verdict.Approve, Summary: "continued"},
+	})
+	if err != nil {
+		t.Fatalf("complete Recovery: %v", err)
+	}
+	if !strings.Contains(output.String(), "Recovery of: predecessor-345") {
+		t.Fatalf("Recovery summary output = %q, want its Predecessor ID", output.String())
+	}
+}
+
 func TestRecoveryReviewStartsFreshReviewerSession(t *testing.T) {
 	params := implementIterationsParams{
 		recovery: &RecoveryOptions{Iteration: 2, Activity: runrecord.Reviewing, ReviewerSession: "partial-review"},

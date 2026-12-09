@@ -605,7 +605,7 @@ func completeImplementRun(ctx context.Context, options ImplementOptions, run imp
 		publicationStatus = string(summary.publication.Status)
 	}
 	if err := renderer.RunSummary(ui.RunSummary{
-		Iterations: summary.iterations, FinalVerdict: string(summary.final.Status), Summary: summary.final.Summary,
+		Iterations: summary.iterations, RecoveryOf: recoveryPredecessor(options.Recovery), FinalVerdict: string(summary.final.Status), Summary: summary.final.Summary,
 		NitFindings: toUIFindings(summary.nits), WorktreePath: summary.worktreePath, DiffStat: summary.diffStat,
 		PullRequestURL: summary.pullRequestURL, PublishNotice: summary.publishNotice,
 		PublicationStatus: publicationStatus, NitBudgetOverrides: nitBudgetOverrideStrings(summary.nitBudgetOverrides),
