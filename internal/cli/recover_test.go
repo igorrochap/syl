@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -189,7 +190,7 @@ func TestRecoverRefusalsHaveNoSideEffects(t *testing.T) {
 		{name: "exhausted", status: runrecord.Exhausted, kind: runrecord.Implement, wantReason: "exhausted"},
 		{name: "approved", status: runrecord.Approved, kind: runrecord.Implement, wantReason: "approved"},
 		{name: "approved publication failed", status: runrecord.Approved, kind: runrecord.Implement, publicationFailed: true, wantReason: "manual publication commands"},
-		{name: "review", status: runrecord.Failed, kind: runrecord.Review, wantReason: "re-run `syl review`"},
+		{name: "review", status: runrecord.Failed, kind: runrecord.Review, wantReason: "no recoverable implement Run"},
 		{name: "live local pid", status: runrecord.Running, kind: runrecord.Implement, host: hostname(t), pid: os.Getpid(), wantReason: fmt.Sprintf("host %s with pid %d", hostname(t), os.Getpid())},
 		{name: "remote host", status: runrecord.Running, kind: runrecord.Implement, host: "old-vm", pid: 123, wantReason: "host old-vm with pid 123"},
 		{name: "missing work root", status: runrecord.Failed, kind: runrecord.Implement, workRoot: func(string) string { return "/missing/predecessor/work-root" }, wantReason: "does not exist"},
@@ -304,6 +305,267 @@ func TestRecoverRejectsTicketWithoutPredecessor(t *testing.T) {
 	if !strings.Contains(fixture.stderr.String(), "no recoverable implement Run") || !strings.Contains(fixture.stderr.String(), "check the ticket number and Run history") {
 		t.Fatalf("recover error = %q", fixture.stderr.String())
 	}
+}
+
+func TestRecoverSelectsLatestRunInTicketChain(t *testing.T) {
+	fixture := newImplementLoopFixture(t)
+	first := writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150000.000000000Z-1", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#7"})
+	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150001.000000000Z-2", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#7", predecessor: filepath.Base(first.Directory())})
+	adapter := &resumingLoopHarness{root: fixture.root, streams: [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-3"}, {Type: harness.EventAssistantText, Text: approveVerdictText}}}}
+	fixture.harnesses["codex"], fixture.harnesses["claude"] = adapter, adapter
+	fixture.app.deps.GH = fixedGH(&loopGHRunner{issueNumber: 7})
+	if code := fixture.app.Run(context.Background(), []string{"recover", "7"}, &fixture.stdout, &fixture.stderr); code != 0 {
+		t.Fatalf("recover exit = %d, stderr = %q", code, fixture.stderr.String())
+	}
+	recovery := latestRecoveryRecord(t, fixture.root)
+	if recovery.Metadata.Predecessor != "20261208T150001.000000000Z-2" {
+		t.Fatalf("Recovery Predecessor = %q, want latest chain Run", recovery.Metadata.Predecessor)
+	}
+	if recovery.State.TicketRef != "#7" {
+		t.Fatalf("Recovery ticket = %q, want #7", recovery.State.TicketRef)
+	}
+}
+
+func TestRecoverTicketDoesNotFallBackFromLatestImplementRun(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		status    runrecord.Status
+		omitState bool
+		wantError string
+	}{
+		{name: "approved latest", status: runrecord.Approved, wantError: "status is approved"},
+		{name: "state-less latest", omitState: true, wantError: "has no recorded status"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newImplementLoopFixture(t)
+			writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150000.000000000Z-1", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#42"})
+			latestID := "20261208T150001.000000000Z-2"
+			if test.omitState {
+				latestID = "20261208T150001.000000000Z-42"
+			}
+			writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: latestID, kind: runrecord.Implement, status: test.status, ticketRef: "#42", omitState: test.omitState})
+			if test.omitState {
+				record, err := runrecord.NewReader(nil).Read(filepath.Join(runrecord.RunsDirectory(fixture.root), latestID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if record.Metadata.TicketRef != "" || record.State.TicketRef != "" || !matchesRecoveryTicket(record, "#42") {
+					t.Fatalf("state-less fixture = metadata ticket %q, state ticket %q; want suffix-only #42 match", record.Metadata.TicketRef, record.State.TicketRef)
+				}
+			}
+			fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+			if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code == 0 || !strings.Contains(fixture.stderr.String(), latestID) || !strings.Contains(fixture.stderr.String(), test.wantError) {
+				t.Fatalf("recover code = %d, stderr = %q; want latest Run refusal containing %q", code, fixture.stderr.String(), test.wantError)
+			}
+			if recoveryCount := countRecoveryRecords(t, fixture.root); recoveryCount != 0 {
+				t.Fatalf("Recovery records = %d, want none", recoveryCount)
+			}
+		})
+	}
+}
+
+func TestMatchesRecoveryTicketUsesRunIDSuffixWhenTicketDataIsMissing(t *testing.T) {
+	record := runrecord.Record{Directory: filepath.Join("runs", "20261208T150001.000000000Z-42")}
+	if record.Metadata.TicketRef != "" || record.State.TicketRef != "" {
+		t.Fatal("fixture unexpectedly has a ticket reference")
+	}
+	if !matchesRecoveryTicket(record, "#42") {
+		t.Fatal("Run ID suffix did not match ticket #42")
+	}
+	if matchesRecoveryTicket(record, "#142") {
+		t.Fatal("Run ID suffix for ticket #42 also matched ticket #142")
+	}
+}
+
+func TestRecoverTargetSelection(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		selection   recoverySelection
+		wantRunID   string
+		wantErr     string
+		includeRuns bool
+	}{
+		{name: "latest recoverable implement", wantRunID: "20261208T150001.000000000Z-2", includeRuns: true},
+		{name: "explicit run", selection: recoverySelection{runID: "20261208T150001.000000000Z-2", hasRunID: true}, wantRunID: "20261208T150001.000000000Z-2", includeRuns: true},
+		{name: "unknown run names id", selection: recoverySelection{runID: "missing-run-id", hasRunID: true}, wantErr: "missing-run-id", includeRuns: true},
+		{name: "no recoverable runs", wantErr: "no recoverable implement Run exists"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newImplementLoopFixture(t)
+			if err := os.MkdirAll(runrecord.RunsDirectory(fixture.root), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if test.includeRuns {
+				writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150000.000000000Z-1", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#42"})
+				writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150001.000000000Z-2", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#42"})
+				writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150002.000000000Z-3", kind: runrecord.Implement, status: runrecord.Approved, ticketRef: "#42"})
+				writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150003.000000000Z-4", kind: runrecord.Review, status: runrecord.Failed, ticketRef: "#42"})
+			}
+			search := recoverySearch{ctx: context.Background(), selection: test.selection,
+				reader: runrecord.NewReader(nil), recoveredRuns: map[string]string{}, localHost: hostname(t), git: fixture.app.gitRunner}
+			target, err := selectRecoveryCandidate(readSelectionRuns(t, fixture.root), search)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("selection error = %v, want %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if target.recovery.Predecessor != test.wantRunID {
+				t.Fatalf("selected Run = %q, want %q", target.recovery.Predecessor, test.wantRunID)
+			}
+		})
+	}
+}
+
+func TestRecoverWithoutTicketSelectsLatestRecoverableRun(t *testing.T) {
+	fixture := newImplementLoopFixture(t)
+	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150000.000000000Z-1", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#42"})
+	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150001.000000000Z-2", kind: runrecord.Implement, status: runrecord.Cancelled, ticketRef: "#42"})
+	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150002.000000000Z-3", kind: runrecord.Implement, status: runrecord.Approved, ticketRef: "#42"})
+	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150003.000000000Z-4", kind: runrecord.Review, status: runrecord.Failed, ticketRef: "#42"})
+	adapter := &resumingLoopHarness{root: fixture.root, streams: [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-3"}, {Type: harness.EventAssistantText, Text: approveVerdictText}}}}
+	fixture.harnesses["codex"], fixture.harnesses["claude"] = adapter, adapter
+	fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+	if code := fixture.app.Run(context.Background(), []string{"recover"}, &fixture.stdout, &fixture.stderr); code != 0 {
+		t.Fatalf("recover exit = %d, stderr = %q", code, fixture.stderr.String())
+	}
+	if got := latestRecoveryRecord(t, fixture.root).Metadata.Predecessor; got != "20261208T150001.000000000Z-2" {
+		t.Fatalf("Recovery Predecessor = %q, want latest recoverable implement Run", got)
+	}
+}
+
+func TestRecoverWithoutCandidatesRefusesCLI(t *testing.T) {
+	fixture := newImplementLoopFixture(t)
+	if code := fixture.app.Run(context.Background(), []string{"recover"}, &fixture.stdout, &fixture.stderr); code == 0 {
+		t.Fatal("recover exit = 0, want no-candidate refusal")
+	}
+	if !strings.Contains(fixture.stderr.String(), "no recoverable implement Run exists") {
+		t.Fatalf("recover error = %q, want no recoverable Run message", fixture.stderr.String())
+	}
+}
+
+func TestRecoverRunFlagCLI(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "unknown ID names Run", args: []string{"recover", "--run", "missing-run-id"}, wantErr: "missing-run-id"},
+		{name: "ticket and run are exclusive", args: []string{"recover", "42", "--run", "some-run"}, wantErr: "--run cannot be used with a ticket"},
+		{name: "empty Run ID is an unknown exact ID", args: []string{"recover", "--run="}, wantErr: "Run  not found"},
+		{name: "malformed ticket validated first", args: []string{"recover", "not-a-number"}, wantErr: "invalid ticket reference"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newImplementLoopFixture(t)
+			fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+			if code := fixture.app.Run(context.Background(), test.args, &fixture.stdout, &fixture.stderr); code == 0 || !strings.Contains(fixture.stderr.String(), test.wantErr) {
+				t.Fatalf("recover code = %d, stderr = %q; want refusal containing %q", code, fixture.stderr.String(), test.wantErr)
+			}
+		})
+	}
+
+	fixture := newImplementLoopFixture(t)
+	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150001.000000000Z-2", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#42"})
+	adapter := &resumingLoopHarness{root: fixture.root, streams: [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-3"}, {Type: harness.EventAssistantText, Text: approveVerdictText}}}}
+	fixture.harnesses["codex"], fixture.harnesses["claude"] = adapter, adapter
+	fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+	if code := fixture.app.Run(context.Background(), []string{"recover", "--run", "20261208T150001.000000000Z-2"}, &fixture.stdout, &fixture.stderr); code != 0 {
+		t.Fatalf("recover exit = %d, stderr = %q", code, fixture.stderr.String())
+	}
+	if got := latestRecoveryRecord(t, fixture.root).Metadata.Predecessor; got != "20261208T150001.000000000Z-2" {
+		t.Fatalf("Recovery Predecessor = %q, want selected Run", got)
+	}
+
+	fixture = newImplementLoopFixture(t)
+	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150002.000000000Z-3", kind: runrecord.Implement, status: runrecord.Approved, ticketRef: "#42"})
+	if code := fixture.app.Run(context.Background(), []string{"recover", "--run", "20261208T150002.000000000Z-3"}, &fixture.stdout, &fixture.stderr); code == 0 || !strings.Contains(fixture.stderr.String(), "status is approved") {
+		t.Fatalf("recover ineligible Run code = %d, stderr = %q; want eligibility refusal", code, fixture.stderr.String())
+	}
+
+	fixture = newImplementLoopFixture(t)
+	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150002.000000000Z-review", kind: runrecord.Review, status: runrecord.Failed, ticketRef: "#42"})
+	if code := fixture.app.Run(context.Background(), []string{"recover", "--run", "20261208T150002.000000000Z-review"}, &fixture.stdout, &fixture.stderr); code == 0 || !strings.Contains(fixture.stderr.String(), "re-run `syl review`") {
+		t.Fatalf("recover review Run code = %d, stderr = %q; want review-specific refusal", code, fixture.stderr.String())
+	}
+
+	fixture = newImplementLoopFixture(t)
+	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150003.000000000Z-4", kind: runrecord.Implement, status: runrecord.Failed})
+	if code := fixture.app.Run(context.Background(), []string{"recover", "--run", "20261208T150003.000000000Z-4"}, &fixture.stdout, &fixture.stderr); code == 0 || !strings.Contains(fixture.stderr.String(), "has no ticket reference") {
+		t.Fatalf("recover Run without ticket code = %d, stderr = %q; want missing-ticket refusal", code, fixture.stderr.String())
+	}
+}
+
+type recoverySelectionRun struct {
+	id          string
+	kind        runrecord.Kind
+	status      runrecord.Status
+	ticketRef   string
+	predecessor string
+	omitState   bool
+}
+
+func writeRecoverySelectionRun(t *testing.T, root string, fixture recoverySelectionRun) *runrecord.Writer {
+	t.Helper()
+	writer, err := runrecord.CreateNamedWriter(root, fixture.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := gitOutput(t, root, "branch", "--show-current")
+	if err := writer.WriteMetadata(runrecord.Spec{Kind: fixture.kind, Branch: branch, BranchPoint: gitOutput(t, root, "rev-parse", "HEAD"), WorkRoot: root, TicketRef: fixture.ticketRef, Predecessor: fixture.predecessor}); err != nil {
+		t.Fatal(err)
+	}
+	if !fixture.omitState {
+		if err := writer.WriteState(runrecord.State{Status: fixture.status, Iteration: 3, MaxIterations: 5, Kind: fixture.kind, TicketRef: fixture.ticketRef}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fixture.kind == runrecord.Implement {
+		if err := writer.RecordSessions(3, implementRoleName, []string{"implement-session"}); err != nil {
+			t.Fatal(err)
+		}
+		start, _ := json.Marshal(runrecord.ActivitySpanStart{Type: runrecord.ActivityStart, SpanID: "implementing", Activity: runrecord.Implementing, Iteration: "3", StartedAt: time.Now()})
+		if err := os.WriteFile(filepath.Join(writer.Directory(), "activities.jsonl"), append(start, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return writer
+}
+
+func readSelectionRuns(t *testing.T, root string) []runrecord.Record {
+	t.Helper()
+	reader := runrecord.NewReader(nil)
+	directories, err := reader.Directories(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(directories)))
+	records, _ := readRecoveryRecords(reader, directories)
+	return records
+}
+
+func latestRecoveryRecord(t *testing.T, root string) runrecord.Record {
+	t.Helper()
+	for _, record := range readSelectionRuns(t, root) {
+		if record.Metadata.Predecessor != "" {
+			return record
+		}
+	}
+	t.Fatal("no Recovery record found")
+	return runrecord.Record{}
+}
+
+func countRecoveryRecords(t *testing.T, root string) int {
+	t.Helper()
+	count := 0
+	for _, record := range readSelectionRuns(t, root) {
+		if record.Metadata.Predecessor != "" {
+			count++
+		}
+	}
+	return count
 }
 
 func TestRecoverySharesIterationBudget(t *testing.T) {
