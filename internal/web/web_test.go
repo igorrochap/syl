@@ -795,11 +795,51 @@ func TestRunPageShowsInterruptedActivityAndLeavesRunDirectoryUnchanged(t *testin
 	}
 	body := serveRun(t, server.Handler(), runDir, "/runs")
 	if !strings.Contains(body, `<span class="status-pill red" data-span-field="outcome" data-span-status="red">interrupted</span>`) ||
-		!strings.Contains(body, `<span class="activity-span-duration" data-span-field="duration">1m</span>`) {
-		t.Fatalf("interrupted Activity row = %s, want interrupted outcome and last transcript write duration", body)
+		!strings.Contains(body, `<span class="activity-span-duration" data-span-field="duration">1m</span>`) ||
+		!strings.Contains(body, `Recover with: <code>syl recover #173</code>`) {
+		t.Fatalf("interrupted Run page = %s, want interrupted outcome, duration, and recover command", body)
 	}
 	if after := snapshotFiles(t, runDir); !reflect.DeepEqual(after, before) {
 		t.Fatalf("rendering changed the Run directory: before %#v, after %#v", before, after)
+	}
+}
+
+func TestRunPagesRenderRecoveryChainAndDerivedStatus(t *testing.T) {
+	project := t.TempDir()
+	predecessorID, recoveryID := "predecessor-345", "recovery-345"
+	predecessorDir := filepath.Join(project, ".syl", "runs", predecessorID)
+	recoveryDir := filepath.Join(project, ".syl", "runs", recoveryID)
+	for _, runDir := range []string{predecessorDir, recoveryDir} {
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runrecord.Write(runrecord.Path(predecessorDir), runrecord.State{
+		Status: runrecord.Running, PID: 12345, Hostname: "old-vm", Kind: runrecord.Implement, TicketRef: "#345",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runrecord.Write(runrecord.Path(recoveryDir), runrecord.State{
+		Status: runrecord.Failed, Kind: runrecord.Implement, TicketRef: "#345",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, predecessorDir, "metadata.txt", "Branch: feat/recovery\n")
+	writeWebArtifact(t, recoveryDir, "metadata.txt", "Branch: feat/recovery\nPredecessor: "+predecessorID+"\n")
+	writeWebArtifact(t, recoveryDir, "summary.txt", "Iterations: 1\nFinal verdict: none\nSummary: Continued the work\nRecovery of: "+predecessorID+"\n")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	predecessorPage := serveRun(t, server.Handler(), predecessorDir, "/runs")
+	if !strings.Contains(predecessorPage, `<span class="status-pill red">Interrupted</span>`) ||
+		!strings.Contains(predecessorPage, "Recovered by "+recoveryID) ||
+		strings.Contains(predecessorPage, "Recover with:") {
+		t.Fatalf("Predecessor page = %q, want Interrupted and Recovered by Recovery ID", predecessorPage)
+	}
+	recoveryPage := serveRun(t, server.Handler(), recoveryDir, "/runs")
+	if !strings.Contains(recoveryPage, "Recovery of "+predecessorID) || !strings.Contains(recoveryPage, "Continued the work") {
+		t.Fatalf("Recovery page = %q, want Recovery of predecessor and its summary", recoveryPage)
 	}
 }
 

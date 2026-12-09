@@ -40,25 +40,28 @@ type RunPage struct {
 
 // RunDetail contains the values shown in the Run page header.
 type RunDetail struct {
-	RunDir        string
-	ProjectName   string
-	ProjectPath   string
-	TicketRef     string
-	Branch        string
-	Kind          runrecord.Kind
-	Status        runrecord.ObservedStatus
-	Activity      string
-	Iteration     int
-	MaxIterations int
-	Question      string
-	QuestionID    string
-	StartedAt     time.Time
-	EndedAt       *time.Time
-	Duration      time.Duration
-	DurationKnown bool
-	TotalTokens   int64
-	TokensKnown   bool
-	Refreshing    bool
+	RunDir         string
+	ProjectName    string
+	ProjectPath    string
+	TicketRef      string
+	Branch         string
+	RecoveryOf     string
+	RecoveredBy    string
+	RecoverCommand string
+	Kind           runrecord.Kind
+	Status         runrecord.ObservedStatus
+	Activity       string
+	Iteration      int
+	MaxIterations  int
+	Question       string
+	QuestionID     string
+	StartedAt      time.Time
+	EndedAt        *time.Time
+	Duration       time.Duration
+	DurationKnown  bool
+	TotalTokens    int64
+	TokensKnown    bool
+	Refreshing     bool
 }
 
 // RunMetadata contains the metadata and recorded session IDs for a Run.
@@ -175,7 +178,7 @@ func (reader *Reader) ReadRun(runDir string) (RunPage, error) {
 	if err != nil {
 		return RunPage{}, fmt.Errorf("resolve Run directory: %w", err)
 	}
-	record, err := reader.runs.Read(path)
+	records, record, err := reader.readRunRecords(filepath.Dir(path), path)
 	if err != nil {
 		return RunPage{}, fmt.Errorf("%w: %s: %v", ErrRunNotFound, path, err)
 	}
@@ -183,8 +186,14 @@ func (reader *Reader) ReadRun(runDir string) (RunPage, error) {
 	metadata := record.Metadata
 	sessions := readRunSessions(record.Sessions)
 	artifact := readRunUsage(record)
-	status := reader.runs.ObserveStatus(path, reader.markerHostForRun(path), currentHostname())
+	links := recoveryLinksFromRecords(records)[filepath.Base(path)]
+	status := observeRunStatus(reader.runs, path, reader.markerHostForRun(path), currentHostname(), links)
 	detail := buildRunDetail(path, metadata, status, record.State, record.HasState)
+	detail.RecoveryOf = links.RecoveryOf
+	detail.RecoveredBy = links.RecoveredBy
+	if runrecord.CanRecoverWithoutForce(records, record, detail.Status) {
+		detail.RecoverCommand = runrecord.FormatRecoveryCommand(detail.TicketRef)
+	}
 	addRunUsageTotals(&detail, artifact)
 	page := RunPage{
 		Run:           detail,
@@ -233,7 +242,13 @@ func (reader *Reader) ReadActivitySpan(runDir, spanID string) (ActivitySpanDetai
 	if start.Activity == runrecord.Gating && start.Attempt <= 0 {
 		start.Attempt = gateAttemptFromActivityOrder(record.Activities, start)
 	}
-	status := reader.runs.ObserveStatus(path, reader.markerHostForRun(path), currentHostname())
+	recoveries, err := reader.readRecoveryLinks(filepath.Dir(path))
+	if err != nil {
+		return ActivitySpanDetails{}, err
+	}
+	status := observeRunStatus(
+		reader.runs, path, reader.markerHostForRun(path), currentHostname(), recoveries[filepath.Base(path)],
+	)
 	return ActivitySpanDetails{
 		Start: start, End: end, Metadata: record.Metadata,
 		Publication: record.Summary.Publication,

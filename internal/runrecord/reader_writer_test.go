@@ -68,6 +68,22 @@ func TestReaderReadsIndividualFiles(t *testing.T) {
 	}
 }
 
+func TestWriterRecordsPredecessor(t *testing.T) {
+	origin, _ := newRunDirectory(t)
+	writer, err := CreateNamedWriter(origin, "20261208T150001.000000000Z-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{Kind: Implement, Branch: "feature", BranchPoint: "base", WorkRoot: origin, Predecessor: "previous-run"}
+	if err := writer.WriteMetadata(spec); err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := NewReader(nil).ReadMetadata(writer.Directory())
+	if err != nil || metadata.Predecessor != "previous-run" {
+		t.Fatalf("ReadMetadata() predecessor = %q, %v", metadata.Predecessor, err)
+	}
+}
+
 func TestReaderReadsState(t *testing.T) {
 	_, runDir := newRunDirectory(t)
 	now := time.Date(2026, time.September, 29, 20, 0, 0, 0, time.UTC)

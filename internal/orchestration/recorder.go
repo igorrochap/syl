@@ -63,6 +63,7 @@ type diskRunRecorder struct {
 	runState      runrecord.State
 	warningOutput io.Writer
 	marker        *sylhome.LiveRun
+	predecessor   string
 }
 
 var _ RunRecorder = (*diskRunRecorder)(nil)
@@ -97,6 +98,7 @@ func openDiskRun(originRoot string, sylHome sylhome.Dir, warningOutput io.Writer
 		writer:        writer,
 		usage:         usage.NewArtifact(),
 		warningOutput: warningOutput,
+		predecessor:   spec.Predecessor,
 		runState:      newRunState(spec),
 	}
 	recorder.RecordState(recorder.runState)
@@ -107,6 +109,7 @@ func openDiskRun(originRoot string, sylHome sylhome.Dir, warningOutput io.Writer
 		return nil, recorder.failOpen(err)
 	}
 	recorder.createLiveRunMarker(sylHome, originRoot)
+	recorder.removePredecessorMarker(sylHome)
 	return recorder, nil
 }
 
@@ -141,6 +144,32 @@ func (recorder *diskRunRecorder) createLiveRunMarker(sylHome sylhome.Dir, projec
 		return
 	}
 	recorder.marker = &marker
+}
+
+func (recorder *diskRunRecorder) removePredecessorMarker(sylHome sylhome.Dir) {
+	if recorder.predecessor == "" || sylHome.String() == "" {
+		return
+	}
+	predecessorDir := filepath.Join(filepath.Dir(recorder.dir), recorder.predecessor)
+	predecessorDir, err := filepath.EvalSymlinks(predecessorDir)
+	if err != nil {
+		recorder.warn("resolve Recovery Predecessor", err)
+		return
+	}
+	runs, err := sylHome.LiveRuns()
+	if err != nil {
+		recorder.warn("read live-run markers", err)
+		return
+	}
+	for _, run := range runs {
+		markerDir, err := filepath.EvalSymlinks(run.RunDir)
+		if err != nil || filepath.Clean(markerDir) != filepath.Clean(predecessorDir) {
+			continue
+		}
+		if err := run.Unmark(); err != nil {
+			recorder.warn("remove Predecessor live-run marker", err)
+		}
+	}
 }
 
 func (recorder *diskRunRecorder) RecordState(state runrecord.State) {
@@ -241,7 +270,7 @@ func (recorder *diskRunRecorder) RecordSessions(iteration int, role string, sess
 
 func (recorder *diskRunRecorder) WriteSummary(summary implementSummary) error {
 	return recorder.writer.WriteSummary(runrecord.SummaryInput{
-		Iterations: summary.iterations, Final: summary.final, Nits: summary.nits,
+		Iterations: summary.iterations, RecoveryOf: recorder.predecessor, Final: summary.final, Nits: summary.nits,
 		DiffStat: summary.diffStat, WorktreePath: summary.worktreePath,
 		ExhaustionReason: summary.exhaustionReason, NitBudgetOverrides: summary.nitBudgetOverrides, PullRequestURL: summary.pullRequestURL,
 		PublicationNotice: summary.attachmentNotice, Publication: summary.publication,

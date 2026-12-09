@@ -22,6 +22,8 @@ import (
 
 func TestRunImplementFailureReportsUncommittedWork(t *testing.T) {
 	options, git := failedImplementOptions(t)
+	var output bytes.Buffer
+	options.Output = &output
 	git.status = " M modified.go\nA  staged.go\n?? new file.go\nR  old.go -> renamed.go\n"
 	cause := errors.New("harness stopped unexpectedly")
 	changedPath := filepath.Join(options.WorkRoot, "modified.go")
@@ -45,9 +47,35 @@ func TestRunImplementFailureReportsUncommittedWork(t *testing.T) {
 		t.Fatalf("error output = %q, want %q", err.Error(), want)
 	}
 	assertFailedImplementState(t, options, git, runrecord.Failed)
+	if !strings.Contains(output.String(), "Recover with: syl recover #213") {
+		t.Fatalf("terminal output = %q, want recover command", output.String())
+	}
 	contents, readErr := os.ReadFile(changedPath)
 	if readErr != nil || string(contents) != "implementation in progress\n" {
 		t.Fatalf("work root contents = %q, error = %v, want preserved implementation", contents, readErr)
+	}
+}
+
+func TestRunImplementFailureOmitsRecoveryCommandWhenTicketHasNewerRun(t *testing.T) {
+	options, _ := failedImplementOptions(t)
+	var output bytes.Buffer
+	options.Output = &output
+	newer, err := runrecord.CreateNamedWriter(options.OriginRoot, "99991231T235959.000000000Z-213")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := newer.WriteMetadata(runrecord.Spec{Kind: runrecord.Implement, TicketRef: "#213"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := newer.WriteState(runrecord.State{Status: runrecord.Approved, Kind: runrecord.Implement, TicketRef: "#213"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RunImplement(context.Background(), options); err == nil {
+		t.Fatal("RunImplement() error = nil, want failed implement error")
+	}
+	if strings.Contains(output.String(), "Recover with:") {
+		t.Fatalf("terminal output = %q, want no recovery command when a newer Run exists", output.String())
 	}
 }
 
@@ -120,6 +148,9 @@ func TestRunImplementCancellationReportsUncommittedWork(t *testing.T) {
 	}
 	if !regexp.MustCompile(`cancelled \(\d+\.\ds\)`).MatchString(output.String()) {
 		t.Fatalf("terminal output = %q, want a cancelled Activity span with duration", output.String())
+	}
+	if !strings.Contains(output.String(), "Recover with: syl recover #213") {
+		t.Fatalf("terminal output = %q, want recover command", output.String())
 	}
 	for _, detail := range []string{"Failure transcript (", "Session transcript:", "Run directory:"} {
 		if strings.Contains(err.Error(), detail) || strings.Contains(output.String(), detail) {

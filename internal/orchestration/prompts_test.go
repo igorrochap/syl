@@ -500,3 +500,11 @@ func TestRevisionPromptsCarryNits(t *testing.T) {
 		assertContainsAll(t, prompt, "Blocking findings:\n- [blocking] a.go:1 — block", "Nits:\n- [nit] b.go:2 — nit issue")
 	}
 }
+
+func TestRecoveryImplementPromptNamesInterruptedTurn(t *testing.T) {
+	params := implementIterationsParams{ticket: tracker.Ticket{Number: 42}, recovery: &RecoveryOptions{Iteration: 3, ImplementSession: "session-3"}}
+	got := implementTurnPrompt(params, implementTurnParams{iteration: 3, recoverySessionTurn: true})
+	if !strings.HasPrefix(got, "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress.") {
+		t.Fatalf("recovery prompt = %q, want interrupted-turn instructions first", got)
+	}
+}

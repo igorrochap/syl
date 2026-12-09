@@ -111,12 +111,19 @@ The live, harness-neutral record of the prose, tool lines, and available thinkin
 _Avoid_: session transcript
 
 **Live-run marker**:
-A user-level pointer a Run creates when it starts and removes when it ends, so what is running right now can be found without walking any Project's history. Points to the Run; holds none of its state. A marker whose Run is Interrupted is an orphan, and dismissing it never touches the Run.
+A user-level pointer a Run creates when it starts and removes when it ends, so what is running right now can be found without walking any Project's history. Points to the Run; holds none of its state. A marker whose Run is Interrupted is an orphan. Dismissing it or starting a Recovery for its Run removes only the marker, never the Run record.
 _Avoid_: lock, active state, index
 
 **Interrupted**:
-A Run whose status is still running but whose process is gone. Always derived when observed, never recorded.
+A Run whose status is still running but whose process is gone — or which already has a Recovery, since starting one asserts the process is gone. Always derived when observed, never recorded.
 _Avoid_: crashed, stale, dead
+
+**Recovery**:
+A Run started from a broken Predecessor that continues the Predecessor's work at the point where it stopped. The Predecessor keeps its own Run status; the Recovery never rewrites it.
+_Avoid_: resume, retry, restart, continue
+
+**Predecessor**:
+The Run a Recovery continues. A Recovery has exactly one Predecessor, and a Run is the Predecessor of at most one Recovery. A Recovery may itself become a Predecessor, forming a chain that shares one iteration budget and one iteration numbering.
 
 **resume**:
 Re-enter an existing Harness session, keeping its history.

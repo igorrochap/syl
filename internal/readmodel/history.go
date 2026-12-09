@@ -111,6 +111,81 @@ type HistoryRun struct {
 	TokensKnown   bool
 }
 
+type runRecoveryLinks struct {
+	RecoveryOf  string
+	RecoveredBy string
+}
+
+func recoveryLinksFromEntries(runsPath string, entries []os.DirEntry, runs *runrecord.Reader) map[string]runRecoveryLinks {
+	records := make([]runrecord.Record, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		metadata, err := runs.ReadMetadata(filepath.Join(runsPath, entry.Name()))
+		if err != nil {
+			continue
+		}
+		records = append(records, runrecord.Record{
+			Directory: filepath.Join(runsPath, entry.Name()), Metadata: metadata,
+		})
+	}
+	return recoveryLinksFromRecords(records)
+}
+
+func recoveryLinksFromRecords(records []runrecord.Record) map[string]runRecoveryLinks {
+	links := make(map[string]runRecoveryLinks, len(records))
+	for _, record := range records {
+		name := filepath.Base(record.Directory)
+		links[name] = runRecoveryLinks{RecoveryOf: record.Metadata.Predecessor}
+		if record.Metadata.Predecessor == "" {
+			continue
+		}
+		predecessor := links[record.Metadata.Predecessor]
+		predecessor.RecoveredBy = name
+		links[record.Metadata.Predecessor] = predecessor
+	}
+	return links
+}
+
+func (reader *Reader) readRunRecords(runsPath, targetDir string) ([]runrecord.Record, runrecord.Record, error) {
+	records, err := reader.runs.ReadRecordsInDirectory(runsPath)
+	if err != nil {
+		return nil, runrecord.Record{}, fmt.Errorf("read Run records %s: %w", runsPath, err)
+	}
+	var target runrecord.Record
+	foundTarget := false
+	for _, record := range records {
+		if filepath.Clean(record.Directory) == filepath.Clean(targetDir) {
+			target = record
+			foundTarget = true
+		}
+	}
+	if !foundTarget {
+		return nil, runrecord.Record{}, errors.New("Run is missing from history")
+	}
+	return records, target, nil
+}
+
+func observeRunStatus(
+	runs *runrecord.Reader,
+	runDir, markerHost, localHost string,
+	links runRecoveryLinks,
+) runrecord.ObservedStatus {
+	return runs.ObserveStatusWithRecovery(runDir, markerHost, localHost, links.RecoveredBy != "")
+}
+
+func (reader *Reader) readRecoveryLinks(runsPath string) (map[string]runRecoveryLinks, error) {
+	entries, err := reader.files.ReadDir(runsPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]runRecoveryLinks{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read Recovery links %s: %w", runsPath, err)
+	}
+	return recoveryLinksFromEntries(runsPath, entries, reader.runs), nil
+}
+
 // ReadProject reads one registered Project and only that Project's Run history.
 func (reader *Reader) ReadProject(projectPath string) (ProjectPage, error) {
 	entries, err := reader.sylHome.Projects()
@@ -125,16 +200,14 @@ func (reader *Reader) ReadProject(projectPath string) (ProjectPage, error) {
 	}
 
 	project, _, _ := inspectProject(path, entry)
-	liveRunCount, err := reader.readLiveRunCount(path)
-	if err != nil {
-		return ProjectPage{}, err
-	}
-	project.LiveRunCount = liveRunCount
 	page := ProjectPage{Project: project}
-	if project.Health == HealthMissing {
-		return page, nil
+	if project.Health != HealthMissing {
+		page.Runs, err = reader.readProjectHistory(path)
+		if err != nil {
+			return ProjectPage{}, err
+		}
 	}
-	page.Runs, err = reader.readProjectHistory(path)
+	page.Project.LiveRunCount, err = reader.readLiveRunCount(path)
 	if err != nil {
 		return ProjectPage{}, err
 	}
@@ -146,23 +219,38 @@ func (reader *Reader) readLiveRunCount(projectPath string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("read live-run markers: %w", err)
 	}
+	recoveries, err := reader.projectRecoveryLinks(projectPath)
+	if err != nil {
+		return 0, err
+	}
 	canonicalProjectPath, err := filepath.EvalSymlinks(projectPath)
 	if err != nil {
 		canonicalProjectPath = projectPath
 	}
-	localHost := currentHostname()
 	count := 0
 	for _, run := range runs {
 		if filepath.Clean(run.ProjectPath) != filepath.Clean(canonicalProjectPath) {
 			continue
 		}
-		status := reader.runs.ObserveStatus(run.RunDir, run.Host, localHost)
+		links := recoveries[filepath.Base(run.RunDir)]
+		status := observeRunStatus(reader.runs, run.RunDir, run.Host, currentHostname(), links)
 		if status != runrecord.ObservedRunning {
 			continue
 		}
 		count++
 	}
 	return count, nil
+}
+
+func (reader *Reader) projectRecoveryLinks(projectPath string) (map[string]runRecoveryLinks, error) {
+	reader.mu.Lock()
+	history := reader.history[projectPath]
+	reader.mu.Unlock()
+	if history.recoveries != nil {
+		return history.recoveries, nil
+	}
+	runsPath := runrecord.RunsDirectory(projectPath)
+	return reader.readRecoveryLinks(runsPath)
 }
 
 func (reader *Reader) markerHostForRun(runDir string) string {
@@ -193,7 +281,8 @@ func ReadProject(sylHome sylhome.Dir, projectPath string) (ProjectPage, error) {
 }
 
 type projectHistory struct {
-	runs map[string]cachedHistoryRun
+	runs       map[string]cachedHistoryRun
+	recoveries map[string]runRecoveryLinks
 }
 
 type cachedHistoryRun struct {
@@ -220,6 +309,7 @@ func (reader *Reader) readProjectHistory(projectPath string) ([]HistoryRun, erro
 	if err != nil {
 		return nil, fmt.Errorf("read Run history %s: %w", runsPath, err)
 	}
+	recoveries := recoveryLinksFromEntries(runsPath, entries, reader.runs)
 
 	reader.mu.Lock()
 	defer reader.mu.Unlock()
@@ -234,15 +324,16 @@ func (reader *Reader) readProjectHistory(projectPath string) ([]HistoryRun, erro
 			continue
 		}
 		name := entry.Name()
+		links := recoveries[name]
 		cached, exists := previous.runs[name]
 		if !exists {
-			cached = reader.readNewHistoryRun(runsPath, name)
+			cached = reader.readNewHistoryRun(runsPath, name, links)
 		} else if !cached.terminal {
-			cached = reader.refreshRunningHistoryRun(runsPath, cached)
+			cached = reader.refreshRunningHistoryRun(runsPath, cached, links)
 		}
 		current[name] = cached
 	}
-	reader.history[projectPath] = projectHistory{runs: current}
+	reader.history[projectPath] = projectHistory{runs: current, recoveries: recoveries}
 
 	result := make([]HistoryRun, 0, len(current))
 	for _, cached := range current {
@@ -254,7 +345,7 @@ func (reader *Reader) readProjectHistory(projectPath string) ([]HistoryRun, erro
 	return result, nil
 }
 
-func (reader *Reader) readNewHistoryRun(runsPath, name string) cachedHistoryRun {
+func (reader *Reader) readNewHistoryRun(runsPath, name string, links runRecoveryLinks) cachedHistoryRun {
 	runDir := filepath.Join(runsPath, name)
 	record, _ := reader.runs.Read(runDir)
 	metadata := record.Metadata
@@ -268,7 +359,7 @@ func (reader *Reader) readNewHistoryRun(runsPath, name string) cachedHistoryRun 
 	cached := cachedHistoryRun{name: name, run: base}
 
 	if record.HasState {
-		cached.run = reader.historyRunFromState(base, record.State)
+		cached.run = reader.historyRunFromState(base, record.State, links)
 		cached.terminal = record.State.Status != runrecord.Running
 		if cached.terminal {
 			reader.readFinalHistoryArtifacts(record, &cached)
@@ -277,12 +368,16 @@ func (reader *Reader) readNewHistoryRun(runsPath, name string) cachedHistoryRun 
 		return cached
 	}
 
-	reader.readLegacyHistoryRun(record, &cached)
+	reader.readLegacyHistoryRun(record, &cached, links)
 	reader.readHistoryUsage(record, &cached.run)
 	return cached
 }
 
-func (reader *Reader) refreshRunningHistoryRun(runsPath string, cached cachedHistoryRun) cachedHistoryRun {
+func (reader *Reader) refreshRunningHistoryRun(
+	runsPath string,
+	cached cachedHistoryRun,
+	links runRecoveryLinks,
+) cachedHistoryRun {
 	runDir := filepath.Join(runsPath, cached.name)
 	record, err := reader.runs.Read(runDir)
 	if err != nil {
@@ -292,7 +387,7 @@ func (reader *Reader) refreshRunningHistoryRun(runsPath string, cached cachedHis
 		return cached
 	}
 	state := record.State
-	cached.run = reader.historyRunFromState(cached.run, state)
+	cached.run = reader.historyRunFromState(cached.run, state, links)
 	cached.run.TotalTokens = 0
 	cached.run.TokensKnown = false
 	reader.readHistoryUsage(record, &cached.run)
@@ -304,14 +399,14 @@ func (reader *Reader) refreshRunningHistoryRun(runsPath string, cached cachedHis
 	return cached
 }
 
-func (reader *Reader) historyRunFromState(run HistoryRun, state runrecord.State) HistoryRun {
+func (reader *Reader) historyRunFromState(run HistoryRun, state runrecord.State, links runRecoveryLinks) HistoryRun {
 	if state.TicketRef != "" {
 		run.TicketRef = state.TicketRef
 	}
 	if state.Kind != "" {
 		run.Kind = state.Kind
 	}
-	run.Status = reader.runs.ObserveStatus(run.RunDir, reader.markerHostForRun(run.RunDir), currentHostname())
+	run.Status = observeRunStatus(reader.runs, run.RunDir, reader.markerHostForRun(run.RunDir), currentHostname(), links)
 	run.Activity = string(state.Activity)
 	run.Iteration = state.Iteration
 	run.MaxIterations = state.MaxIterations
@@ -327,14 +422,14 @@ func (reader *Reader) historyRunFromState(run HistoryRun, state runrecord.State)
 	return run
 }
 
-func (reader *Reader) readLegacyHistoryRun(record runrecord.Record, cached *cachedHistoryRun) {
+func (reader *Reader) readLegacyHistoryRun(record runrecord.Record, cached *cachedHistoryRun, links runRecoveryLinks) {
 	if cached.run.TicketRef == "" && cached.run.Kind == runrecord.Implement {
 		if ticketNumber := runrecord.LegacyTicketNumber(cached.name); ticketNumber != "" {
 			cached.run.TicketRef = "#" + ticketNumber
 		}
 	}
-	cached.run.Status = reader.runs.ObserveStatus(
-		cached.run.RunDir, reader.markerHostForRun(cached.run.RunDir), currentHostname(),
+	cached.run.Status = observeRunStatus(
+		reader.runs, cached.run.RunDir, reader.markerHostForRun(cached.run.RunDir), currentHostname(), links,
 	)
 	if cached.run.Status == runrecord.ObservedCompleted {
 		cached.run.Verdict = record.Summary.FinalVerdict

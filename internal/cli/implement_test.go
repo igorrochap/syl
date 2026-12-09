@@ -2894,6 +2894,9 @@ type resumingLoopHarness struct {
 	handoffCalls         []resumeCall
 	resumeErr            error
 	resumeWaitErr        error
+	implementResumeHook  func(harness.Request) error
+	runHook              func(harness.Request) error
+	resumeHook           func(string, harness.Request) error
 }
 
 type resumeCall struct {
@@ -2902,6 +2905,11 @@ type resumeCall struct {
 }
 
 func (h *resumingLoopHarness) Run(_ context.Context, request harness.Request) (harness.Stream, error) {
+	if h.runHook != nil {
+		if err := h.runHook(request); err != nil {
+			return nil, err
+		}
+	}
 	h.requests = append(h.requests, request)
 	index := len(h.requests) - 1
 	if strings.Contains(request.Prompt, "/implement") || strings.Contains(request.Prompt, "/fix-review") {
@@ -2919,6 +2927,11 @@ func (h *resumingLoopHarness) Run(_ context.Context, request harness.Request) (h
 }
 
 func (h *resumingLoopHarness) Resume(_ context.Context, sessionID string, request harness.Request) (harness.Stream, error) {
+	if h.resumeHook != nil {
+		if err := h.resumeHook(sessionID, request); err != nil {
+			return nil, err
+		}
+	}
 	if strings.HasPrefix(request.Prompt, "/handoff ") {
 		// The handoff turn writes no handoff document here, so the next
 		// iteration keeps resuming the same implementer session.
@@ -2927,6 +2940,11 @@ func (h *resumingLoopHarness) Resume(_ context.Context, sessionID string, reques
 	}
 	if strings.Contains(request.Prompt, "/implement") || strings.Contains(request.Prompt, "/fix-review") {
 		h.implementResumeCalls = append(h.implementResumeCalls, resumeCall{sessionID: sessionID, request: request})
+		if h.implementResumeHook != nil {
+			if err := h.implementResumeHook(request); err != nil {
+				return nil, err
+			}
+		}
 		if err := os.WriteFile(filepath.Join(h.root, "change.txt"), []byte(fmt.Sprintf("implemented-resume-%d\n", len(h.implementResumeCalls))), 0o644); err != nil {
 			return nil, err
 		}
@@ -3053,12 +3071,17 @@ func (*loopHarness) AttachSession(context.Context, string, harness.Request) erro
 }
 
 type loopGHRunner struct {
-	calls      []string
-	issueTitle string
+	calls       []string
+	issueTitle  string
+	issueNumber int
 }
 
 func (r *loopGHRunner) Run(_ context.Context, args ...string) (string, error) {
 	call := strings.Join(args, " ")
+	issueNumber := r.issueNumber
+	if issueNumber == 0 {
+		issueNumber = 42
+	}
 	r.calls = append(r.calls, call)
 	if strings.HasPrefix(call, "pr create --draft ") {
 		return "https://github.com/example/project/pull/23\n", nil
@@ -3073,13 +3096,13 @@ func (r *loopGHRunner) Run(_ context.Context, args ...string) (string, error) {
 		return "[]", nil
 	case "label list --limit 100 --json name":
 		return `[{"name":"todo"},{"name":"doing"}]`, nil
-	case "issue view 42 --json number,title,body,state,labels":
+	case fmt.Sprintf("issue view %d --json number,title,body,state,labels", issueNumber):
 		title := r.issueTitle
 		if title == "" {
 			title = "Add resilient workflow"
 		}
-		return fmt.Sprintf(`{"number":42,"title":%q,"body":"Acceptance criteria: leave a working implementation.","state":"OPEN","labels":[{"name":"todo"}]}`, title), nil
-	case "issue edit 42 --add-label doing --remove-label todo":
+		return fmt.Sprintf(`{"number":%d,"title":%q,"body":"Acceptance criteria: leave a working implementation.","state":"OPEN","labels":[{"name":"todo"}]}`, issueNumber, title), nil
+	case fmt.Sprintf("issue edit %d --add-label doing --remove-label todo", issueNumber):
 		return "", nil
 	default:
 		return "", fmt.Errorf("unexpected gh command %q", call)

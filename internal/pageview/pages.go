@@ -260,22 +260,25 @@ type Run struct {
 
 // RunDetail contains display-ready values shown in the Run page header.
 type RunDetail struct {
-	RunDir      string
-	ProjectName string
-	ProjectPath string
-	Ticket      string
-	Branch      string
-	Kind        string
-	Status      RunStatus
-	Activity    string
-	Iteration   string
-	Question    string
-	QuestionID  string
-	Started     string
-	Ended       string
-	Duration    string
-	Tokens      string
-	Refreshing  bool
+	RunDir         string
+	ProjectName    string
+	ProjectPath    string
+	Ticket         string
+	Branch         string
+	RecoveryOf     string
+	RecoveredBy    string
+	RecoverCommand string
+	Kind           string
+	Status         RunStatus
+	Activity       string
+	Iteration      string
+	Question       string
+	QuestionID     string
+	Started        string
+	Ended          string
+	Duration       string
+	Tokens         string
+	Refreshing     bool
 }
 
 // PageChrome contains the display values shared by a page's outer layout.
@@ -443,22 +446,25 @@ func buildRunDetail(run readmodel.RunDetail) RunDetail {
 		tokens = FormatTokenCount(run.TotalTokens)
 	}
 	return RunDetail{
-		RunDir:      run.RunDir,
-		ProjectName: run.ProjectName,
-		ProjectPath: run.ProjectPath,
-		Ticket:      FormatTicketReference(run.TicketRef, TicketByNumber),
-		Branch:      displayOrDash(run.Branch),
-		Kind:        FormatRunKind(run.Kind, RunKindAsDash),
-		Status:      PresentRunStatus(run.Status),
-		Activity:    run.Activity,
-		Iteration:   FormatIteration(run.Iteration, run.MaxIterations, IterationRunSummary),
-		Question:    run.Question,
-		QuestionID:  run.QuestionID,
-		Started:     FormatAbsoluteTime(run.StartedAt, AbsoluteDateTime),
-		Ended:       ended,
-		Duration:    duration,
-		Tokens:      tokens,
-		Refreshing:  run.Refreshing,
+		RunDir:         run.RunDir,
+		ProjectName:    run.ProjectName,
+		ProjectPath:    run.ProjectPath,
+		Ticket:         FormatTicketReference(run.TicketRef, TicketByNumber),
+		Branch:         displayOrDash(run.Branch),
+		RecoveryOf:     run.RecoveryOf,
+		RecoveredBy:    run.RecoveredBy,
+		RecoverCommand: run.RecoverCommand,
+		Kind:           FormatRunKind(run.Kind, RunKindAsDash),
+		Status:         PresentRunStatus(run.Status),
+		Activity:       run.Activity,
+		Iteration:      FormatIteration(run.Iteration, run.MaxIterations, IterationRunSummary),
+		Question:       run.Question,
+		QuestionID:     run.QuestionID,
+		Started:        FormatAbsoluteTime(run.StartedAt, AbsoluteDateTime),
+		Ended:          ended,
+		Duration:       duration,
+		Tokens:         tokens,
+		Refreshing:     run.Refreshing,
 	}
 }
 

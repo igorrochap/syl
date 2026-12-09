@@ -17,6 +17,7 @@ type ReviewVerdict struct {
 // RunSummary is the final summary printed after an implement/review loop.
 type RunSummary struct {
 	Iterations         int
+	RecoveryOf         string
 	FinalVerdict       string
 	Summary            string
 	NitFindings        []Finding
@@ -49,6 +50,7 @@ func (r *Renderer) RunSummary(value RunSummary) error {
 		{text: "Final verdict: " + value.FinalVerdict, style: r.verdictStyle(value.FinalVerdict)},
 		{text: "Summary: " + value.Summary, style: r.style.label},
 	}
+	lines = appendRecoverySummaryLine(lines, value.RecoveryOf, r.style.label)
 	for _, override := range value.NitBudgetOverrides {
 		lines = append(lines, outputLine{text: override.String(), style: r.style.label})
 	}
@@ -84,6 +86,20 @@ func (r *Renderer) RunSummary(value RunSummary) error {
 		}
 	}
 	return r.writeReviewLines(lines)
+}
+
+// RecoverCommand writes the command for continuing a broken implement Run.
+func (r *Renderer) RecoverCommand(command string) error {
+	return r.writeReviewLines([]outputLine{{
+		text: "Recover with: " + command, style: r.style.label,
+	}})
+}
+
+func appendRecoverySummaryLine(lines []outputLine, predecessor string, style lipgloss.Style) []outputLine {
+	if predecessor == "" {
+		return lines
+	}
+	return append(lines, outputLine{text: "Recovery of: " + predecessor, style: style})
 }
 
 func (r *Renderer) verdictStyle(status string) lipgloss.Style {

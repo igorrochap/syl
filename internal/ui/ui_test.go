@@ -148,6 +148,30 @@ func TestPrimitivesHavePlainAndStyledGoldens(t *testing.T) {
 	}
 }
 
+func TestRunSummaryNamesRecoveryPredecessor(t *testing.T) {
+	var output bytes.Buffer
+	renderer := New(&output, Caps{Width: 80})
+	if err := renderer.RunSummary(RunSummary{
+		RecoveryOf: "20261209T190000.000000000Z-345", FinalVerdict: "approve", Summary: "continued",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Recovery of: 20261209T190000.000000000Z-345") {
+		t.Fatalf("RunSummary() = %q, want Recovery of predecessor", output.String())
+	}
+}
+
+func TestRecoverCommandPrintsCommand(t *testing.T) {
+	var output bytes.Buffer
+	renderer := New(&output, Caps{Width: 80})
+	if err := renderer.RecoverCommand("syl recover #213"); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != "Recover with: syl recover #213\n" {
+		t.Fatalf("RecoverCommand() = %q, want the recover command", got)
+	}
+}
+
 func TestASCIIOutputUsesFallbackGlyphs(t *testing.T) {
 	var output bytes.Buffer
 	renderer := New(&output, Caps{Width: 48})

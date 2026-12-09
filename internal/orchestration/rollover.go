@@ -66,7 +66,7 @@ func runHandoffTurn(ctx context.Context, params implementIterationsParams, hando
 		mode:           handoff.mode,
 		request:        implementerRequest(params, composeHandoffTurnPrompt(handoffPath)),
 		sessionID:      handoff.sessionID,
-		resumeOnly:     true,
+		sessionPolicy:  resumeImplementerSessionOnly,
 		usageStartedAt: handoff.usageStartedAt,
 	})
 	if err != nil {

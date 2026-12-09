@@ -792,6 +792,7 @@ func TestRunImplementRecordsExhaustedAndCancelledStates(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			sylHome := t.TempDir()
+			var output bytes.Buffer
 			err := RunImplement(test.ctx(), ImplementOptions{
 				OriginRoot: root, WorkRoot: root, Git: &implementRunGit{}, OriginGit: &implementRunGit{},
 				OpenRun:      NewDiskRunOpener(root, testSylHome(t, sylHome), io.Discard),
@@ -804,7 +805,7 @@ func TestRunImplementRecordsExhaustedAndCancelledStates(t *testing.T) {
 					Loop: config.LoopConfig{MaxIterations: 1},
 				},
 				Implementer: &capturingImplementAdapter{response: "implemented"}, Reviewer: test.reviewer,
-				Input: strings.NewReader(""), Output: io.Discard,
+				Input: strings.NewReader(""), Output: &output,
 			})
 			if err == nil || !strings.Contains(err.Error(), test.wantError) {
 				t.Fatalf("RunImplement() error = %v, want %q", err, test.wantError)
@@ -812,6 +813,10 @@ func TestRunImplementRecordsExhaustedAndCancelledStates(t *testing.T) {
 			state := mustReadRunState(t, onlyRunStatePath(t, root))
 			if state.Status != test.wantStatus || state.EndedAt == nil {
 				t.Fatalf("state = %#v, want %s with ended time", state, test.wantStatus)
+			}
+			wantRecoverCommand := test.wantStatus == runrecord.Failed || test.wantStatus == runrecord.Cancelled
+			if hasRecoverCommand := strings.Contains(output.String(), "Recover with: syl recover #180"); hasRecoverCommand != wantRecoverCommand {
+				t.Fatalf("terminal output = %q, recover command present = %t, want %t", output.String(), hasRecoverCommand, wantRecoverCommand)
 			}
 			markers, markerErr := testSylHome(t, sylHome).LiveRuns()
 			if markerErr != nil {
