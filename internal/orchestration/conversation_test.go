@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/ui"
@@ -1252,6 +1253,8 @@ type conversationResumeCall struct {
 	sessionID string
 	prompt    string
 	mcp       bool
+	model     string
+	effort    config.Effort
 }
 
 func (a *scriptedConversationAdapter) Run(_ context.Context, request harness.Request) (harness.Stream, error) {
@@ -1276,7 +1279,7 @@ func (a *scriptedConversationAdapter) Resume(_ context.Context, sessionID string
 	if handoffPath, isHandoff := handoffTurnPath(request.Prompt); isHandoff {
 		return a.resumeHandoff(sessionID, handoffPath, request)
 	}
-	a.resumeCalls = append(a.resumeCalls, conversationResumeCall{sessionID: sessionID, prompt: request.Prompt, mcp: request.MCP})
+	a.resumeCalls = append(a.resumeCalls, conversationResumeCall{sessionID: sessionID, prompt: request.Prompt, mcp: request.MCP, model: request.Model, effort: request.Effort})
 	index := len(a.resumeCalls) - 1
 	if index >= len(a.resumes) {
 		return nil, &scriptedConversationError{message: "no scripted resume remains"}
