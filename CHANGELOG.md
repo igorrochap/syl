@@ -2,6 +2,70 @@
 
 <!-- version list -->
 
+## v1.56.0 (2026-12-09)
+
+### Bug Fixes
+
+- **cli**: Validate predecessor recovery requirements
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+- **orchestration**: Handle harness changes and fallbacks in recovery
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+- **test**: Increase timeout for activity span resize test
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+### Chores
+
+- **config**: Ignore local AI agent documentation files
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+### Documentation
+
+- **adr**: Add ADR-0010 for recovery runs ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+### Features
+
+- **cli**: Add syl recover command to continue interrupted runs
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+- **cli**: Enhance recover command target selection
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+- **cli**: Introduce recovery runs to resume interrupted workflows
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+- **cli**: Point users to syl recover on broken runs
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+- **cli**: Support recovery re-entry for gating, reviewing, and awaiting-answer states
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+- **orchestration**: Support publication recovery without restarting steps
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+- **orchestration**: Support recovery chain links and derived liveness
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+### Refactoring
+
+- **readmodel**: Extract record loading into runrecord package
+  ([#355](https://github.com/igorrochap/syl/pull/355),
+  [`4f44d27`](https://github.com/igorrochap/syl/commit/4f44d27f02339e38f49d50f2c7f4336250bbc553))
+
+
 ## v1.55.2 (2026-12-07)
 
 ### Bug Fixes
