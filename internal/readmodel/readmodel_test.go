@@ -547,6 +547,7 @@ func TestReaderObservesHostlessRunAsInterruptedOnHistoryAndRunPages(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
+	writeRunArtifact(t, runDir, "metadata.txt", "Branch: feat/recover-hints\n")
 
 	reader := newReader(t, sylHome)
 	runPage, err := reader.ReadRun(runDir)
@@ -556,12 +557,53 @@ func TestReaderObservesHostlessRunAsInterruptedOnHistoryAndRunPages(t *testing.T
 	if runPage.Run.Status != runrecord.ObservedInterrupted {
 		t.Fatalf("Run page status = %q, want interrupted", runPage.Run.Status)
 	}
+	if runPage.Run.RecoverCommand != "syl recover #174" {
+		t.Fatalf("Run page recover command = %q, want syl recover #174", runPage.Run.RecoverCommand)
+	}
 	projectPage, err := reader.ReadProject(project)
 	if err != nil {
 		t.Fatalf("ReadProject() error = %v", err)
 	}
 	if len(projectPage.Runs) != 1 || projectPage.Runs[0].Status != runrecord.ObservedInterrupted {
 		t.Fatalf("Project history = %#v, want one interrupted Run", projectPage.Runs)
+	}
+}
+
+func TestReaderShowsRecoveryCommandOnlyForRecoverableInterruptedImplementRuns(t *testing.T) {
+	project, home := t.TempDir(), t.TempDir()
+	base := time.Now().UTC()
+	fixtures := []struct {
+		name        string
+		state       runrecord.State
+		metadata    string
+		wantCommand string
+	}{
+		{name: "interrupted implement", state: runrecord.State{Status: runrecord.Running, PID: testDeadPID, Kind: runrecord.Implement, TicketRef: "#210", StartedAt: base}, metadata: "Branch: feat/recover-hints\n", wantCommand: "syl recover #210"},
+		{name: "already-recovered", state: runrecord.State{Status: runrecord.Running, PID: testDeadPID, Kind: runrecord.Implement, TicketRef: "#211", StartedAt: base}, metadata: "Branch: feat/recover-hints\n"},
+		{name: "interrupted review", state: runrecord.State{Status: runrecord.Running, PID: testDeadPID, Kind: runrecord.Review, TicketRef: "#212", StartedAt: base}, metadata: "Reviewer harness: claude\n"},
+		{name: "approved", state: runrecord.State{Status: runrecord.Approved, Kind: runrecord.Implement, TicketRef: "#213", StartedAt: base}, metadata: "Branch: feat/recover-hints\n"},
+		{name: "exhausted", state: runrecord.State{Status: runrecord.Exhausted, Kind: runrecord.Implement, TicketRef: "#214", StartedAt: base}, metadata: "Branch: feat/recover-hints\n"},
+	}
+	writeHistoryRun(t, project, "recovery-for-already-recovered", runrecord.State{
+		Status: runrecord.Running, PID: testDeadPID, Kind: runrecord.Implement, TicketRef: "#211", StartedAt: base,
+	}, "Predecessor: already-recovered\n", usage.Artifact{})
+	for _, fixture := range fixtures {
+		runDir := filepath.Join(project, ".syl", "runs", fixture.name)
+		writeHistoryRun(t, project, fixture.name, fixture.state, fixture.metadata, usage.Artifact{})
+		page, err := newReader(t, home).ReadRun(runDir)
+		if err != nil {
+			t.Fatalf("ReadRun(%s) error = %v", fixture.name, err)
+		}
+		if page.Run.RecoverCommand != fixture.wantCommand {
+			t.Errorf("ReadRun(%s).RecoverCommand = %q, want %q", fixture.name, page.Run.RecoverCommand, fixture.wantCommand)
+		}
+	}
+	page, err := newReader(t, home).ReadRun(filepath.Join(project, ".syl", "runs", "already-recovered"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Run.RecoveredBy == "" || page.Run.RecoverCommand != "" {
+		t.Fatalf("recovered Run = %#v, want recovery link and no command", page.Run)
 	}
 }
 

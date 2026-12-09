@@ -795,8 +795,9 @@ func TestRunPageShowsInterruptedActivityAndLeavesRunDirectoryUnchanged(t *testin
 	}
 	body := serveRun(t, server.Handler(), runDir, "/runs")
 	if !strings.Contains(body, `<span class="status-pill red" data-span-field="outcome" data-span-status="red">interrupted</span>`) ||
-		!strings.Contains(body, `<span class="activity-span-duration" data-span-field="duration">1m</span>`) {
-		t.Fatalf("interrupted Activity row = %s, want interrupted outcome and last transcript write duration", body)
+		!strings.Contains(body, `<span class="activity-span-duration" data-span-field="duration">1m</span>`) ||
+		!strings.Contains(body, `Recover with: <code>syl recover #173</code>`) {
+		t.Fatalf("interrupted Run page = %s, want interrupted outcome, duration, and recover command", body)
 	}
 	if after := snapshotFiles(t, runDir); !reflect.DeepEqual(after, before) {
 		t.Fatalf("rendering changed the Run directory: before %#v, after %#v", before, after)
@@ -832,7 +833,8 @@ func TestRunPagesRenderRecoveryChainAndDerivedStatus(t *testing.T) {
 	}
 	predecessorPage := serveRun(t, server.Handler(), predecessorDir, "/runs")
 	if !strings.Contains(predecessorPage, `<span class="status-pill red">Interrupted</span>`) ||
-		!strings.Contains(predecessorPage, "Recovered by "+recoveryID) {
+		!strings.Contains(predecessorPage, "Recovered by "+recoveryID) ||
+		strings.Contains(predecessorPage, "Recover with:") {
 		t.Fatalf("Predecessor page = %q, want Interrupted and Recovered by Recovery ID", predecessorPage)
 	}
 	recoveryPage := serveRun(t, server.Handler(), recoveryDir, "/runs")

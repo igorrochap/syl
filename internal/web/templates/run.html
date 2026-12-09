@@ -239,7 +239,7 @@
 
 <div class="run-page-heading">
 <div class="run-title"><h1>{{.Page.Run.Ticket}}</h1><span>{{.Page.Run.Branch}}</span></div>
-{{$status := .Page.Run.Status}}<div class="run-details"><span class="status-pill {{$status.PillClass}}">{{$status.Label}}</span><span>{{.Page.Run.Kind}}</span><span>·</span><span>{{.Page.Run.Iteration}}</span><span>·</span><span>{{.Page.Run.Started}} → {{.Page.Run.Ended}} ({{.Page.Run.Duration}})</span><span>·</span><span>{{.Page.Run.Tokens}} tokens</span></div>{{if .Page.Run.RecoveryOf}}<p>Recovery of {{.Page.Run.RecoveryOf}}</p>{{end}}{{if .Page.Run.RecoveredBy}}<p>Recovered by {{.Page.Run.RecoveredBy}}</p>{{end}}
+{{$status := .Page.Run.Status}}<div class="run-details"><span class="status-pill {{$status.PillClass}}">{{$status.Label}}</span><span>{{.Page.Run.Kind}}</span><span>·</span><span>{{.Page.Run.Iteration}}</span><span>·</span><span>{{.Page.Run.Started}} → {{.Page.Run.Ended}} ({{.Page.Run.Duration}})</span><span>·</span><span>{{.Page.Run.Tokens}} tokens</span></div>{{if .Page.Run.RecoveryOf}}<p>Recovery of {{.Page.Run.RecoveryOf}}</p>{{end}}{{if .Page.Run.RecoveredBy}}<p>Recovered by {{.Page.Run.RecoveredBy}}</p>{{end}}{{if .Page.Run.RecoverCommand}}<p>Recover with: <code>{{.Page.Run.RecoverCommand}}</code></p>{{end}}
 </div>
 
 <div class="run-layout">

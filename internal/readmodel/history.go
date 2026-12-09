@@ -117,7 +117,7 @@ type runRecoveryLinks struct {
 }
 
 func recoveryLinksFromEntries(runsPath string, entries []os.DirEntry, runs *runrecord.Reader) map[string]runRecoveryLinks {
-	links := make(map[string]runRecoveryLinks, len(entries))
+	records := make([]runrecord.Record, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -126,16 +126,45 @@ func recoveryLinksFromEntries(runsPath string, entries []os.DirEntry, runs *runr
 		if err != nil {
 			continue
 		}
-		current := links[entry.Name()]
-		current.RecoveryOf = metadata.Predecessor
-		links[entry.Name()] = current
-		if metadata.Predecessor != "" {
-			predecessor := links[metadata.Predecessor]
-			predecessor.RecoveredBy = entry.Name()
-			links[metadata.Predecessor] = predecessor
+		records = append(records, runrecord.Record{
+			Directory: filepath.Join(runsPath, entry.Name()), Metadata: metadata,
+		})
+	}
+	return recoveryLinksFromRecords(records)
+}
+
+func recoveryLinksFromRecords(records []runrecord.Record) map[string]runRecoveryLinks {
+	links := make(map[string]runRecoveryLinks, len(records))
+	for _, record := range records {
+		name := filepath.Base(record.Directory)
+		links[name] = runRecoveryLinks{RecoveryOf: record.Metadata.Predecessor}
+		if record.Metadata.Predecessor == "" {
+			continue
 		}
+		predecessor := links[record.Metadata.Predecessor]
+		predecessor.RecoveredBy = name
+		links[record.Metadata.Predecessor] = predecessor
 	}
 	return links
+}
+
+func (reader *Reader) readRunRecords(runsPath, targetDir string) ([]runrecord.Record, runrecord.Record, error) {
+	records, err := reader.runs.ReadRecordsInDirectory(runsPath)
+	if err != nil {
+		return nil, runrecord.Record{}, fmt.Errorf("read Run records %s: %w", runsPath, err)
+	}
+	var target runrecord.Record
+	foundTarget := false
+	for _, record := range records {
+		if filepath.Clean(record.Directory) == filepath.Clean(targetDir) {
+			target = record
+			foundTarget = true
+		}
+	}
+	if !foundTarget {
+		return nil, runrecord.Record{}, errors.New("Run is missing from history")
+	}
+	return records, target, nil
 }
 
 func observeRunStatus(

@@ -164,18 +164,38 @@ func finishFailedImplementRun(ctx context.Context, options ImplementOptions, run
 	if !shouldReport {
 		return err
 	}
+	var commandErr error
+	if canRecoverRun(options, run) {
+		renderer := ui.New(options.Output, ui.DetectCaps(options.Output))
+		if writeErr := renderer.RecoverCommand(runrecord.FormatRecoveryCommand(run.runState.state.TicketRef)); writeErr != nil {
+			commandErr = fmt.Errorf("write recovery command: %w", writeErr)
+		}
+	}
 
 	// Cancellation ends the Run, but the read-only check still needs time to run.
 	checkContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	status, checkErr := run.setup.git.Run(checkContext, "status", "--porcelain", "--untracked-files=all")
 	if checkErr != nil {
-		return fmt.Errorf("%w\n\nCould not check the work root for uncommitted changes (%s)", err, options.WorkRoot)
+		return errors.Join(fmt.Errorf("%w\n\nCould not check the work root for uncommitted changes (%s)", err, options.WorkRoot), commandErr)
 	}
 	if strings.TrimSpace(status) == "" {
-		return err
+		return errors.Join(err, commandErr)
 	}
-	return fmt.Errorf("%w\n\n%s", err, formatUncommittedWork(options.WorkRoot, status))
+	return errors.Join(fmt.Errorf("%w\n\n%s", err, formatUncommittedWork(options.WorkRoot, status)), commandErr)
+}
+
+func canRecoverRun(options ImplementOptions, run implementRunState) bool {
+	runs := runrecord.NewReader(nil)
+	record, err := runs.Read(recorderArtifactDir(run.recorder))
+	if err != nil {
+		return false
+	}
+	records, err := runs.ReadRecords(options.OriginRoot)
+	if err != nil {
+		return false
+	}
+	return runrecord.CanRecoverWithoutForce(records, record, runrecord.ObservedStatus(run.runState.state.Status))
 }
 
 const uncommittedWorkPathLimit = 20
