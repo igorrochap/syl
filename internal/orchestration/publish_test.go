@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,6 +27,111 @@ func TestCommitActivityRecordsFailureToBuildConventionalCommitMessage(t *testing
 		t.Fatalf("commitApprovedImplementationWithActivity() error = %v, want conventional branch error", err)
 	}
 	assertActivitySpanDetails(t, recorder.activities, "approved — committing", "")
+}
+
+func TestPublicationRecoveryPredicates(t *testing.T) {
+	if isPublicationRecovery(nil) {
+		t.Fatal("isPublicationRecovery(nil) = true")
+	}
+	if isPublicationRecovery(&RecoveryOptions{Activity: runrecord.Reviewing}) {
+		t.Fatal("isPublicationRecovery(reviewing) = true")
+	}
+	for _, activity := range []runrecord.Activity{runrecord.Committing, runrecord.Pushing, runrecord.Publishing} {
+		if !isPublicationRecovery(&RecoveryOptions{Activity: activity}) {
+			t.Errorf("isPublicationRecovery(%q) = false", activity)
+		}
+	}
+	if _, ok := ApprovedPublicationVerdict(runrecord.Record{}); ok {
+		t.Fatal("ApprovedPublicationVerdict() accepted an empty Predecessor")
+	}
+}
+
+func TestLoadPublicationGateVerificationReadsLatestAttempt(t *testing.T) {
+	directory := t.TempDir()
+	outputName := runrecord.GateAttemptOutputFilename(2, 3)
+	output := "QUALITY GATE\n" +
+		"  format        PASS\n" +
+		"  vet           PASS\n" +
+		"  style         PASS\n" +
+		"  complexity    PASS\n" +
+		"  coverage      PASS\n" +
+		"  tests         PASS\n" +
+		"  architecture  PASS\n"
+	if err := os.WriteFile(filepath.Join(directory, outputName), []byte(output), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record := runrecord.Record{
+		Directory: directory,
+		Artifacts: []runrecord.Artifact{
+			{Kind: runrecord.GateAttemptFile, Iteration: 2, Attempt: 1},
+			{Kind: runrecord.GateAttemptFile, Iteration: 2, Attempt: 3},
+			{Kind: runrecord.GateOutput, Iteration: 2, Attempt: 3, Name: outputName},
+		},
+	}
+	verification := LoadPublicationGateVerification(record, 2)
+	if !verification.Ran || !verification.ResultsAvailable || len(verification.Results) != 7 ||
+		verification.Results[5] != (runrecord.GateResult{Name: "tests", Result: "PASS"}) {
+		t.Fatalf("Gate verification = %#v, want latest seven PASS results", verification)
+	}
+	missingOutput := LoadPublicationGateVerification(runrecord.Record{
+		Artifacts: []runrecord.Artifact{{Kind: runrecord.GateAttemptFile, Iteration: 2, Attempt: 3}},
+	}, 2)
+	if !missingOutput.Ran || missingOutput.ResultsAvailable || len(missingOutput.Results) != 0 {
+		t.Fatalf("missing-output verification = %#v, want Gate ran with unavailable results", missingOutput)
+	}
+	noGate := LoadPublicationGateVerification(runrecord.Record{
+		Artifacts: []runrecord.Artifact{{Kind: runrecord.NoGateFile, Iteration: 2}},
+	}, 2)
+	if noGate.Ran || noGate.ResultsAvailable {
+		t.Fatalf("no-Gate verification = %#v, want no Gate run", noGate)
+	}
+}
+
+func TestApprovedCommitChecksReportGitFailuresAndAdvancedRemote(t *testing.T) {
+	setup := implementSetup{branch: "feat/add-resilient-workflow", branchPoint: "branch-point"}
+	commitFailure := &publishingTestGit{branchPoint: "branch-point", failCommand: "rev-list --max-count=1 branch-point..HEAD", failure: errors.New("git unavailable")}
+	setup.git = commitFailure
+	if _, err := approvedCommitExists(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "check approved implementation commit") {
+		t.Fatalf("approvedCommitExists() error = %v, want contextual git error", err)
+	}
+	remoteFailure := &publishingTestGit{
+		branchPoint: "branch-point", failCommand: "ls-remote --heads origin feat/add-resilient-workflow", failure: errors.New("network unavailable"),
+	}
+	setup.git = remoteFailure
+	if _, err := approvedCommitIsOnRemote(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "check remote implementation branch") {
+		t.Fatalf("approvedCommitIsOnRemote() error = %v, want contextual git error", err)
+	}
+
+	advancedRemote := &publishingTestGit{
+		branchPoint: "branch-point", head: "approved-commit", remoteHead: "remote-advance", mergeBase: "approved-commit",
+	}
+	setup.git = advancedRemote
+	onRemote, err := approvedCommitIsOnRemote(context.Background(), setup)
+	if err != nil || !onRemote {
+		t.Fatalf("approvedCommitIsOnRemote() = %t, %v; want advanced remote containing approved commit", onRemote, err)
+	}
+	if !slices.Contains(advancedRemote.calls, "fetch origin feat/add-resilient-workflow") ||
+		!slices.Contains(advancedRemote.calls, "merge-base --is-ancestor HEAD FETCH_HEAD") {
+		t.Fatalf("advanced remote inspection calls = %v, want fetch and ancestry check", advancedRemote.calls)
+	}
+
+	remoteDoesNotContain := &publishingTestGit{
+		branchPoint: "branch-point", head: "approved-commit", remoteHead: "remote-advance",
+	}
+	setup.git = remoteDoesNotContain
+	onRemote, err = approvedCommitIsOnRemote(context.Background(), setup)
+	if err != nil || onRemote {
+		t.Fatalf("approvedCommitIsOnRemote() = %t, %v; want a clean not-on-remote result", onRemote, err)
+	}
+
+	ancestryFailure := &publishingTestGit{
+		branchPoint: "branch-point", head: "approved-commit", remoteHead: "remote-advance",
+		failCommand: "merge-base --is-ancestor HEAD FETCH_HEAD", failure: errors.New("object database unavailable"),
+	}
+	setup.git = ancestryFailure
+	if _, err := approvedCommitIsOnRemote(context.Background(), setup); err == nil || !strings.Contains(err.Error(), "check remote implementation branch") {
+		t.Fatalf("approvedCommitIsOnRemote() error = %v, want ancestry inspection failure", err)
+	}
 }
 
 func TestCommittedRevisionDetailsHandlesMissingGitMetadata(t *testing.T) {

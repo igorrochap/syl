@@ -46,18 +46,28 @@ type implementSummary struct {
 
 // RecoveryOptions supplies the Predecessor context for one Recovery Run.
 type RecoveryOptions struct {
-	Predecessor      string
-	Iteration        int
-	Activity         runrecord.Activity
-	GateAttempt      int
-	Question         string
-	QuestionRole     string
-	QuestionAnswer   string
-	ImplementSession string
-	ReviewerSession  string
-	Branch           string
-	BranchPoint      string
-	Findings         []verdict.Finding
+	Predecessor       string
+	Iteration         int
+	Activity          runrecord.Activity
+	GateAttempt       int
+	Question          string
+	QuestionRole      string
+	QuestionAnswer    string
+	ImplementSession  string
+	ReviewerSession   string
+	Branch            string
+	BranchPoint       string
+	Findings          []verdict.Finding
+	ApprovedVerdict   verdict.Verdict
+	EvidenceDirectory string
+	GateVerification  PublicationGateVerification
+}
+
+// PublicationGateVerification holds the Predecessor's completed Gate result for PR text.
+type PublicationGateVerification struct {
+	Ran              bool
+	ResultsAvailable bool
+	Results          []runrecord.GateResult
 }
 
 const (
@@ -104,6 +114,7 @@ type implementRunState struct {
 }
 
 func RunImplement(ctx context.Context, options ImplementOptions) (returnErr error) {
+	options = publicationRecoveryOptions(options)
 	if options.Raw && options.Verbose {
 		return errors.New("implement: --raw and --verbose are mutually exclusive")
 	}
@@ -134,6 +145,13 @@ func RunImplement(ctx context.Context, options ImplementOptions) (returnErr erro
 		}
 	}()
 	return executeImplementRun(ctx, options, run)
+}
+
+func publicationRecoveryOptions(options ImplementOptions) ImplementOptions {
+	if isPublicationRecovery(options.Recovery) {
+		options.PublishOnApprove = true
+	}
+	return options
 }
 
 func finishFailedImplementRun(ctx context.Context, options ImplementOptions, run implementRunState, err error) error {
@@ -179,6 +197,9 @@ func formatUncommittedWork(workRoot, status string) string {
 }
 
 func executeImplementRun(ctx context.Context, options ImplementOptions, run implementRunState) error {
+	if isPublicationRecovery(options.Recovery) {
+		return executePublicationRecovery(ctx, options, run)
+	}
 	iterations, final, nits, gateVerification, err := runImplementIterations(ctx, implementIterationsParams{
 		git:                  run.setup.git,
 		workRoot:             options.WorkRoot,
@@ -210,25 +231,116 @@ func executeImplementRun(ctx context.Context, options ImplementOptions, run impl
 		run.runState.setExhaustionReason(fmt.Sprintf("iteration limit (%d)", options.ProjectConfig.Loop.MaxIterations))
 	}
 
-	diffStat, err := run.setup.git.Run(ctx, "diff", "--stat", run.setup.branchPoint)
-	if err != nil {
-		diffStat = fmt.Sprintf("unavailable: %v", err)
-	}
 	summary := implementSummary{
 		iterations:         iterations,
 		final:              final,
 		nits:               nits,
 		verification:       publicationVerification{gates: gateVerification},
-		diffStat:           diffStat,
 		worktreePath:       run.setup.worktreePath,
 		exhaustionReason:   run.runState.state.ExhaustionReason,
 		nitBudgetOverrides: run.runState.state.NitBudgetOverrides,
 	}
+	return publishAndCompleteImplementRun(ctx, options, run, summary)
+}
+
+func executePublicationRecovery(ctx context.Context, options ImplementOptions, run implementRunState) error {
+	approvedVerdict := options.Recovery.ApprovedVerdict
+	if approvedVerdict.Status != verdict.Approve {
+		return errors.New("publication Recovery requires the Predecessor's approve Verdict")
+	}
+	summary := implementSummary{
+		iterations: options.Recovery.Iteration, final: approvedVerdict, nits: nitFindings(approvedVerdict),
+		verification: publicationVerification{gates: publicationGateVerification{
+			ran: options.Recovery.GateVerification.Ran,
+			feedback: gateAttemptFeedback{
+				resultsAvailable: options.Recovery.GateVerification.ResultsAvailable,
+				results:          options.Recovery.GateVerification.Results,
+			},
+		}},
+		worktreePath: run.setup.worktreePath,
+	}
+	return publishAndCompleteImplementRun(ctx, options, run, summary)
+}
+
+func publishAndCompleteImplementRun(
+	ctx context.Context,
+	options ImplementOptions,
+	run implementRunState,
+	summary implementSummary,
+) error {
+	diffStat, err := run.setup.git.Run(ctx, "diff", "--stat", run.setup.branchPoint)
+	if err != nil {
+		diffStat = fmt.Sprintf("unavailable: %v", err)
+	}
+	summary.diffStat = diffStat
 	publicationErr := publishApprovedSummary(ctx, options, run.setup, run.recorder, run.runState, &summary)
 	if err := completeImplementRun(ctx, options, run, summary); err != nil {
 		return err
 	}
 	return publicationErr
+}
+
+func isPublicationRecovery(recovery *RecoveryOptions) bool {
+	if recovery == nil {
+		return false
+	}
+	return IsPublicationRecoveryActivity(recovery.Activity)
+}
+
+// IsPublicationRecoveryActivity reports whether recovery resumes publication.
+func IsPublicationRecoveryActivity(activity runrecord.Activity) bool {
+	switch activity {
+	case runrecord.Committing, runrecord.Pushing, runrecord.Publishing:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApprovedPublicationVerdict returns the Predecessor's approval when it requested publication.
+func ApprovedPublicationVerdict(record runrecord.Record) (verdict.Verdict, bool) {
+	approvedVerdict, ok := record.Verdicts[record.State.Iteration]
+	approved := record.Metadata.PublishOnApprove && ok && approvedVerdict.Status == verdict.Approve
+	return approvedVerdict, approved
+}
+
+// LoadPublicationGateVerification reads the latest Gate result from the Predecessor.
+func LoadPublicationGateVerification(record runrecord.Record, iteration int) PublicationGateVerification {
+	latestAttempt := LatestGateAttempt(record, iteration)
+	if latestAttempt == 0 {
+		return PublicationGateVerification{}
+	}
+	contents, found := publicationGateOutput(record, iteration, latestAttempt)
+	if !found {
+		return PublicationGateVerification{Ran: true}
+	}
+	parsed := parseGateSummary(contents)
+	return PublicationGateVerification{Ran: true, ResultsAvailable: parsed.valid, Results: parsed.results}
+}
+
+// LatestGateAttempt returns the highest recorded Gate attempt for an iteration.
+func LatestGateAttempt(record runrecord.Record, iteration int) int {
+	latestAttempt := 0
+	for _, artifact := range record.Artifacts {
+		if artifact.Kind == runrecord.GateAttemptFile && artifact.Iteration == iteration && artifact.Attempt > latestAttempt {
+			latestAttempt = artifact.Attempt
+		}
+	}
+	return latestAttempt
+}
+
+func publicationGateOutput(record runrecord.Record, iteration, attempt int) (string, bool) {
+	for _, artifact := range record.Artifacts {
+		if artifact.Kind != runrecord.GateOutput || artifact.Iteration != iteration || artifact.Attempt != attempt {
+			continue
+		}
+		contents, err := os.ReadFile(filepath.Join(record.Directory, artifact.Name))
+		if err != nil {
+			return "", false
+		}
+		return string(contents), true
+	}
+	return "", false
 }
 
 func publishApprovedSummary(
@@ -247,7 +359,7 @@ func publishApprovedSummary(
 		return nil
 	}
 	evidence, evidenceErr := readPublicationEvidence(
-		recorder.EvidenceDirectory(summary.iterations),
+		publicationEvidenceDirectory(options, recorder, summary.iterations),
 	)
 	summary.verification.evidence = evidence.summary
 	summary.verification.evidenceImages = evidence.images
@@ -285,6 +397,13 @@ func publishApprovedSummary(
 		return errors.New(failureNotice)
 	}
 	return nil
+}
+
+func publicationEvidenceDirectory(options ImplementOptions, recorder RunRecorder, iteration int) string {
+	if isPublicationRecovery(options.Recovery) && options.Recovery.EvidenceDirectory != "" {
+		return options.Recovery.EvidenceDirectory
+	}
+	return recorder.EvidenceDirectory(iteration)
 }
 
 func appendPublicationNotice(existing, notice string) string {

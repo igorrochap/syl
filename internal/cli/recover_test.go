@@ -16,6 +16,7 @@ import (
 	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/orchestration"
 	"github.com/igorrochap/syl/internal/runrecord"
+	"github.com/igorrochap/syl/internal/verdict"
 )
 
 func TestRecoverContinuesFailedImplementRun(t *testing.T) {
@@ -333,6 +334,33 @@ func TestRecoveryQuestionRequiresRecordedTextAndRole(t *testing.T) {
 		Start: &runrecord.ActivitySpanStart{Activity: runrecord.Gating, ParentSpanID: ""},
 	}}}); role != "" {
 		t.Fatalf("interrupted Role Activity = %q, want no Role for gating", role)
+	}
+}
+
+func TestPublicationRecoveryUsesPredecessorApproveVerdict(t *testing.T) {
+	for _, activity := range []runrecord.Activity{runrecord.Committing, runrecord.Pushing, runrecord.Publishing} {
+		t.Run(string(activity), func(t *testing.T) {
+			record := runrecord.Record{
+				Directory: "/runs/predecessor",
+				Metadata:  runrecord.Metadata{Branch: "feat/recover-publication", BranchPoint: "base", PublishOnApprove: true},
+				State:     runrecord.State{Iteration: 2, Activity: activity},
+				Verdicts:  map[int]verdict.Verdict{2: {Status: verdict.Approve, Summary: "Ready to publish."}},
+			}
+			recovery, ok := recoveryOptionsFromRecord(record)
+			if !ok || recovery.Activity != activity || recovery.ApprovedVerdict.Status != verdict.Approve {
+				t.Fatalf("recoveryOptionsFromRecord() = %#v, %t; want publication Recovery based on approve Verdict", recovery, ok)
+			}
+			wantEvidence := filepath.Join(record.Directory, "evidence-2")
+			if recovery.EvidenceDirectory != wantEvidence {
+				t.Fatalf("Recovery Evidence directory = %q, want Predecessor Evidence %q", recovery.EvidenceDirectory, wantEvidence)
+			}
+		})
+	}
+}
+
+func TestRecoverableActivityRejectsUnknownActivity(t *testing.T) {
+	if recoverableActivity(runrecord.Activity("unknown")) {
+		t.Fatal("recoverableActivity() accepted an unknown Activity")
 	}
 }
 
