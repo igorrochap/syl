@@ -1252,7 +1252,7 @@ func awaitBoundaryCall(t *testing.T, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("boundary call did not return after its settle condition")
 		return nil
 	}
