@@ -149,27 +149,14 @@ func recoveryLinksFromRecords(records []runrecord.Record) map[string]runRecovery
 }
 
 func (reader *Reader) readRunRecords(runsPath, targetDir string) ([]runrecord.Record, runrecord.Record, error) {
-	entries, err := reader.files.ReadDir(runsPath)
+	records, err := reader.runs.ReadRecordsInDirectory(runsPath)
 	if err != nil {
 		return nil, runrecord.Record{}, fmt.Errorf("read Run records %s: %w", runsPath, err)
 	}
-	records := make([]runrecord.Record, 0, len(entries))
 	var target runrecord.Record
 	foundTarget := false
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		runDir := filepath.Join(runsPath, entry.Name())
-		record, err := reader.runs.Read(runDir)
-		if err != nil {
-			if filepath.Clean(runDir) == filepath.Clean(targetDir) {
-				return nil, runrecord.Record{}, err
-			}
-			continue
-		}
-		records = append(records, record)
-		if filepath.Clean(runDir) == filepath.Clean(targetDir) {
+	for _, record := range records {
+		if filepath.Clean(record.Directory) == filepath.Clean(targetDir) {
 			target = record
 			foundTarget = true
 		}

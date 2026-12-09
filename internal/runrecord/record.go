@@ -376,13 +376,21 @@ func (reader *Reader) Directories(originRoot string) ([]string, error) {
 
 // ReadRecords returns the readable Run records under originRoot.
 func (reader *Reader) ReadRecords(originRoot string) ([]Record, error) {
-	directories, err := reader.Directories(originRoot)
+	return reader.ReadRecordsInDirectory(RunsDirectory(originRoot))
+}
+
+// ReadRecordsInDirectory returns the readable Run records under runsPath.
+func (reader *Reader) ReadRecordsInDirectory(runsPath string) ([]Record, error) {
+	entries, err := reader.files.ReadDir(runsPath)
 	if err != nil {
 		return nil, err
 	}
-	records := make([]Record, 0, len(directories))
-	for _, directory := range directories {
-		record, err := reader.Read(directory)
+	records := make([]Record, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		record, err := reader.Read(filepath.Join(runsPath, entry.Name()))
 		if err != nil {
 			continue
 		}
