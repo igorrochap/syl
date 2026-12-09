@@ -75,15 +75,15 @@ type Run struct {
 	StartedAt     time.Time
 }
 
-// ReadOverview reads the registry, live markers, and referenced Run state.
-// It does not write state or inspect historical Run directories.
+// ReadOverview reads the registry, live markers, Run state, and Recovery metadata links.
+// It does not write state or read historical Run artifacts.
 func ReadOverview(sylHome sylhome.Dir) (Overview, error) {
 	return NewReader(sylHome).ReadOverview()
 }
 
 // Dismiss removes an orphaned live-run marker without touching the Run.
 func Dismiss(sylHome sylhome.Dir, runDir string) error {
-	return dismiss(sylHome, runDir, runrecord.NewReader(nil))
+	return dismiss(runDir, NewReader(sylHome))
 }
 
 // DismissWithProcessLiveness dismisses a marker using the supplied process check.
@@ -92,10 +92,10 @@ func DismissWithProcessLiveness(
 	runDir string,
 	processAlive func(int) bool,
 ) error {
-	return dismiss(sylHome, runDir, runrecord.NewReaderWithProcessLiveness(nil, processAlive))
+	return dismiss(runDir, NewReaderWithProcessLiveness(sylHome, processAlive))
 }
 
-func dismiss(sylHome sylhome.Dir, runDir string, recordReader *runrecord.Reader) error {
+func dismiss(runDir string, reader *Reader) error {
 	if strings.TrimSpace(runDir) == "" {
 		return errors.New("run directory is required")
 	}
@@ -104,7 +104,7 @@ func dismiss(sylHome sylhome.Dir, runDir string, recordReader *runrecord.Reader)
 		return fmt.Errorf("resolve Run directory: %w", err)
 	}
 
-	runs, err := sylHome.LiveRuns()
+	runs, err := reader.sylHome.LiveRuns()
 	if err != nil {
 		return fmt.Errorf("read live-run markers: %w", err)
 	}
@@ -112,17 +112,23 @@ func dismiss(sylHome sylhome.Dir, runDir string, recordReader *runrecord.Reader)
 		if filepath.Clean(run.RunDir) != filepath.Clean(resolvedRunDir) {
 			continue
 		}
-		return dismissMarker(run, recordReader)
+		return dismissMarker(run, reader)
 	}
 	return fmt.Errorf("%w: %s", ErrRunMarkerNotFound, runDir)
 }
 
-func dismissMarker(run sylhome.LiveRun, recordReader *runrecord.Reader) error {
-	_, err := recordReader.ReadState(run.RunDir)
+func dismissMarker(run sylhome.LiveRun, reader *Reader) error {
+	_, err := reader.runs.ReadState(run.RunDir)
 	if err != nil {
 		return fmt.Errorf("read Run state: %w", err)
 	}
-	status := recordReader.ObserveStatus(run.RunDir, run.Host, currentHostname())
+	runsPath := filepath.Dir(run.RunDir)
+	recoveries, err := reader.readRecoveryLinks(runsPath)
+	if err != nil {
+		return err
+	}
+	links := recoveries[filepath.Base(run.RunDir)]
+	status := observeRunStatus(reader.runs, run.RunDir, run.Host, currentHostname(), links)
 	if status != runrecord.ObservedInterrupted {
 		return fmt.Errorf("%w: %s", ErrRunNotInterrupted, run.RunDir)
 	}
@@ -132,8 +138,8 @@ func dismissMarker(run sylhome.LiveRun, recordReader *runrecord.Reader) error {
 	return nil
 }
 
-// ReadOverview reads the registry, live markers, and referenced Run state.
-// It does not write state or inspect historical Run directories.
+// ReadOverview reads the registry, live markers, Run state, and Recovery metadata links.
+// It does not write state or read historical Run artifacts.
 func (reader *Reader) ReadOverview() (Overview, error) {
 	entries, err := reader.sylHome.Projects()
 	if err != nil {
@@ -147,9 +153,23 @@ func (reader *Reader) ReadOverview() (Overview, error) {
 	}
 
 	localHost := currentHostname()
+	recoveryIndices := make(map[string]map[string]runRecoveryLinks)
 	overview := Overview{Projects: projects}
 	for _, liveRun := range runs {
-		run := buildRun(liveRun, projectConfigs, localHost, reader.runs)
+		runsPath := filepath.Dir(liveRun.RunDir)
+		recoveries, exists := recoveryIndices[runsPath]
+		if !exists {
+			recoveries, err = reader.readRecoveryLinks(runsPath)
+			if err != nil {
+				return Overview{Projects: projects}, err
+			}
+			recoveryIndices[runsPath] = recoveries
+		}
+		observation := runObservation{
+			records: reader.runs, localHost: localHost,
+			links: recoveries[filepath.Base(liveRun.RunDir)],
+		}
+		run := buildRun(liveRun, projectConfigs, observation)
 		isAwaitingAnswer := run.Status == runrecord.ObservedRunning && run.Activity == string(runrecord.AwaitingAnswer)
 		if isAwaitingAnswer {
 			overview.AwaitingAnswer = append(overview.AwaitingAnswer, run)
@@ -212,12 +232,13 @@ func inspectProject(path string, entry sylhome.RegisteredProject) (Project, conf
 	return project, configuration, true
 }
 
-func buildRun(
-	pointer sylhome.LiveRun,
-	projects map[string]projectRecord,
-	localHost string,
-	recordReader *runrecord.Reader,
-) Run {
+type runObservation struct {
+	records   *runrecord.Reader
+	localHost string
+	links     runRecoveryLinks
+}
+
+func buildRun(pointer sylhome.LiveRun, projects map[string]projectRecord, observation runObservation) Run {
 	projectPath := filepath.Clean(pointer.ProjectPath)
 	record := projects[projectPath]
 	run := Run{
@@ -232,9 +253,9 @@ func buildRun(
 		run.ProjectName = record.project.Name
 	}
 
-	metadata, _ := recordReader.ReadMetadata(pointer.RunDir)
-	run.Status = recordReader.ObserveStatus(pointer.RunDir, pointer.Host, localHost)
-	state, err := recordReader.ReadState(pointer.RunDir)
+	metadata, _ := observation.records.ReadMetadata(pointer.RunDir)
+	run.Status = observeRunStatus(observation.records, pointer.RunDir, pointer.Host, observation.localHost, observation.links)
+	state, err := observation.records.ReadState(pointer.RunDir)
 	if err != nil {
 		run.Harness = metadata.ImplementerHarness
 		run.WorkRoot = metadata.WorkRoot

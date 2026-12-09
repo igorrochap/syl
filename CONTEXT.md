@@ -111,7 +111,7 @@ The live, harness-neutral record of the prose, tool lines, and available thinkin
 _Avoid_: session transcript
 
 **Live-run marker**:
-A user-level pointer a Run creates when it starts and removes when it ends, so what is running right now can be found without walking any Project's history. Points to the Run; holds none of its state. A marker whose Run is Interrupted is an orphan, and dismissing it never touches the Run.
+A user-level pointer a Run creates when it starts and removes when it ends, so what is running right now can be found without walking any Project's history. Points to the Run; holds none of its state. A marker whose Run is Interrupted is an orphan. Dismissing it or starting a Recovery for its Run removes only the marker, never the Run record.
 _Avoid_: lock, active state, index
 
 **Interrupted**:

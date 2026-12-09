@@ -265,6 +265,8 @@ type RunDetail struct {
 	ProjectPath string
 	Ticket      string
 	Branch      string
+	RecoveryOf  string
+	RecoveredBy string
 	Kind        string
 	Status      RunStatus
 	Activity    string
@@ -448,6 +450,8 @@ func buildRunDetail(run readmodel.RunDetail) RunDetail {
 		ProjectPath: run.ProjectPath,
 		Ticket:      FormatTicketReference(run.TicketRef, TicketByNumber),
 		Branch:      displayOrDash(run.Branch),
+		RecoveryOf:  run.RecoveryOf,
+		RecoveredBy: run.RecoveredBy,
 		Kind:        FormatRunKind(run.Kind, RunKindAsDash),
 		Status:      PresentRunStatus(run.Status),
 		Activity:    run.Activity,

@@ -35,6 +35,7 @@ type Spec struct {
 // SummaryInput contains the values that are formatted into summary.txt.
 type SummaryInput struct {
 	Iterations         int
+	RecoveryOf         string
 	Final              verdict.Verdict
 	Nits               []verdict.Finding
 	DiffStat           string
@@ -375,6 +376,9 @@ func FormatSummary(summary SummaryInput) string {
 		"Iterations: %d\nFinal verdict: %s\nSummary: %s\n",
 		summary.Iterations, finalVerdict, summary.Final.Summary,
 	)
+	if summary.RecoveryOf != "" {
+		fmt.Fprintf(&builder, "Recovery of: %s\n", summary.RecoveryOf)
+	}
 	for _, override := range summary.NitBudgetOverrides {
 		fmt.Fprintln(&builder, override)
 	}

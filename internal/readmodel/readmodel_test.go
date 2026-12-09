@@ -3,6 +3,7 @@ package readmodel_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -168,6 +169,108 @@ func TestReaderReadsRunDetailsFromRecordedArtifacts(t *testing.T) {
 	}
 	if len(page.Resume) != 2 || page.Resume[0].Command != "syl resume implement #173" || page.Resume[1].Command != "syl resume review #173" {
 		t.Fatalf("Resume = %#v, want implement and review commands", page.Resume)
+	}
+}
+
+func TestReaderDerivesRecoveryLinksAndInterruptedStatus(t *testing.T) {
+	project, home := t.TempDir(), t.TempDir()
+	predecessorID, recoveryID := "20261209T190000.000000000Z-345", "20261209T200000.000000000Z-345"
+	writeHistoryRun(t, project, predecessorID, runrecord.State{
+		Status: runrecord.Running, PID: testAlivePID, Hostname: "old-host", Kind: runrecord.Implement,
+	}, "Branch: feat/recovery\nImplementer harness: codex\n", usage.Artifact{})
+	writeHistoryRun(t, project, recoveryID, runrecord.State{
+		Status: runrecord.Running, PID: testAlivePID, Hostname: "new-host", Kind: runrecord.Implement,
+	}, "Branch: feat/recovery\nImplementer harness: codex\nPredecessor: "+predecessorID+"\n", usage.Artifact{})
+	reader := newReader(t, home)
+	predecessor, err := reader.ReadRun(filepath.Join(project, ".syl", "runs", predecessorID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if predecessor.Run.Status != runrecord.ObservedInterrupted || predecessor.Run.RecoveredBy != recoveryID {
+		t.Fatalf("Predecessor = %#v, want Interrupted and Recovered by %s", predecessor.Run, recoveryID)
+	}
+	recovery, err := reader.ReadRun(filepath.Join(project, ".syl", "runs", recoveryID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovery.Run.RecoveryOf != predecessorID {
+		t.Fatalf("Recovery link = %q, want %s", recovery.Run.RecoveryOf, predecessorID)
+	}
+
+	failedID := "20261209T180000.000000000Z-344"
+	failedRecoveryID := "20261209T210000.000000000Z-344"
+	writeHistoryRun(t, project, failedID, runrecord.State{Status: runrecord.Failed, Kind: runrecord.Implement}, "", usage.Artifact{})
+	writeHistoryRun(t, project, failedRecoveryID, runrecord.State{Status: runrecord.Running, Kind: runrecord.Implement},
+		"Predecessor: "+failedID+"\n", usage.Artifact{})
+	failed, err := reader.ReadRun(filepath.Join(project, ".syl", "runs", failedID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Run.Status != runrecord.ObservedFailed {
+		t.Fatalf("failed Predecessor status = %q, want failed", failed.Run.Status)
+	}
+}
+
+func TestOverviewCountsAndDismissesRecoveredRunWithSurvivingMarker(t *testing.T) {
+	project, home := t.TempDir(), t.TempDir()
+	if _, err := config.Init(project); err != nil {
+		t.Fatal(err)
+	}
+	project, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := openSylHome(t, home).RegisterProject(project); err != nil {
+		t.Fatal(err)
+	}
+	predecessorID, recoveryID := "predecessor-345", "recovery-345"
+	predecessorDir := filepath.Join(project, ".syl", "runs", predecessorID)
+	writeHistoryRun(t, project, predecessorID, runrecord.State{
+		Status: runrecord.Running, PID: testAlivePID, Hostname: "old-host", Kind: runrecord.Implement,
+	}, "Branch: feat/recovery\n", usage.Artifact{})
+	writeHistoryRun(t, project, recoveryID, runrecord.State{
+		Status: runrecord.Failed, Kind: runrecord.Implement,
+	}, "Predecessor: "+predecessorID+"\n", usage.Artifact{})
+	stateBefore, err := os.ReadFile(runrecord.Path(predecessorDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	createMarker(t, home, project, predecessorDir, "#345", testAlivePID, "old-host")
+
+	reader := newReader(t, home)
+	overview, err := reader.ReadOverview()
+	if err != nil {
+		t.Fatalf("ReadOverview() error = %v", err)
+	}
+	if len(overview.LiveRuns) != 1 || overview.LiveRuns[0].Status != runrecord.ObservedInterrupted {
+		t.Fatalf("Overview live Runs = %#v, want the recovered Predecessor as Interrupted", overview.LiveRuns)
+	}
+	if len(overview.Projects) != 1 || overview.Projects[0].LiveRunCount != 0 || overview.Projects[0].InterruptedCount != 1 {
+		t.Fatalf("Overview Project counts = %#v, want zero live and one interrupted", overview.Projects)
+	}
+	projectPage, err := reader.ReadProject(project)
+	if err != nil {
+		t.Fatalf("ReadProject() error = %v", err)
+	}
+	predecessorInterrupted := false
+	for _, run := range projectPage.Runs {
+		if filepath.Base(run.RunDir) == predecessorID {
+			predecessorInterrupted = run.Status == runrecord.ObservedInterrupted
+		}
+	}
+	if projectPage.Project.LiveRunCount != 0 || !predecessorInterrupted {
+		t.Fatalf("Project page = %#v, want zero live and Interrupted Predecessor", projectPage)
+	}
+	if err := dismiss(t, home, predecessorDir); err != nil {
+		t.Fatalf("dismiss recovered Predecessor: %v", err)
+	}
+	markers, err := liveRuns(t, home)
+	if err != nil || len(markers) != 0 {
+		t.Fatalf("markers after dismiss = %#v, %v; want none", markers, err)
+	}
+	stateAfter, err := os.ReadFile(runrecord.Path(predecessorDir))
+	if err != nil || string(stateAfter) != string(stateBefore) {
+		t.Fatalf("Predecessor state after dismiss = %q, %v; want unchanged", stateAfter, err)
 	}
 }
 
@@ -541,6 +644,28 @@ func TestReaderMemoizesFinalAndLegacyRunsButRefreshesRunningState(t *testing.T) 
 	final := page.Runs[0]
 	if final.Status != runrecord.ObservedApproved || final.TotalTokens != 10 {
 		t.Fatalf("memoized final Run = %#v, want original values", final)
+	}
+}
+
+func TestReaderIndexesRecoveryMetadataLinearly(t *testing.T) {
+	const runCount = 12
+	project, sylHome := t.TempDir(), t.TempDir()
+	if _, err := config.Init(project); err != nil {
+		t.Fatal(err)
+	}
+	writeRegistryEntry(t, sylHome, sylhome.RegisteredProject{Path: project})
+	for index := 0; index < runCount; index++ {
+		name := fmt.Sprintf("run-%02d", index)
+		writeHistoryRun(t, project, name, runrecord.State{Status: runrecord.Approved, Kind: runrecord.Implement},
+			"Branch: feature\n", usage.Artifact{})
+	}
+	files := &countingFileSystem{}
+	reader := newReaderWithFileSystem(t, sylHome, files)
+	if _, err := reader.ReadProject(project); err != nil {
+		t.Fatal(err)
+	}
+	if files.metadataReads > runCount*2 {
+		t.Fatalf("metadata reads = %d for %d Runs, want at most two reads per Run", files.metadataReads, runCount)
 	}
 }
 
@@ -1073,8 +1198,9 @@ func writeLegacyHistoryRun(t *testing.T, project, name, metadata, summary string
 }
 
 type countingFileSystem struct {
-	stateReads int
-	usageReads int
+	stateReads    int
+	usageReads    int
+	metadataReads int
 }
 
 func (files *countingFileSystem) ReadDir(name string) ([]os.DirEntry, error) {
@@ -1082,6 +1208,9 @@ func (files *countingFileSystem) ReadDir(name string) ([]os.DirEntry, error) {
 }
 
 func (files *countingFileSystem) ReadFile(name string) ([]byte, error) {
+	if filepath.Base(name) == "metadata.txt" {
+		files.metadataReads++
+	}
 	if filepath.Base(name) == "run-state.json" {
 		files.stateReads++
 	}

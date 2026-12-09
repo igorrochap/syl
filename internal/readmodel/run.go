@@ -45,6 +45,8 @@ type RunDetail struct {
 	ProjectPath   string
 	TicketRef     string
 	Branch        string
+	RecoveryOf    string
+	RecoveredBy   string
 	Kind          runrecord.Kind
 	Status        runrecord.ObservedStatus
 	Activity      string
@@ -183,8 +185,15 @@ func (reader *Reader) ReadRun(runDir string) (RunPage, error) {
 	metadata := record.Metadata
 	sessions := readRunSessions(record.Sessions)
 	artifact := readRunUsage(record)
-	status := reader.runs.ObserveStatus(path, reader.markerHostForRun(path), currentHostname())
+	recoveries, err := reader.readRecoveryLinks(filepath.Dir(path))
+	if err != nil {
+		return RunPage{}, err
+	}
+	links := recoveries[filepath.Base(path)]
+	status := observeRunStatus(reader.runs, path, reader.markerHostForRun(path), currentHostname(), links)
 	detail := buildRunDetail(path, metadata, status, record.State, record.HasState)
+	detail.RecoveryOf = links.RecoveryOf
+	detail.RecoveredBy = links.RecoveredBy
 	addRunUsageTotals(&detail, artifact)
 	page := RunPage{
 		Run:           detail,
@@ -233,7 +242,13 @@ func (reader *Reader) ReadActivitySpan(runDir, spanID string) (ActivitySpanDetai
 	if start.Activity == runrecord.Gating && start.Attempt <= 0 {
 		start.Attempt = gateAttemptFromActivityOrder(record.Activities, start)
 	}
-	status := reader.runs.ObserveStatus(path, reader.markerHostForRun(path), currentHostname())
+	recoveries, err := reader.readRecoveryLinks(filepath.Dir(path))
+	if err != nil {
+		return ActivitySpanDetails{}, err
+	}
+	status := observeRunStatus(
+		reader.runs, path, reader.markerHostForRun(path), currentHostname(), recoveries[filepath.Base(path)],
+	)
 	return ActivitySpanDetails{
 		Start: start, End: end, Metadata: record.Metadata,
 		Publication: record.Summary.Publication,

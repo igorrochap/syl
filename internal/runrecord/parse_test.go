@@ -303,6 +303,16 @@ func TestFormatVerdictAndSummary(t *testing.T) {
 	}
 }
 
+func TestFormatSummaryNamesRecoveryPredecessor(t *testing.T) {
+	got := FormatSummary(SummaryInput{
+		Iterations: 1, RecoveryOf: "20261209T190000.000000000Z-345",
+		Final: verdict.Verdict{Status: verdict.Approve, Summary: "continued"},
+	})
+	if !strings.Contains(got, "Recovery of: 20261209T190000.000000000Z-345\n") {
+		t.Fatalf("FormatSummary() = %q, want Recovery of predecessor", got)
+	}
+}
+
 func TestDirectoryNameAndParsing(t *testing.T) {
 	now := time.Date(2026, time.September, 29, 20, 0, 0, 5, time.UTC)
 	tests := []struct {

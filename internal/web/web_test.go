@@ -803,6 +803,44 @@ func TestRunPageShowsInterruptedActivityAndLeavesRunDirectoryUnchanged(t *testin
 	}
 }
 
+func TestRunPagesRenderRecoveryChainAndDerivedStatus(t *testing.T) {
+	project := t.TempDir()
+	predecessorID, recoveryID := "predecessor-345", "recovery-345"
+	predecessorDir := filepath.Join(project, ".syl", "runs", predecessorID)
+	recoveryDir := filepath.Join(project, ".syl", "runs", recoveryID)
+	for _, runDir := range []string{predecessorDir, recoveryDir} {
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runrecord.Write(runrecord.Path(predecessorDir), runrecord.State{
+		Status: runrecord.Running, PID: 12345, Hostname: "old-vm", Kind: runrecord.Implement, TicketRef: "#345",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runrecord.Write(runrecord.Path(recoveryDir), runrecord.State{
+		Status: runrecord.Failed, Kind: runrecord.Implement, TicketRef: "#345",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeWebArtifact(t, predecessorDir, "metadata.txt", "Branch: feat/recovery\n")
+	writeWebArtifact(t, recoveryDir, "metadata.txt", "Branch: feat/recovery\nPredecessor: "+predecessorID+"\n")
+	writeWebArtifact(t, recoveryDir, "summary.txt", "Iterations: 1\nFinal verdict: none\nSummary: Continued the work\nRecovery of: "+predecessorID+"\n")
+	server, err := newServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	predecessorPage := serveRun(t, server.Handler(), predecessorDir, "/runs")
+	if !strings.Contains(predecessorPage, `<span class="status-pill red">Interrupted</span>`) ||
+		!strings.Contains(predecessorPage, "Recovered by "+recoveryID) {
+		t.Fatalf("Predecessor page = %q, want Interrupted and Recovered by Recovery ID", predecessorPage)
+	}
+	recoveryPage := serveRun(t, server.Handler(), recoveryDir, "/runs")
+	if !strings.Contains(recoveryPage, "Recovery of "+predecessorID) || !strings.Contains(recoveryPage, "Continued the work") {
+		t.Fatalf("Recovery page = %q, want Recovery of predecessor and its summary", recoveryPage)
+	}
+}
+
 func TestRunPageShowsOpenActivityAsRunningForLiveRun(t *testing.T) {
 	project := t.TempDir()
 	runDir := filepath.Join(project, ".syl", "runs", "live-span-173")
