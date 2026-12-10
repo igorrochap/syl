@@ -324,12 +324,16 @@ func TestReaderGroupsRunActivitySpans(t *testing.T) {
 {"type":"end","span_id":"span-gates","ended_at":"2026-09-20T19:50:07Z","outcome":"green"}
 {"type":"start","span_id":"span-review","activity":"reviewing","iteration":"1","label":"reviewing","started_at":"2026-09-20T19:50:14Z"}
 {"type":"end","span_id":"span-review","ended_at":"2026-09-20T19:50:19Z","outcome":"completed"}
-{"type":"start","span_id":"span-commit","activity":"committing","iteration":"1","label":"committing","started_at":"2026-09-20T19:50:20Z"}
-{"type":"end","span_id":"span-commit","ended_at":"2026-09-20T19:50:21Z","outcome":"completed"}
-{"type":"start","span_id":"span-push","activity":"pushing","iteration":"1","label":"pushing","started_at":"2026-09-20T19:50:21Z"}
-{"type":"end","span_id":"span-push","ended_at":"2026-09-20T19:50:22Z","outcome":"completed"}
-{"type":"start","span_id":"span-pr","activity":"publishing","iteration":"1","label":"opening PR","started_at":"2026-09-20T19:50:22Z"}
-{"type":"end","span_id":"span-pr","ended_at":"2026-09-20T19:50:24Z","outcome":"completed"}
+{"type":"start","span_id":"span-handoff","activity":"handing-off","iteration":"1","label":"1/2 — writing handoff","started_at":"2026-09-20T19:50:19Z"}
+{"type":"end","span_id":"span-handoff","ended_at":"2026-09-20T19:50:20Z","outcome":"no-handoff-written"}
+{"type":"start","span_id":"span-handoff-failed","activity":"handing-off","iteration":"1","label":"1/2 — writing handoff","started_at":"2026-09-20T19:50:20Z"}
+{"type":"end","span_id":"span-handoff-failed","ended_at":"2026-09-20T19:50:21Z","outcome":"skipped"}
+{"type":"start","span_id":"span-commit","activity":"committing","iteration":"1","label":"committing","started_at":"2026-09-20T19:50:21Z"}
+{"type":"end","span_id":"span-commit","ended_at":"2026-09-20T19:50:22Z","outcome":"completed"}
+{"type":"start","span_id":"span-push","activity":"pushing","iteration":"1","label":"pushing","started_at":"2026-09-20T19:50:22Z"}
+{"type":"end","span_id":"span-push","ended_at":"2026-09-20T19:50:23Z","outcome":"completed"}
+{"type":"start","span_id":"span-pr","activity":"publishing","iteration":"1","label":"opening PR","started_at":"2026-09-20T19:50:23Z"}
+{"type":"end","span_id":"span-pr","ended_at":"2026-09-20T19:50:25Z","outcome":"completed"}
 `)
 
 	page, err := newReader(t, t.TempDir()).ReadRun(runDir)
@@ -339,8 +343,8 @@ func TestReaderGroupsRunActivitySpans(t *testing.T) {
 	if len(page.SetupSpans) != 1 || page.SetupSpans[0].Label != "preparing worktree" {
 		t.Fatalf("Setup spans = %#v, want the preparing worktree span", page.SetupSpans)
 	}
-	if len(page.Iterations) != 1 || len(page.Iterations[0].Spans) != 2 {
-		t.Fatalf("iteration spans = %#v, want implementing and reviewing in order", page.Iterations)
+	if len(page.Iterations) != 1 || len(page.Iterations[0].Spans) != 4 {
+		t.Fatalf("iteration spans = %#v, want implementing, reviewing, and two handoff spans in order", page.Iterations)
 	}
 	implement := page.Iterations[0].Spans[0]
 	if implement.ID != "span-implement" || implement.Outcome != readmodel.ActivitySpanOutcomeCompleted || implement.Duration != 10*time.Second {
@@ -349,6 +353,15 @@ func TestReaderGroupsRunActivitySpans(t *testing.T) {
 	if len(implement.Children) != 1 || implement.Children[0].ID != "span-gates" ||
 		implement.Children[0].Outcome != readmodel.ActivitySpanOutcomeGreen || implement.Children[0].Duration != 2*time.Second {
 		t.Fatalf("implement child spans = %#v, want green Gates child in 2s", implement.Children)
+	}
+	handoff := page.Iterations[0].Spans[2]
+	if handoff.ID != "span-handoff" || handoff.Activity != runrecord.HandingOff ||
+		handoff.Outcome != readmodel.ActivitySpanOutcomeNoHandoffWritten || handoff.Duration != time.Second {
+		t.Fatalf("handoff span = %#v, want its own non-fatal one-second Activity span", handoff)
+	}
+	failedHandoff := page.Iterations[0].Spans[3]
+	if failedHandoff.ID != "span-handoff-failed" || failedHandoff.Outcome != readmodel.ActivitySpanOutcomeSkipped {
+		t.Fatalf("failed handoff span = %#v, want a recognized skipped outcome", failedHandoff)
 	}
 	if page.Iterations[0].Spans[1].ID != "span-review" || page.Iterations[0].Spans[1].Duration != 5*time.Second {
 		t.Fatalf("review span = %#v, want second in-order span lasting 5s", page.Iterations[0].Spans[1])

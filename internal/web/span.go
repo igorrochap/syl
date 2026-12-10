@@ -81,7 +81,7 @@ func (s *Server) buildSpanPanel(runDir string, details readmodel.ActivitySpanDet
 	}
 	data.OutcomeClass = pageview.ActivitySpanClass(readmodel.ActivitySpanOutcome(data.Outcome))
 	switch start.Activity {
-	case runrecord.Implementing, runrecord.Reviewing:
+	case runrecord.Implementing, runrecord.HandingOff, runrecord.Reviewing:
 		return s.buildAgentSpanPanel(runDir, start, data)
 	case runrecord.Preparing:
 		return buildPreparationSpanPanel(runDir, details.Metadata, data)
