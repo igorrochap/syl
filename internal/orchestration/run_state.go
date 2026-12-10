@@ -144,7 +144,7 @@ func (r *runStateTracker) startChildActivitySpan(
 }
 
 func isRoleActivity(activity runrecord.Activity) bool {
-	return activity == runrecord.Implementing || activity == runrecord.Reviewing
+	return activity == runrecord.Implementing || activity == runrecord.HandingOff || activity == runrecord.Reviewing
 }
 
 func spanTranscriptModeFor(activity runrecord.Activity) spanTranscriptMode {

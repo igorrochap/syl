@@ -16,11 +16,13 @@ import (
 type activitySpanOutcome string
 
 const (
-	activitySpanCompleted activitySpanOutcome = "completed"
-	activitySpanFailed    activitySpanOutcome = "failed"
-	activitySpanCancelled activitySpanOutcome = "cancelled"
-	activitySpanGreen     activitySpanOutcome = "green"
-	activitySpanRed       activitySpanOutcome = "red"
+	activitySpanCompleted        activitySpanOutcome = "completed"
+	activitySpanFailed           activitySpanOutcome = "failed"
+	activitySpanCancelled        activitySpanOutcome = "cancelled"
+	activitySpanSkipped          activitySpanOutcome = "skipped"
+	activitySpanNoHandoffWritten activitySpanOutcome = "no-handoff-written"
+	activitySpanGreen            activitySpanOutcome = "green"
+	activitySpanRed              activitySpanOutcome = "red"
 )
 
 type activitySpan struct {
