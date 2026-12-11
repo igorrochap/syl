@@ -151,6 +151,8 @@ const (
 	EventThinkingText EventType = "thinking_text"
 	// EventToolUse identifies a tool call made by a Harness.
 	EventToolUse EventType = "tool_use"
+	// EventCompaction identifies a session context compaction.
+	EventCompaction EventType = "compaction"
 	// EventSubagentStarted identifies a newly spawned sub-agent.
 	EventSubagentStarted EventType = "subagent_started"
 	// EventSubagentFinished identifies a completed sub-agent.

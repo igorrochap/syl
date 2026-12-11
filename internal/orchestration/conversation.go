@@ -1084,6 +1084,8 @@ func processSubagentEvent(event harness.Event, spans subagentEventSink) error {
 		return nil
 	}
 	switch event.Type {
+	case harness.EventCompaction:
+		spans.SessionCompacted()
 	case harness.EventSubagentStarted:
 		return processSubagentStarted(event, spans)
 	case harness.EventSubagentFinished:

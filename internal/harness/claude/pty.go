@@ -1086,6 +1086,7 @@ func watchClaudeTerminal(terminal io.Reader, idleSignals chan<- struct{}, output
 
 type transcriptMessage struct {
 	Type    string `json:"type"`
+	Subtype string `json:"subtype"`
 	Message struct {
 		Role       string          `json:"role"`
 		StopReason string          `json:"stop_reason"`
@@ -1135,6 +1136,9 @@ func decodeTranscriptEntry(raw json.RawMessage) ([]harness.Event, error) {
 		return nil, err
 	}
 	rawLine := string(raw) + "\n"
+	if message.Type == "system" && message.Subtype == "compact_boundary" {
+		return []harness.Event{{Type: harness.EventCompaction, Raw: rawLine}}, nil
+	}
 	var events []harness.Event
 	if isAssistantTranscriptMessage(message) {
 		var err error

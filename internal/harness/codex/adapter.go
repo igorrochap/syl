@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/harness"
@@ -29,6 +31,8 @@ import (
 const (
 	codexExitFailureMessage           = "Codex exited unsuccessfully"
 	workspaceTrustDiagnosticTailLimit = 256
+	codexRolloutPollInterval          = 100 * time.Millisecond
+	codexRolloutTypePrefixLimit       = 512
 )
 
 type Adapter struct {
@@ -49,7 +53,7 @@ func (a *Adapter) Run(ctx context.Context, request harness.Request) (harness.Str
 	if err != nil {
 		return nil, err
 	}
-	return a.start(ctx, args)
+	return a.start(ctx, args, "")
 }
 
 func (a *Adapter) Resume(ctx context.Context, sessionID string, request harness.Request) (harness.Stream, error) {
@@ -70,7 +74,7 @@ func (a *Adapter) Resume(ctx context.Context, sessionID string, request harness.
 	args = append(args, "--config", `sandbox_mode="`+codexSandboxMode(request.SandboxMode)+`"`)
 	args = append(args, settings...)
 	args = append(args, sessionID, composePrompt(request.Prompt))
-	return a.start(ctx, args)
+	return a.start(ctx, args, sessionID)
 }
 
 func (a *Adapter) Attach(ctx context.Context, request harness.Request) error {
@@ -191,7 +195,7 @@ func (a *Adapter) SessionTranscriptPath(sessionID string) string {
 	return paths[0]
 }
 
-func (a *Adapter) start(ctx context.Context, args []string) (harness.Stream, error) {
+func (a *Adapter) start(ctx context.Context, args []string, resumedSessionID string) (harness.Stream, error) {
 	process := exec.CommandContext(ctx, a.executable(), args...)
 	if a.projectRoot != "" {
 		process.Dir = a.projectRoot
@@ -208,7 +212,9 @@ func (a *Adapter) start(ctx context.Context, args []string) (harness.Stream, err
 
 	events := make(chan harness.Event, 16)
 	done := make(chan error, 1)
-	go a.streamProcess(process, stdout, events, done, monitor)
+	rolloutPath := a.SessionTranscriptPath(resumedSessionID)
+	rolloutOffset := rolloutSize(rolloutPath)
+	go a.streamProcess(process, stdout, events, done, monitor, resumedSessionID, rolloutPath, rolloutOffset)
 
 	return processStream{events: events, done: done}, nil
 }
@@ -219,20 +225,40 @@ func (a *Adapter) streamProcess(
 	events chan harness.Event,
 	done chan error,
 	monitor *codexProcessMonitor,
+	resumedSessionID string,
+	rolloutPath string,
+	rolloutOffset int64,
 ) {
 	defer close(events)
-	streamErr := streamCodexOutput(stdout, events, monitor)
+	stopRolloutWatch := make(chan struct{})
+	rolloutSessions := make(chan string, 1)
+	rolloutWatchDone := make(chan struct{})
+	go func() {
+		defer close(rolloutWatchDone)
+		a.watchRolloutCompactions(rolloutSessions, stopRolloutWatch, events, resumedSessionID, rolloutPath, rolloutOffset)
+	}()
+	streamErr := streamCodexOutput(stdout, events, monitor, func(sessionID string) {
+		select {
+		case rolloutSessions <- sessionID:
+		default:
+		}
+	})
 	waitErr := process.Wait()
+	close(stopRolloutWatch)
+	<-rolloutWatchDone
 	done <- monitor.processError(a.projectRoot, waitErr, streamErr)
 }
 
-func streamCodexOutput(stdout io.Reader, events chan<- harness.Event, monitor *codexProcessMonitor) error {
+func streamCodexOutput(stdout io.Reader, events chan<- harness.Event, monitor *codexProcessMonitor, onSession func(string)) error {
 	decoder := &codexDecoder{}
 	reader := bufio.NewReader(stdout)
 	for {
 		raw, readErr := reader.ReadString('\n')
 		if raw != "" {
 			for _, event := range decoder.decodeLine(raw) {
+				if event.Type == harness.EventSession && onSession != nil {
+					onSession(event.SessionID)
+				}
 				if monitor.observeEvent(event) {
 					continue
 				}
@@ -247,6 +273,141 @@ func streamCodexOutput(stdout io.Reader, events chan<- harness.Event, monitor *c
 		}
 		return fmt.Errorf("read Codex output: %w", readErr)
 	}
+}
+
+func rolloutSize(path string) int64 {
+	if path == "" {
+		return 0
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+func (a *Adapter) watchRolloutCompactions(
+	sessions <-chan string,
+	stop <-chan struct{},
+	events chan<- harness.Event,
+	initialSessionID string,
+	initialPath string,
+	initialOffset int64,
+) {
+	ticker := time.NewTicker(codexRolloutPollInterval)
+	defer ticker.Stop()
+	sessionID, path, offset := initialSessionID, initialPath, initialOffset
+	for {
+		select {
+		case nextSessionID := <-sessions:
+			if sessionID != nextSessionID {
+				sessionID = nextSessionID
+				path = a.SessionTranscriptPath(sessionID)
+				offset = 0
+			}
+		case <-ticker.C:
+			if path == "" {
+				path = a.SessionTranscriptPath(sessionID)
+			}
+			offset = readRolloutCompactions(path, offset, events)
+		case <-stop:
+			select {
+			case nextSessionID := <-sessions:
+				if sessionID != nextSessionID {
+					sessionID = nextSessionID
+					path = a.SessionTranscriptPath(sessionID)
+					offset = 0
+				}
+			default:
+			}
+			if path == "" {
+				path = a.SessionTranscriptPath(sessionID)
+			}
+			readRolloutCompactions(path, offset, events)
+			return
+		}
+	}
+}
+
+func readRolloutCompactions(path string, offset int64, events chan<- harness.Event) int64 {
+	if path == "" {
+		return offset
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return offset
+	}
+	// A close error on this read-only scan cannot change decoded rollout events.
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return offset
+	}
+	if info.Size() < offset {
+		offset = 0
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return offset
+	}
+	reader := bufio.NewReader(file)
+	for {
+		prefix, lineSize, complete, readErr := readRolloutTypePrefix(reader)
+		if complete {
+			if rolloutLineIsCompacted(prefix) {
+				events <- harness.Event{Type: harness.EventCompaction}
+			}
+			offset += lineSize
+		}
+		if readErr != nil {
+			return offset
+		}
+	}
+}
+
+// Retain only the rollout header because a compacted record can embed a large history.
+func readRolloutTypePrefix(reader *bufio.Reader) ([]byte, int64, bool, error) {
+	prefix := make([]byte, 0, codexRolloutTypePrefixLimit)
+	var lineSize int64
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		lineSize += int64(len(chunk))
+		if len(prefix) < codexRolloutTypePrefixLimit {
+			remaining := codexRolloutTypePrefixLimit - len(prefix)
+			if len(chunk) > remaining {
+				chunk = chunk[:remaining]
+			}
+			prefix = append(prefix, chunk...)
+		}
+		if err == nil {
+			return prefix, lineSize, true, nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return prefix, lineSize, false, err
+		}
+	}
+}
+
+func rolloutLineIsCompacted(prefix []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(prefix))
+	opening, err := decoder.Token()
+	if err != nil || opening != json.Delim('{') {
+		return false
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if key == "type" {
+			value, err := decoder.Token()
+			return err == nil && value == "compacted"
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return false
+		}
+	}
+	return false
 }
 
 type codexProcessMonitor struct {
