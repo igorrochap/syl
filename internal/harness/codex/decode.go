@@ -3,6 +3,7 @@ package codex
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/igorrochap/syl/internal/config"
@@ -55,14 +56,24 @@ type codexEvent struct {
 }
 
 type codexItem struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Text    string `json:"text"`
-	Command string `json:"command"`
+	ID                string                     `json:"id"`
+	Type              string                     `json:"type"`
+	Text              string                     `json:"text"`
+	Command           string                     `json:"command"`
+	Tool              string                     `json:"tool"`
+	Status            string                     `json:"status"`
+	Prompt            string                     `json:"prompt"`
+	ReceiverThreadIDs []string                   `json:"receiver_thread_ids"`
+	AgentsStates      map[string]codexAgentState `json:"agents_states"`
+}
+
+type codexAgentState struct {
+	Status string `json:"status"`
 }
 
 type codexDecoder struct {
-	startedCommands map[string]struct{}
+	startedCommands  map[string]struct{}
+	startedSubagents []string
 }
 
 func (d *codexDecoder) decodeLine(raw string) []harness.Event {
@@ -70,56 +81,151 @@ func (d *codexDecoder) decodeLine(raw string) []harness.Event {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &message); err != nil {
 		return []harness.Event{{Type: harness.EventRaw, Raw: raw}}
 	}
-	var event harness.Event
+	events := d.decodeMessage(message)
+	if len(events) == 0 {
+		return []harness.Event{{Type: harness.EventRaw, Raw: raw}}
+	}
+	for index := range events {
+		events[index].Raw = raw
+	}
+	return events
+}
+
+func (d *codexDecoder) decodeMessage(message codexEvent) []harness.Event {
 	switch message.Type {
 	case "thread.started":
 		if message.ThreadID != "" {
-			event = harness.Event{Type: harness.EventSession, SessionID: message.ThreadID}
+			return []harness.Event{{Type: harness.EventSession, SessionID: message.ThreadID}}
 		}
 	case "item.started":
-		event = d.decodeItemStarted(message.Item)
+		return d.decodeItemStarted(message.Item)
 	case "item.completed":
-		event = d.decodeItemCompleted(message.Item)
+		return d.decodeItemCompleted(message.Item)
 	case "turn.completed":
-		event = harness.Event{Type: harness.EventResult}
+		return []harness.Event{{Type: harness.EventResult}}
 	case "turn.failed":
-		event = harness.Event{Type: harness.EventResult, Text: message.Error.Message, IsError: true}
+		return []harness.Event{{Type: harness.EventResult, Text: message.Error.Message, IsError: true}}
 	case "error":
-		event = harness.Event{Type: harness.EventResult, Text: message.Message, IsError: true}
+		return []harness.Event{{Type: harness.EventResult, Text: message.Message, IsError: true}}
 	}
-	if event.Type == "" {
-		return []harness.Event{{Type: harness.EventRaw, Raw: raw}}
-	}
-	event.Raw = raw
-	return []harness.Event{event}
+	return nil
 }
 
-func (d *codexDecoder) decodeItemStarted(item codexItem) harness.Event {
-	if item.Type != "command_execution" || item.Command == "" {
-		return harness.Event{}
+func (d *codexDecoder) decodeItemStarted(item codexItem) []harness.Event {
+	switch item.Type {
+	case "command_execution":
+		if item.Command == "" {
+			return nil
+		}
+		if d.startedCommands == nil {
+			d.startedCommands = make(map[string]struct{})
+		}
+		d.startedCommands[item.ID] = struct{}{}
+		return []harness.Event{commandEvent(item.Command)}
+	case "collab_tool_call":
+		if item.Tool == "spawn_agent" {
+			return d.startSubagents(item)
+		}
 	}
-	if d.startedCommands == nil {
-		d.startedCommands = make(map[string]struct{})
+	return nil
+}
+
+func (d *codexDecoder) startSubagents(item codexItem) []harness.Event {
+	var events []harness.Event
+	for _, id := range item.ReceiverThreadIDs {
+		if id == "" || slices.Contains(d.startedSubagents, id) {
+			continue
+		}
+		d.startedSubagents = append(d.startedSubagents, id)
+		events = append(events, harness.Event{
+			Type: harness.EventSubagentStarted, SubagentID: id, SubagentLabel: subagentLabel(item.Prompt),
+		})
 	}
-	d.startedCommands[item.ID] = struct{}{}
-	return commandEvent(item.Command)
+	return events
+}
+
+func subagentLabel(prompt string) string {
+	label := strings.TrimSpace(prompt)
+	if firstLine, _, ok := strings.Cut(label, "\n"); ok {
+		label = strings.TrimSpace(firstLine)
+	}
+	if label == "" {
+		return "Codex sub-agent"
+	}
+	return commandGist(label)
 }
 
 // decodeItemCompleted leaves error items undecoded: they are non-fatal
 // warnings (such as a resumed thread's model mismatch) and the turn continues.
 // Failures arrive as turn.failed or a top-level error event.
-func (d *codexDecoder) decodeItemCompleted(item codexItem) harness.Event {
+func (d *codexDecoder) decodeItemCompleted(item codexItem) []harness.Event {
 	switch item.Type {
 	case "agent_message":
-		if item.Text != "" {
-			return harness.Event{Type: harness.EventAssistantText, Text: item.Text}
-		}
+		return decodeAssistantMessage(item)
 	case "command_execution":
-		if _, started := d.startedCommands[item.ID]; !started && item.Command != "" {
-			return commandEvent(item.Command)
-		}
+		return d.decodeCompletedCommand(item)
+	case "collab_tool_call":
+		return d.decodeCompletedCollaboration(item)
 	}
-	return harness.Event{}
+	return nil
+}
+
+func decodeAssistantMessage(item codexItem) []harness.Event {
+	if item.Text == "" {
+		return nil
+	}
+	return []harness.Event{{Type: harness.EventAssistantText, Text: item.Text}}
+}
+
+func (d *codexDecoder) decodeCompletedCommand(item codexItem) []harness.Event {
+	if _, started := d.startedCommands[item.ID]; started {
+		return nil
+	}
+	if item.Command == "" {
+		return nil
+	}
+	return []harness.Event{commandEvent(item.Command)}
+}
+
+func (d *codexDecoder) decodeCompletedCollaboration(item codexItem) []harness.Event {
+	switch item.Tool {
+	case "spawn_agent":
+		spawnFailed := item.Status == "failed" || item.Status == "interrupted"
+		if spawnFailed {
+			return nil
+		}
+		return d.startSubagents(item)
+	case "wait":
+		return d.finishSubagents(item)
+	}
+	return nil
+}
+
+func (d *codexDecoder) finishSubagents(item codexItem) []harness.Event {
+	var events []harness.Event
+	var remaining []string
+	for _, id := range d.startedSubagents {
+		state, hasState := item.AgentsStates[id]
+		isReportedTarget := len(item.ReceiverThreadIDs) == 0 || slices.Contains(item.ReceiverThreadIDs, id)
+		// A wait can return for activity or timeout, so only its final agent states close spans.
+		isFinished := hasState && isFinalAgentStatus(state.Status)
+		if isReportedTarget && isFinished {
+			events = append(events, harness.Event{Type: harness.EventSubagentFinished, SubagentID: id})
+			continue
+		}
+		remaining = append(remaining, id)
+	}
+	d.startedSubagents = remaining
+	return events
+}
+
+func isFinalAgentStatus(status string) bool {
+	switch status {
+	case "completed", "errored", "interrupted", "shutdown", "not_found":
+		return true
+	default:
+		return false
+	}
 }
 
 func commandEvent(command string) harness.Event {
