@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
+	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/harness"
+	"github.com/igorrochap/syl/internal/harness/codex"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/sylhome"
 )
@@ -127,6 +131,8 @@ func TestRoleSpanTranscriptIsLiveAndDeterministicSpanHasNone(t *testing.T) {
 		t.Fatalf("live transcript during Role turn = %q, error = %v", duringRun, err)
 	}
 	stream.events <- harness.Event{Type: harness.EventToolUse, ToolName: "Read", ArgumentGist: "file.go"}
+	stream.events <- harness.Event{Type: harness.EventCompaction}
+	stream.events <- harness.Event{Type: harness.EventCompaction}
 	stream.events <- harness.Event{Type: harness.EventThinkingText, Text: "thinking text\n"}
 	stream.events <- harness.Event{Type: harness.EventAssistantText, Text: "Trailing QUES"}
 	waitForSpanTranscript(t, transcriptPath, "Trailing ")
@@ -149,13 +155,20 @@ func TestRoleSpanTranscriptIsLiveAndDeterministicSpanHasNone(t *testing.T) {
 		t.Fatalf("read Activity log: %v", err)
 	}
 	var roleStart *runrecord.ActivitySpanStart
+	var roleEnd *runrecord.ActivitySpanEnd
 	for _, event := range activities {
 		if event.Start != nil && event.Start.SpanID == span.start.SpanID {
 			roleStart = event.Start
 		}
+		if event.End != nil && event.End.SpanID == span.start.SpanID {
+			roleEnd = event.End
+		}
 	}
 	if roleStart == nil || roleStart.TranscriptPath != span.start.TranscriptPath {
 		t.Fatalf("Activity log Role start = %#v, want transcript path %q", roleStart, span.start.TranscriptPath)
+	}
+	if roleEnd == nil || roleEnd.Compactions != 2 {
+		t.Fatalf("Activity log Role end = %#v, want two compactions", roleEnd)
 	}
 	contents, err := os.ReadFile(transcriptPath)
 	if err != nil {
@@ -163,6 +176,177 @@ func TestRoleSpanTranscriptIsLiveAndDeterministicSpanHasNone(t *testing.T) {
 	}
 	if got, want := string(contents), "assistant prose\ntool: Read — file.go\nthinking text\nTrailing QUES"; got != want {
 		t.Fatalf("Role transcript = %q, want ordered events %q", got, want)
+	}
+}
+
+func TestCodexRolloutCompactionReachesLiveSpanAndActivityLog(t *testing.T) {
+	originRoot, recorder := openCodexActivityRecorder(t, "#307")
+	home := t.TempDir()
+	rolloutDirectory := filepath.Join(home, ".codex", "sessions", "2026", "12", "11")
+	rolloutPath := filepath.Join(rolloutDirectory, "rollout-20261211T140000-runtime-compaction.jsonl")
+	rolloutLine := `{"timestamp":"2026-12-11T14:00:00.000Z","ordinal":1,"type":"compacted","payload":{"message":"compacted"}}`
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"runtime-compaction\"}'\n" +
+		"mkdir -p " + fmt.Sprintf("%q", rolloutDirectory) + "\n" +
+		"printf '%s\\n' " + fmt.Sprintf("%q", rolloutLine) + " > " + fmt.Sprintf("%q", rolloutPath) + "\n" +
+		"printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"id\":\"message-1\",\"type\":\"agent_message\",\"text\":\"Role completed.\"}}'\n" +
+		"printf '%s\\n' '{\"type\":\"turn.completed\"}'\n"
+	installFakeCodex(t, script)
+	adapter := codex.New(originRoot, home)
+	request := codexActivityRequest("smoke")
+	master, terminal, err := pty.Open()
+	if err != nil {
+		t.Fatalf("open PTY: %v", err)
+	}
+	defer func() {
+		if err := master.Close(); err != nil {
+			t.Errorf("close PTY master: %v", err)
+		}
+	}()
+	terminalClosed := false
+	defer func() {
+		if !terminalClosed {
+			if err := terminal.Close(); err != nil {
+				t.Errorf("close PTY terminal: %v", err)
+			}
+		}
+	}()
+	if err := pty.Setsize(terminal, &pty.Winsize{Rows: 24, Cols: 100}); err != nil {
+		t.Fatalf("size PTY: %v", err)
+	}
+	var terminalOutput bytes.Buffer
+	terminalOutputDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&terminalOutput, master)
+		close(terminalOutputDone)
+	}()
+	state := newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement, TicketRef: "#307", MaxIterations: 1}))
+	span, err := startActivitySpan(state, terminal, ParsedHarnessOutput, nil, 1, runrecord.Implementing, "1/1 — implementing", nil)
+	if err != nil {
+		t.Fatalf("start Role span: %v", err)
+	}
+	conversation, err := runHarnessConversation(context.Background(), adapter, func(ctx context.Context) (harness.Stream, error) {
+		return adapter.Run(ctx, request)
+	}, conversationOptions{
+		request: request, output: io.Discard, mode: ParsedHarnessOutput, role: "implement", childSpans: span,
+	})
+	if err != nil {
+		t.Fatalf("run Codex conversation: %v", err)
+	}
+	if !strings.Contains(conversation.Transcript, "Role completed.") {
+		t.Fatalf("Codex transcript = %q; want assistant completion", conversation.Transcript)
+	}
+	if err := span.finish(context.Background(), nil); err != nil {
+		t.Fatalf("finish Role span: %v", err)
+	}
+	if err := terminal.Close(); err != nil {
+		t.Fatalf("close PTY: %v", err)
+	}
+	terminalClosed = true
+	<-terminalOutputDone
+	visible := terminalOutput.String()
+	if !strings.Contains(visible, "1/1 — implementing · compacted ×1") {
+		t.Fatalf("live/permanent terminal output = %q; want the compaction annotation", visible)
+	}
+	activities, err := runrecord.ReadActivities(recorder.dir, nil)
+	if err != nil {
+		t.Fatalf("read activities.jsonl: %v", err)
+	}
+	var recordedCompactions int
+	for _, event := range activities {
+		if event.End != nil && event.End.SpanID == span.start.SpanID {
+			recordedCompactions = event.End.Compactions
+		}
+	}
+	if recordedCompactions != 1 {
+		t.Fatalf("activities.jsonl compactions = %d; want one; events=%#v", recordedCompactions, activities)
+	}
+	contents, err := os.ReadFile(filepath.Join(recorder.dir, "activities.jsonl"))
+	if err != nil {
+		t.Fatalf("read raw activities.jsonl: %v", err)
+	}
+	t.Logf("rendered terminal line: %s", strings.TrimSpace(strings.ReplaceAll(visible, "\r", " ")))
+	t.Logf("activities.jsonl: %s", strings.TrimSpace(string(contents)))
+	t.Logf("Codex rollout record: %s", rolloutLine)
+	t.Logf("Codex rollout compaction was read from %s", rolloutPath)
+}
+
+func TestCodexSubagentFixtureRecordsChildActivitySpans(t *testing.T) {
+	originRoot, recorder := openCodexActivityRecorder(t, "#299")
+	home := t.TempDir()
+
+	fixturePath, err := filepath.Abs("../harness/codex/testdata/subagent-session.jsonl")
+	if err != nil {
+		t.Fatalf("resolve Codex sub-agent fixture: %v", err)
+	}
+	installFakeCodex(t, "#!/bin/sh\ncat "+fmt.Sprintf("%q", fixturePath)+"\n")
+	adapter := codex.New(originRoot, home)
+	request := codexActivityRequest("implement")
+	state := newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement, TicketRef: "#299", MaxIterations: 1}))
+	span, err := startActivitySpan(state, io.Discard, ParsedHarnessOutput, nil, 1, runrecord.Implementing, "1/1 — implementing", nil)
+	if err != nil {
+		t.Fatalf("start Role span: %v", err)
+	}
+	if _, err := runHarnessConversation(context.Background(), adapter, func(ctx context.Context) (harness.Stream, error) {
+		return adapter.Run(ctx, request)
+	}, conversationOptions{
+		request: request, output: io.Discard, mode: ParsedHarnessOutput, role: "implement", childSpans: span,
+	}); err != nil {
+		t.Fatalf("run Codex fixture conversation: %v", err)
+	}
+	if err := span.finish(context.Background(), nil); err != nil {
+		t.Fatalf("finish Role span: %v", err)
+	}
+
+	activities, err := runrecord.ReadActivities(recorder.dir, nil)
+	if err != nil {
+		t.Fatalf("read activities.jsonl: %v", err)
+	}
+	var childStart *runrecord.ActivitySpanStart
+	var childEnd *runrecord.ActivitySpanEnd
+	var roleEnd *runrecord.ActivitySpanEnd
+	for _, activity := range activities {
+		if activity.Start != nil && activity.Start.ParentSpanID == span.start.SpanID {
+			childStart = activity.Start
+		}
+		if activity.End != nil && activity.End.SpanID == span.start.SpanID {
+			roleEnd = activity.End
+		}
+		if activity.End != nil && childStart != nil && activity.End.SpanID == childStart.SpanID {
+			childEnd = activity.End
+		}
+	}
+	if childStart == nil || childEnd == nil || roleEnd == nil || childEnd.Outcome != roleEnd.Outcome || !childEnd.EndedAt.Equal(roleEnd.EndedAt) {
+		t.Fatalf("child Activity span start/end = %#v/%#v, Role end = %#v; want the fixture's open child closed with the Role span", childStart, childEnd, roleEnd)
+	}
+}
+
+func openCodexActivityRecorder(t *testing.T, ticketRef string) (string, *diskRunRecorder) {
+	t.Helper()
+	originRoot := t.TempDir()
+	recorder, err := openDiskRecorder(originRoot, RunSpec{
+		Kind: runrecord.Implement, TicketRef: ticketRef, WorkRoot: originRoot, MaxIterations: 1,
+	})
+	if err != nil {
+		t.Fatalf("open Run record: %v", err)
+	}
+	return originRoot, recorder
+}
+
+func installFakeCodex(t *testing.T, script string) {
+	t.Helper()
+	commandDirectory := t.TempDir()
+	command := filepath.Join(commandDirectory, "codex")
+	if err := os.WriteFile(command, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake Codex command: %v", err)
+	}
+	t.Setenv("PATH", commandDirectory+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func codexActivityRequest(prompt string) harness.Request {
+	return harness.Request{
+		Model: "smoke-model", Effort: config.EffortMedium, Prompt: prompt,
+		SandboxMode: config.SandboxModeFullAccess,
 	}
 }
 

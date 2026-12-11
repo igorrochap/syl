@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/harness"
 	claudetranscript "github.com/igorrochap/syl/internal/harness/claude/transcript"
+	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
 	"github.com/igorrochap/syl/internal/usage"
 	"github.com/igorrochap/syl/internal/verdict"
@@ -41,10 +43,11 @@ type rolloverScenario struct {
 	// rollover overrides the loop.rollover mode. When it is empty, the
 	// harness uses iteration-boundary, the mode the ADR 0008 scenarios in this
 	// file exercise; production treats an empty value as off.
-	rollover config.Rollover
-	recovery *RecoveryOptions
-	model    string
-	effort   config.Effort
+	rollover    config.Rollover
+	recovery    *RecoveryOptions
+	activityLog bool
+	model       string
+	effort      config.Effort
 	// onWorkRoot receives the scenario's Work root before the loop starts.
 	onWorkRoot func(workRoot string)
 }
@@ -68,6 +71,10 @@ func runRolloverScenario(t *testing.T, scenario rolloverScenario) rolloverOutcom
 	}
 	recorder := newMemoryRunRecorder()
 	recorder.dir = t.TempDir()
+	var runRecorder RunRecorder = recorder
+	if scenario.activityLog {
+		runRecorder = &activityLogRunRecorder{memoryRunRecorder: recorder, writer: runrecord.NewWriter(recorder.dir)}
+	}
 	reviewer := &scriptedConversationAdapter{}
 	for index, text := range scenario.verdicts {
 		events := []harness.Event{{Type: harness.EventSession, SessionID: "review-1"}, {Type: harness.EventAssistantText, Text: text}}
@@ -112,7 +119,7 @@ func runRolloverScenario(t *testing.T, scenario rolloverScenario) rolloverOutcom
 	_, final, _, _, err := runImplementIterations(ctx, implementIterationsParams{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
 		implementer: scenario.implementer, reviewer: reviewer, projectConfig: projectConfig,
-		ticket: rolloverTicket, branchPoint: branchPoint, recorder: recorder, gateRunner: gate,
+		ticket: rolloverTicket, branchPoint: branchPoint, recorder: runRecorder, gateRunner: gate,
 		worktreeArtifactRoot: scenario.worktreeRoot, output: &output, allowEmptyDiff: true,
 		recovery: scenario.recovery,
 	})
@@ -215,6 +222,11 @@ func TestReviseVerdictRollsOverIntoFreshSeededSession(t *testing.T) {
 	if handoff.sessionID != "implement-1-gate" {
 		t.Errorf("handoff turn resumed %q, want the last session of iteration 1 after its Gate attempt turn", handoff.sessionID)
 	}
+	if !strings.Contains(outcome.output, "writing handoff — completed (") || !strings.Contains(outcome.output, "fresh session, seeded from handoff") {
+		t.Fatalf("compact output = %q, want timed handoff span and fresh-session annotation", outcome.output)
+	}
+	assertSpanActivity(t, outcome.recorder.activities, runrecord.HandingOff, "1/2 — writing handoff")
+	assertSpanActivity(t, outcome.recorder.activities, runrecord.Implementing, "2/2 — revising 2 finding(s) · fresh session, seeded from handoff")
 	if handoff.prompt != composeHandoffTurnPrompt(handoffPath) {
 		t.Errorf("handoff turn prompt = %q, want /handoff with %s", handoff.prompt, handoffPath)
 	}
@@ -232,6 +244,126 @@ func TestReviseVerdictRollsOverIntoFreshSeededSession(t *testing.T) {
 	if strings.Contains(outcome.output, "warning") {
 		t.Errorf("output = %q, want no Rollover warning", outcome.output)
 	}
+	assertRolloverGolden(t, "rollover-activity-fresh-session.golden", outcome)
+}
+
+func TestRolloverActivityLogRecordsHandoffAndNextSessionAnnotation(t *testing.T) {
+	implementer := &scriptedConversationAdapter{
+		runs:         [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
+		writeHandoff: true,
+	}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 2, implementer: implementer, verdicts: []string{reviseVerdict, approveVerdict},
+		gateResults: passingGates(2), activityLog: true,
+	})
+	if outcome.err != nil {
+		t.Fatal(outcome.err)
+	}
+	activities, err := runrecord.ReadActivities(outcome.recorder.dir, nil)
+	if err != nil {
+		t.Fatalf("read activities.jsonl: %v", err)
+	}
+	assertSpanActivity(t, activities, runrecord.HandingOff, "1/2 — writing handoff")
+	assertSpanActivity(t, activities, runrecord.Implementing, "2/2 — revising 2 finding(s) · fresh session, seeded from handoff")
+}
+
+func TestRolloverAnnotationAppearsOnlyOnTheFirstImplementerTurn(t *testing.T) {
+	red := GateExecution{ExitStatus: 1, Output: qualitySummary("FAIL")}
+	implementer := &scriptedConversationAdapter{
+		runs:         [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
+		resumes:      [][]harness.Event{implementerTurn("implement-fresh-gate")},
+		writeHandoff: true,
+	}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 2, implementer: implementer, verdicts: []string{reviseVerdict, approveVerdict},
+		gateResults: []GateExecution{passingGates(1)[0], red, {Output: qualitySummary("PASS")}},
+	})
+	if outcome.err != nil || outcome.final.Status != verdict.Approve {
+		t.Fatalf("result = (%q, %v), want approve", outcome.final.Status, outcome.err)
+	}
+	assertSpanActivity(t, outcome.recorder.activities, runrecord.Implementing, "2/2 — revising 2 finding(s) · fresh session, seeded from handoff")
+	assertSpanActivity(t, outcome.recorder.activities, runrecord.Implementing, "2/2 — addressing Gate failure")
+}
+
+func TestFailedHandoffDoesNotFailRunStatus(t *testing.T) {
+	repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho gate\n", true)
+	recorder := newMemoryRunRecorder()
+	recorder.dir = t.TempDir()
+	implementer := &scriptedConversationAdapter{
+		runs:       [][]harness.Event{implementerTurn("implement-1")},
+		resumes:    [][]harness.Event{implementerTurn("implement-2")},
+		handoffErr: &scriptedConversationError{message: "harness crashed"},
+	}
+	reviewer := &scriptedConversationAdapter{
+		runs:    [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-1"}, {Type: harness.EventAssistantText, Text: reviseVerdict}}},
+		resumes: [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-1"}, {Type: harness.EventAssistantText, Text: approveVerdict}}},
+	}
+	gate := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: passingGates(2)}
+	runState := newRunStateTracker(recorder, runrecord.New(runrecord.Implement, "#287", 0, 2, time.Now()))
+	options, run := gateExecuteOptions(repo, branchPoint, recorder, implementer, reviewer, gate, 2, 3, runState)
+	options.Ticket = rolloverTicket
+	options.ProjectConfig.Loop.Rollover = config.RolloverIterationBoundary
+	run.setup = implementSetup{git: gitadapter.ExecGitRunner{Dir: repo}, branchPoint: branchPoint}
+	if err := executeImplementRun(context.Background(), options, run); err != nil {
+		t.Fatalf("executeImplementRun() error = %v, want the Run to continue after the failed handoff", err)
+	}
+	if runState.state.Status != runrecord.Approved {
+		t.Fatalf("Run status = %q, want approved after a failed handoff", runState.state.Status)
+	}
+}
+
+func assertRolloverGolden(t *testing.T, name string, outcome rolloverOutcome) {
+	t.Helper()
+	actual := rolloverActivityLines(outcome.output)
+	actual = strings.ReplaceAll(actual, outcome.recorder.ImplementHandoffPath(1), "<handoff-path>")
+	want, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatalf("read Rollover golden %s: %v", name, err)
+	}
+	if actual != string(want) {
+		t.Fatalf("Rollover output = %q, want golden %q", actual, want)
+	}
+}
+
+func rolloverActivityLines(output string) string {
+	var lines []string
+	for _, line := range strings.Split(output, "\n") {
+		if strings.Contains(line, "writing handoff") ||
+			strings.Contains(line, "fresh session, seeded from handoff") ||
+			strings.Contains(line, "resumed session") ||
+			strings.Contains(line, "warning: iteration") {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func assertSpanActivity(t *testing.T, events []runrecord.ActivityEvent, activity runrecord.Activity, label string) {
+	t.Helper()
+	for _, event := range events {
+		if event.Start != nil && event.Start.Activity == activity && event.Start.Label == label {
+			return
+		}
+	}
+	t.Errorf("Activity log has no %q span labeled %q", activity, label)
+}
+
+func assertSpanEnd(t *testing.T, events []runrecord.ActivityEvent, activity runrecord.Activity, outcome string) {
+	t.Helper()
+	starts := make(map[string]runrecord.Activity)
+	for _, event := range events {
+		if event.Start != nil {
+			starts[event.Start.SpanID] = event.Start.Activity
+			continue
+		}
+		if event.End != nil && starts[event.End.SpanID] == activity && event.End.Outcome == outcome {
+			return
+		}
+	}
+	t.Errorf("Activity log has no %q span ending with outcome %q", activity, outcome)
 }
 
 func TestRolloverOffResumesTheSameSessionWithoutHandoffTurn(t *testing.T) {
@@ -317,6 +449,12 @@ func TestNoHandoffTurnWhenTheLoopEnds(t *testing.T) {
 			if outcome.err != nil {
 				t.Fatalf("runImplementIterations() error = %v", outcome.err)
 			}
+			if strings.Contains(outcome.output, "writing handoff") {
+				t.Errorf("output = %q, want no handoff span when the loop ends", outcome.output)
+			}
+			if test.name == "approve within nit budget" {
+				assertRolloverGolden(t, "rollover-activity-approved.golden", outcome)
+			}
 			if len(implementer.handoffCalls) != 0 {
 				t.Fatalf("handoff turns = %#v, want none", implementer.handoffCalls)
 			}
@@ -350,6 +488,20 @@ func TestFailedOrEmptyHandoffTurnKeepsTheSession(t *testing.T) {
 			}
 			handoffPath := outcome.recorder.ImplementHandoffPath(1)
 			assertContainsAll(t, outcome.output, "syl: warning: iteration 1 Rollover skipped", test.reason, handoffPath)
+			assertSpanActivity(t, outcome.recorder.activities, runrecord.Implementing, "2/2 — revising 2 finding(s) · resumed session")
+			wantOutcome := string(activitySpanSkipped)
+			if test.handoffErr == nil {
+				wantOutcome = string(activitySpanNoHandoffWritten)
+				if !strings.Contains(outcome.output, "writing handoff — no-handoff-written (") {
+					t.Errorf("output = %q, want a timed non-fatal missing-handoff span", outcome.output)
+				}
+			}
+			assertSpanEnd(t, outcome.recorder.activities, runrecord.HandingOff, wantOutcome)
+			golden := "rollover-activity-failed.golden"
+			if test.handoffErr == nil {
+				golden = "rollover-activity-empty.golden"
+			}
+			assertRolloverGolden(t, golden, outcome)
 			if implementer.runCalls != 1 || len(implementer.resumeCalls) != 1 || implementer.resumeCalls[0].sessionID != "implement-1" {
 				t.Fatalf("implementer calls = (%d runs, %#v resumes), want iteration 2 to resume implement-1", implementer.runCalls, implementer.resumeCalls)
 			}
@@ -357,6 +509,38 @@ func TestFailedOrEmptyHandoffTurnKeepsTheSession(t *testing.T) {
 				t.Errorf("iteration 2 prompt = %q, want no Rollover seed", implementer.resumeCalls[0].prompt)
 			}
 		})
+	}
+}
+
+func TestHandoffPathInspectionErrorFailsTheRollover(t *testing.T) {
+	repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho gate\n", true)
+	blockedPath := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blockedPath, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorder := newMemoryRunRecorder()
+	recorder.dir = blockedPath
+	var output strings.Builder
+	params := implementIterationsParams{
+		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
+		implementer: &scriptedConversationAdapter{}, projectConfig: gateTestConfig(2),
+		ticket: rolloverTicket, branchPoint: branchPoint, recorder: recorder,
+		output: &output, questions: NewQuestionHandler(strings.NewReader(""), io.Discard, "#302", nil, nil),
+	}
+	params.projectConfig.Loop.Rollover = config.RolloverIterationBoundary
+	params.runState = ensureImplementRunState(params)
+	_, _, err := rollOverImplementer(context.Background(), params, iterationHandoff{
+		iteration: 1, sessionID: "implement-1", mode: harnessOutputMode(false, false),
+	})
+	if err == nil || !strings.Contains(err.Error(), "handoff document inspection failed") {
+		t.Fatalf("rollOverImplementer() error = %v, want fatal handoff-path inspection error", err)
+	}
+	if isNonFatalHandoffError(context.Background(), err) {
+		t.Fatalf("isNonFatalHandoffError(%v) = true, want false", err)
+	}
+	assertSpanEnd(t, recorder.activities, runrecord.HandingOff, string(activitySpanFailed))
+	if strings.Contains(output.String(), "warning") {
+		t.Fatalf("output = %q, want no fallback warning for a handoff-path inspection error", output.String())
 	}
 }
 
@@ -430,6 +614,7 @@ func TestHandoffTurnWithoutSessionStartsFreshUnseededIteration(t *testing.T) {
 	if strings.Contains(implementer.runRequests[1].Prompt, "Rollover handoff document") {
 		t.Errorf("iteration 2 prompt = %q, want no Rollover seed", implementer.runRequests[1].Prompt)
 	}
+	assertSpanActivity(t, outcome.recorder.activities, runrecord.Implementing, "2/2 — revising 2 finding(s)")
 }
 
 func TestCancelledHandoffTurnEndsTheRun(t *testing.T) {

@@ -36,6 +36,8 @@ const (
 	Preparing Activity = "preparing"
 	// Implementing means the implementer Role is active.
 	Implementing Activity = "implementing"
+	// HandingOff means the implementer Role is writing a Rollover handoff document.
+	HandingOff Activity = "handing-off"
 	// Gating means syl is running the branch-point Gates.
 	Gating Activity = "gating"
 	// Reviewing means the reviewer Role is active.

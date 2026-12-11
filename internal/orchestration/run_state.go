@@ -144,7 +144,7 @@ func (r *runStateTracker) startChildActivitySpan(
 }
 
 func isRoleActivity(activity runrecord.Activity) bool {
-	return activity == runrecord.Implementing || activity == runrecord.Reviewing
+	return activity == runrecord.Implementing || activity == runrecord.HandingOff || activity == runrecord.Reviewing
 }
 
 func spanTranscriptModeFor(activity runrecord.Activity) spanTranscriptMode {
@@ -173,26 +173,15 @@ func (r *runStateTracker) endChildActivitySpan(spanID string, outcome activitySp
 	return nil
 }
 
-func (r *runStateTracker) endActivitySpan(spanID string, outcome activitySpanOutcome, endedAt time.Time) error {
-	return r.endActivitySpanWithDetails(spanID, outcome, endedAt, "")
-}
-
-func (r *runStateTracker) endActivitySpanWithDetails(
-	spanID string,
-	outcome activitySpanOutcome,
-	endedAt time.Time,
-	details string,
-) error {
+func (r *runStateTracker) endActivitySpan(end runrecord.ActivitySpanEnd) error {
 	if len(r.openSpans) == 0 {
 		return errors.New("end Activity span: no span is open")
 	}
 	last := r.openSpans[len(r.openSpans)-1]
-	if last.SpanID != spanID {
-		return fmt.Errorf("end Activity span %q: innermost open span is %q", spanID, last.SpanID)
+	if last.SpanID != end.SpanID {
+		return fmt.Errorf("end Activity span %q: innermost open span is %q", end.SpanID, last.SpanID)
 	}
-	writeErr := r.recorder.RecordActivityEnd(runrecord.ActivitySpanEnd{
-		SpanID: spanID, EndedAt: endedAt, Outcome: string(outcome), Details: details,
-	})
+	writeErr := r.recorder.RecordActivityEnd(end)
 	r.openSpans = r.openSpans[:len(r.openSpans)-1]
 	r.state.Activity = ""
 	if openCount := len(r.openSpans); openCount > 0 {

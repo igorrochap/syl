@@ -95,6 +95,7 @@ func (settle *resizeSettle) resetPending() {
 
 type activitySpanFrame struct {
 	label         string
+	compactions   int
 	gist          string
 	spinnerFrame  int
 	children      []activitySpanChild
@@ -138,6 +139,7 @@ type ActivitySpanView struct {
 	// another redraw has already observed the new terminal geometry.
 	anchorResizeDetected bool
 	label                string
+	compactions          int
 	gist                 string
 	children             []activitySpanChild
 	childIndexes         map[string]int
@@ -256,6 +258,7 @@ func (view *ActivitySpanView) Start(label string, started time.Time) error {
 	}
 	view.active = true
 	view.label = label
+	view.compactions = 0
 	view.gist = ""
 	view.children = nil
 	view.childIndexes = make(map[string]int)
@@ -363,6 +366,18 @@ func (view *ActivitySpanView) Tool(name, gist string) {
 	if strings.TrimSpace(gist) != "" {
 		view.gist += " — " + strings.TrimSpace(gist)
 	}
+	view.mu.Unlock()
+	view.draw()
+}
+
+// SetCompactions updates the number of session compactions in this span.
+func (view *ActivitySpanView) SetCompactions(count int) {
+	view.mu.Lock()
+	if !view.active || count < 0 {
+		view.mu.Unlock()
+		return
+	}
+	view.compactions = count
 	view.mu.Unlock()
 	view.draw()
 }
@@ -564,7 +579,7 @@ func (view *ActivitySpanView) End(ended time.Time, outcome string) error {
 		view.mu.Unlock()
 		return fmt.Errorf("end Activity span: no span is active")
 	}
-	label, started := view.label, view.started
+	label, started, compactions := view.label, view.started, view.compactions
 	children := view.finishOpenChildrenLocked(ended, outcome)
 	view.active = false
 	stopCh, doneCh := view.stopCh, view.doneCh
@@ -572,9 +587,9 @@ func (view *ActivitySpanView) End(ended time.Time, outcome string) error {
 	view.mu.Unlock()
 
 	if terminal != nil {
-		view.finishTerminalSpan(stopCh, doneCh, label, started, ended, outcome, children)
+		view.finishTerminalSpan(stopCh, doneCh, annotateCompactions(label, compactions), started, ended, outcome, children)
 	} else {
-		if err := view.writeLine(fmt.Sprintf("finished %s — %s (%s)", label, outcome, formatElapsed(ended.Sub(started)))); err != nil {
+		if err := view.writeLine(fmt.Sprintf("finished %s — %s (%s)", annotateCompactions(label, compactions), outcome, formatElapsed(ended.Sub(started)))); err != nil {
 			return err
 		}
 	}
@@ -740,6 +755,7 @@ func (view *ActivitySpanView) drawLocked() {
 func (view *ActivitySpanView) nextLiveFrameLocked(now time.Time) activitySpanFrame {
 	frame := activitySpanFrame{
 		label:         view.label,
+		compactions:   view.compactions,
 		gist:          view.gist,
 		spinnerFrame:  view.frame,
 		children:      append([]activitySpanChild(nil), view.children...),
@@ -762,7 +778,7 @@ func (view *ActivitySpanView) nextLiveFrameLocked(now time.Time) activitySpanFra
 }
 
 func (view *ActivitySpanView) drawLiveFrame(frame activitySpanFrame) {
-	lines := renderActivitySpanFrame(frame.label, frame.gist, frame.elapsed, frame.spinnerFrame, liveActivityFrameWidth(frame.caps.Width), frame.children, frame.now)
+	lines := renderActivitySpanFrame(annotateCompactions(frame.label, frame.compactions), frame.gist, frame.elapsed, frame.spinnerFrame, liveActivityFrameWidth(frame.caps.Width), frame.children, frame.now)
 	if frame.caps.Color {
 		lines = styleActivitySpanFrame(lines, frame.spinnerFrame, activitySpanLabelStyle)
 	}
@@ -1198,6 +1214,13 @@ func renderActivitySpanFrame(label, gist string, elapsed time.Duration, spinnerF
 		lines = append(lines, truncateActivityLine(fmt.Sprintf("    +%d done", doneCount), width))
 	}
 	return lines
+}
+
+func annotateCompactions(label string, count int) string {
+	if count == 0 {
+		return label
+	}
+	return fmt.Sprintf("%s · compacted ×%d", label, count)
 }
 
 func liveActivityChildren(children []activitySpanChild) ([]activitySpanChild, int) {

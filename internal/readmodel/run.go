@@ -120,18 +120,20 @@ type ActivitySpanOutcome string
 
 // ActivitySpanOutcomeUnknown represents an absent or unrecognized recorded result.
 const (
-	ActivitySpanOutcomeUnknown     ActivitySpanOutcome = "unknown"
-	ActivitySpanOutcomeRunning     ActivitySpanOutcome = "running"
-	ActivitySpanOutcomeInterrupted ActivitySpanOutcome = "interrupted"
-	ActivitySpanOutcomeCompleted   ActivitySpanOutcome = "completed"
-	ActivitySpanOutcomeFailed      ActivitySpanOutcome = "failed"
-	ActivitySpanOutcomeCancelled   ActivitySpanOutcome = "cancelled"
-	ActivitySpanOutcomeApproved    ActivitySpanOutcome = "approved"
-	ActivitySpanOutcomeApprove     ActivitySpanOutcome = "approve"
-	ActivitySpanOutcomeRevise      ActivitySpanOutcome = "revise"
-	ActivitySpanOutcomeExhausted   ActivitySpanOutcome = "exhausted"
-	ActivitySpanOutcomeGreen       ActivitySpanOutcome = "green"
-	ActivitySpanOutcomeRed         ActivitySpanOutcome = "red"
+	ActivitySpanOutcomeUnknown          ActivitySpanOutcome = "unknown"
+	ActivitySpanOutcomeRunning          ActivitySpanOutcome = "running"
+	ActivitySpanOutcomeInterrupted      ActivitySpanOutcome = "interrupted"
+	ActivitySpanOutcomeCompleted        ActivitySpanOutcome = "completed"
+	ActivitySpanOutcomeFailed           ActivitySpanOutcome = "failed"
+	ActivitySpanOutcomeCancelled        ActivitySpanOutcome = "cancelled"
+	ActivitySpanOutcomeApproved         ActivitySpanOutcome = "approved"
+	ActivitySpanOutcomeApprove          ActivitySpanOutcome = "approve"
+	ActivitySpanOutcomeRevise           ActivitySpanOutcome = "revise"
+	ActivitySpanOutcomeExhausted        ActivitySpanOutcome = "exhausted"
+	ActivitySpanOutcomeGreen            ActivitySpanOutcome = "green"
+	ActivitySpanOutcomeRed              ActivitySpanOutcome = "red"
+	ActivitySpanOutcomeNoHandoffWritten ActivitySpanOutcome = "no-handoff-written"
+	ActivitySpanOutcomeSkipped          ActivitySpanOutcome = "skipped"
 )
 
 // RoleRun is one role invocation shown in an iteration.
@@ -555,7 +557,9 @@ func parseActivitySpanOutcome(outcome string) ActivitySpanOutcome {
 		ActivitySpanOutcomeRevise,
 		ActivitySpanOutcomeExhausted,
 		ActivitySpanOutcomeGreen,
-		ActivitySpanOutcomeRed:
+		ActivitySpanOutcomeRed,
+		ActivitySpanOutcomeNoHandoffWritten,
+		ActivitySpanOutcomeSkipped:
 		return ActivitySpanOutcome(outcome)
 	default:
 		if outcome == "" {
@@ -966,7 +970,7 @@ func normalizeIteration(iteration int) int {
 
 func activityRole(activity string) string {
 	switch activity {
-	case string(runrecord.Implementing):
+	case string(runrecord.Implementing), string(runrecord.HandingOff):
 		return "implement"
 	case string(runrecord.Reviewing):
 		return "review"

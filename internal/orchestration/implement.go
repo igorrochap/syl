@@ -1467,7 +1467,7 @@ func handoffExists(handoffPath string) (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return false, fmt.Errorf("inspect implementer handoff %s: %w", handoffPath, err)
+	return false, fmt.Errorf("inspect implementer handoff %s: %w: %w", handoffPath, errHandoffDocumentInspection, err)
 }
 
 func runImplementTurn(
@@ -1475,7 +1475,7 @@ func runImplementTurn(
 	params implementIterationsParams,
 	turn implementTurnParams,
 ) (implementExecution, error) {
-	activity := implementActivityLabel(turn)
+	activity := implementActivityLabel(params, turn)
 	request, sessionPolicy, err := recoveryImplementRequest(ctx, params, turn)
 	if err != nil {
 		return implementExecution{}, err
@@ -1539,16 +1539,48 @@ type implementerHarnessTurn struct {
 // runImplementerHarnessTurn runs one implementer turn inside its Activity span
 // and records its usage, whether or not the turn succeeds.
 func runImplementerHarnessTurn(ctx context.Context, params implementIterationsParams, turn implementerHarnessTurn) (implementExecution, error) {
+	return runImplementerActivityTurn(ctx, params, turn, runrecord.Implementing,
+		func(ctx context.Context, span *activitySpan, operationErr error) error {
+			return span.finish(ctx, operationErr)
+		},
+	)
+}
+
+func runImplementerActivityTurn(
+	ctx context.Context,
+	params implementIterationsParams,
+	turn implementerHarnessTurn,
+	activity runrecord.Activity,
+	finishSpan func(context.Context, *activitySpan, error) error,
+) (implementExecution, error) {
 	if turn.mode != RawHarnessOutput {
 		if err := writeRoleSection(params.output, "Implementer", params.transcript); err != nil {
 			return implementExecution{}, err
 		}
 	}
-	span, err := startActivitySpan(params.runState, params.output, turn.mode, params.clock, turn.iteration, runrecord.Implementing, turn.label, params.transcript)
+	span, err := startActivitySpan(params.runState, params.output, turn.mode, params.clock, turn.iteration, activity, turn.label, params.transcript)
 	if err != nil {
 		return implementExecution{}, err
 	}
+	execution, operationErr := runImplementerRoleInSpan(ctx, params, turn, span)
+	spanErr := finishSpan(ctx, span, operationErr)
+	usageStartedAt := turn.usageStartedAt
+	if usageStartedAt.IsZero() {
+		usageStartedAt = span.start.StartedAt
+	}
+	recordRoleUsage(params.recorder, implementUsage(params, turn.iteration, execution, usageStartedAt, spanNow(params.clock)))
+	return execution, spanErr
+}
+
+func runImplementerRoleInSpan(
+	ctx context.Context,
+	params implementIterationsParams,
+	turn implementerHarnessTurn,
+	span *activitySpan,
+) (implementExecution, error) {
+	var err error
 	params.questions.setActivitySpan(span)
+	defer params.questions.setActivitySpan(nil)
 	options := implementExecutionOptions{
 		request: turn.request, initialSessionID: turn.sessionID, output: params.output, mode: turn.mode,
 		questions: params.questions, span: span.view, childSpans: span,
@@ -1566,24 +1598,20 @@ func runImplementerHarnessTurn(ctx context.Context, params implementIterationsPa
 	default:
 		execution, err = runImplementRoleWithResumeFallback(ctx, params.implementer, options)
 	}
-	params.questions.setActivitySpan(nil)
-	err = span.finish(ctx, err)
-	usageStartedAt := turn.usageStartedAt
-	if usageStartedAt.IsZero() {
-		usageStartedAt = span.start.StartedAt
-	}
-	recordRoleUsage(params.recorder, implementUsage(params, turn.iteration, execution, usageStartedAt, spanNow(params.clock)))
 	return execution, err
 }
 
-func implementActivityLabel(turn implementTurnParams) string {
+func implementActivityLabel(params implementIterationsParams, turn implementTurnParams) string {
+	label := "implementing"
 	if turn.gateAttemptFeedback != nil {
-		return "addressing Gate failure"
+		label = "addressing Gate failure"
+	} else if turn.iteration > 1 {
+		label = fmt.Sprintf("revising %d finding(s)", len(turn.findings))
 	}
-	if turn.iteration > 1 {
-		return fmt.Sprintf("revising %d finding(s)", len(turn.findings))
+	if annotation := rolloverSessionAnnotation(params, turn); annotation != "" {
+		label += " · " + annotation
 	}
-	return "implementing"
+	return label
 }
 
 func implementTurnPrompt(params implementIterationsParams, turn implementTurnParams) string {

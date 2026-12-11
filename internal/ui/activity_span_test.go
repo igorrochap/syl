@@ -34,6 +34,44 @@ func TestActivitySpanViewWritesStartAndEndLinesForRedirectedOutput(t *testing.T)
 	}
 }
 
+func TestActivitySpanViewAnnotatesCompactionsInLiveAndPermanentLines(t *testing.T) {
+	previousTerminal := isTerminal
+	isTerminal = func(fd uintptr) bool { return fd == 42 }
+	t.Cleanup(func() { isTerminal = previousTerminal })
+	started := time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)
+	clock := &testClock{now: started}
+	terminal := &testTerminal{}
+	span := NewActivitySpanView(terminal, Caps{Width: 100, Unicode: true}, clock, time.Second)
+	if err := span.Start("1/5 — implementing", started); err != nil {
+		t.Fatal(err)
+	}
+	span.SetCompactions(2)
+	live := renderActivitySpanFrame(
+		annotateCompactions("1/5 — implementing", 2), "", time.Second, 0, 100, nil, started.Add(time.Second),
+	)
+	assertGolden(t, "activity-span-compaction-live.golden", []byte(strings.Join(live, "\n")+"\n"))
+	if err := span.End(started.Add(time.Second), "completed"); err != nil {
+		t.Fatal(err)
+	}
+	permanent := permanentActivitySpanLines(
+		annotateCompactions("1/5 — implementing", 2), started, started.Add(time.Second), "completed", nil,
+	)
+	assertGolden(t, "activity-span-compaction-permanent.golden", []byte(strings.Join(permanent, "\n")+"\n"))
+}
+
+func TestActivitySpanViewDoesNotAnnotateSpanWithoutCompaction(t *testing.T) {
+	var output bytes.Buffer
+	started := time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)
+	span := NewActivitySpanView(&output, Caps{Width: 80}, &testClock{now: started}, time.Second)
+	if err := span.Start("implementing", started); err != nil {
+		t.Fatal(err)
+	}
+	if err := span.End(started.Add(time.Second), "completed"); err != nil {
+		t.Fatal(err)
+	}
+	assertGolden(t, "activity-span-no-compaction.golden", output.Bytes())
+}
+
 func TestActivitySpanViewClearsAndPausesLiveRegionForQuestion(t *testing.T) {
 	previousTerminal := isTerminal
 	isTerminal = func(fd uintptr) bool { return fd == 42 }
