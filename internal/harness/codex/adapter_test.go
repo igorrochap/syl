@@ -352,6 +352,83 @@ func TestDecodeCodexStreamMapsSessionAssistantToolAndTerminalEvents(t *testing.T
 	}
 }
 
+func TestDecodeCodexSubagentSessionFixture(t *testing.T) {
+	decoder := &codexDecoder{}
+	lines := strings.Split(strings.TrimSpace(readFile(t, "testdata/subagent-session.jsonl")), "\n")
+	var events []harness.Event
+	for _, line := range lines {
+		events = append(events, decoder.decodeLine(line)...)
+	}
+
+	var started, finished []harness.Event
+	for _, event := range events {
+		switch event.Type {
+		case harness.EventSubagentStarted:
+			started = append(started, event)
+		case harness.EventSubagentFinished:
+			finished = append(finished, event)
+		}
+	}
+	if len(started) != 1 || started[0].SubagentID != "01a26746-8eb4-7af1-8158-da46e36362ab" || started[0].SubagentLabel != "Codex sub-agent" {
+		t.Fatalf("sub-agent start events = %#v, want one labeled child from the Codex fixture", started)
+	}
+	if len(finished) != 0 {
+		t.Fatalf("sub-agent finish events = %#v, want none because the recorded wait has no final child state", finished)
+	}
+}
+
+func TestDecodeCodexWaitFinishesOnlyAgentsWithFinalStates(t *testing.T) {
+	decoder := &codexDecoder{}
+	lines := []string{
+		`{"type":"item.started","item":{"id":"spawn-a","type":"collab_tool_call","tool":"spawn_agent","prompt":"Inspect the adapter.\nReturn findings.","receiver_thread_ids":["child-a"]}}`,
+		`{"type":"item.started","item":{"id":"spawn-b","type":"collab_tool_call","tool":"spawn_agent","prompt":"Review orchestration","receiver_thread_ids":["child-b"]}}`,
+		`{"type":"item.completed","item":{"id":"wait-timeout","type":"collab_tool_call","tool":"wait","status":"completed","receiver_thread_ids":[],"agents_states":{}}}`,
+		`{"type":"item.completed","item":{"id":"wait-partial","type":"collab_tool_call","tool":"wait","status":"completed","receiver_thread_ids":["child-a","child-b"],"agents_states":{"child-a":{"status":"completed"},"child-b":{"status":"running"}}}}`,
+		`{"type":"item.completed","item":{"id":"wait-rest","type":"collab_tool_call","tool":"wait","status":"completed","receiver_thread_ids":["child-b"],"agents_states":{"child-b":{"status":"errored"}}}}`,
+	}
+	var events []harness.Event
+	for _, line := range lines {
+		events = append(events, decoder.decodeLine(line)...)
+	}
+
+	var started, finished []harness.Event
+	for _, event := range events {
+		switch event.Type {
+		case harness.EventSubagentStarted:
+			started = append(started, event)
+		case harness.EventSubagentFinished:
+			finished = append(finished, event)
+		}
+	}
+	if len(started) != 2 || started[0].SubagentLabel != "Inspect the adapter." || started[1].SubagentLabel != "Review orchestration" {
+		t.Fatalf("sub-agent starts = %#v, want both prompt labels", started)
+	}
+	if len(finished) != 2 || finished[0].SubagentID != "child-a" || finished[1].SubagentID != "child-b" {
+		t.Fatalf("sub-agent finishes = %#v, want only final-state IDs in spawn order", finished)
+	}
+}
+
+func TestDecodeCodexSpawnCompletionProvidesChildIDAndLabel(t *testing.T) {
+	decoder := &codexDecoder{}
+	lines := []string{
+		`{"type":"item.started","item":{"id":"spawn-1","type":"collab_tool_call","tool":"spawn_agent","prompt":"Inspect the parser","receiver_thread_ids":[]}}`,
+		`{"type":"item.completed","item":{"id":"spawn-1","type":"collab_tool_call","tool":"spawn_agent","status":"completed","prompt":"Inspect the parser","receiver_thread_ids":["child-a"],"agents_states":{"child-a":{"status":"running"}}}}`,
+	}
+	var events []harness.Event
+	for _, line := range lines {
+		events = append(events, decoder.decodeLine(line)...)
+	}
+	var started []harness.Event
+	for _, event := range events {
+		if event.Type == harness.EventSubagentStarted {
+			started = append(started, event)
+		}
+	}
+	if len(started) != 1 || started[0].SubagentID != "child-a" || started[0].SubagentLabel != "Inspect the parser" {
+		t.Fatalf("sub-agent starts = %#v, want completed spawn's child ID and prompt label", started)
+	}
+}
+
 func TestRunReadsCodexCompactionFromRolloutFixture(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	rolloutDirectory := filepath.Join(home, ".codex", "sessions", "2026", "12", "11")
