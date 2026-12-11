@@ -30,7 +30,7 @@ func TestRunStateTrackerRejectsInvalidActivitySpanLifecycle(t *testing.T) {
 
 	t.Run("end with no open span", func(t *testing.T) {
 		tracker := newTracker()
-		err := tracker.endActivitySpan("span-000001", activitySpanCompleted, now)
+		err := tracker.endActivitySpan(runrecord.ActivitySpanEnd{SpanID: "span-000001", EndedAt: now, Outcome: string(activitySpanCompleted)})
 		if err == nil || !strings.Contains(err.Error(), "no span is open") {
 			t.Fatalf("endActivitySpan() error = %v, want no-open-span error", err)
 		}
@@ -42,7 +42,7 @@ func TestRunStateTrackerRejectsInvalidActivitySpanLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = tracker.endActivitySpan("span-other", activitySpanCompleted, now)
+		err = tracker.endActivitySpan(runrecord.ActivitySpanEnd{SpanID: "span-other", EndedAt: now, Outcome: string(activitySpanCompleted)})
 		if err == nil || !strings.Contains(err.Error(), opened.SpanID) {
 			t.Fatalf("endActivitySpan() error = %v, want innermost-open-span mismatch", err)
 		}

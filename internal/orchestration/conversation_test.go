@@ -23,6 +23,7 @@ const conversationTestVerdict = "VERDICT: approve\nSUMMARY: The working tree is 
 func TestProcessSubagentEventNormalizesAndValidatesIdentifiers(t *testing.T) {
 	sink := &recordingSubagentEventSink{}
 	events := []harness.Event{
+		{Type: harness.EventCompaction},
 		{Type: harness.EventSubagentStarted, SubagentID: " child-1 ", SubagentLabel: " Child review "},
 		{Type: harness.EventToolUse, SubagentID: " child-1 ", ToolName: "Read", ArgumentGist: "file.go"},
 		{Type: harness.EventSubagentFinished, SubagentID: " child-1 "},
@@ -40,6 +41,9 @@ func TestProcessSubagentEventNormalizesAndValidatesIdentifiers(t *testing.T) {
 	}
 	if len(sink.finished) != 1 || sink.finished[0] != "child-1" {
 		t.Fatalf("finished child ids = %#v, want normalized id", sink.finished)
+	}
+	if sink.compactions != 1 {
+		t.Fatalf("compactions = %d, want one", sink.compactions)
 	}
 }
 
@@ -85,9 +89,10 @@ type recordedSubagentTool struct {
 }
 
 type recordingSubagentEventSink struct {
-	started  []recordingSubagentStart
-	finished []string
-	tools    []recordedSubagentTool
+	started     []recordingSubagentStart
+	finished    []string
+	tools       []recordedSubagentTool
+	compactions int
 }
 
 func (sink *recordingSubagentEventSink) SubagentStarted(id, label string) error {
@@ -103,6 +108,8 @@ func (sink *recordingSubagentEventSink) SubagentFinished(id string) error {
 	sink.finished = append(sink.finished, id)
 	return nil
 }
+
+func (sink *recordingSubagentEventSink) SessionCompacted() { sink.compactions++ }
 
 func (*recordingSubagentEventSink) startTimedChild(string) (timedActivityChild, error) {
 	return nil, nil

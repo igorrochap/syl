@@ -70,12 +70,13 @@ func SpanTranscriptPath(spanID string) string {
 
 // ActivitySpanEnd records one Activity occurrence as it closes.
 type ActivitySpanEnd struct {
-	Type    ActivityEventType `json:"type"`
-	SpanID  string            `json:"span_id"`
-	EndedAt time.Time         `json:"ended_at"`
-	Outcome string            `json:"outcome"`
-	Answer  string            `json:"answer,omitempty"`
-	Details string            `json:"details,omitempty"`
+	Type        ActivityEventType `json:"type"`
+	SpanID      string            `json:"span_id"`
+	EndedAt     time.Time         `json:"ended_at"`
+	Outcome     string            `json:"outcome"`
+	Compactions int               `json:"compactions,omitempty"`
+	Answer      string            `json:"answer,omitempty"`
+	Details     string            `json:"details,omitempty"`
 }
 
 // ActivityEvent is one decoded Activity log line.

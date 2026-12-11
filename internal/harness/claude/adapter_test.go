@@ -619,6 +619,49 @@ while :; do sleep 0.05; done
 	}
 }
 
+func TestPTYRunEmitsCompactionBoundaryFromTranscriptFixture(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	transcriptDirectory := claudeTranscriptDir(t, home, root)
+	fixturePath, err := filepath.Abs("testdata/compact-boundary.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := writeClaudeTestDouble(t, fmt.Sprintf(`
+session_id=''
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--session-id) session_id="$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+mkdir -p %q
+transcript=%q/"$session_id".jsonl
+cat %q > "$transcript"
+printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Turn complete."}]}}' >> "$transcript"
+printf '\033]9;Claude is waiting for your input\007'
+while :; do sleep 0.05; done
+`, transcriptDirectory, transcriptDirectory, fixturePath))
+	adapter := newPTYTestAdapter(command, root, home)
+	stream, err := adapter.Run(context.Background(), harness.Request{
+		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "compact",
+		Completion: harness.CompletionTurnEnd,
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	events := collectHarnessEvents(t, stream)
+	compactions := 0
+	for _, event := range events {
+		if event.Type == harness.EventCompaction {
+			compactions++
+		}
+	}
+	if compactions != 1 {
+		t.Fatalf("events = %#v, want one compaction event", events)
+	}
+	t.Logf("Claude transcript adapter emitted %d compaction event", compactions)
+}
+
 func TestPTYQuestionRelayResumesSameSessionWithAnswer(t *testing.T) {
 	for _, completion := range []harness.CompletionSignal{harness.CompletionReviewVerdict, harness.CompletionTurnEnd} {
 		t.Run(completion.String(), func(t *testing.T) {

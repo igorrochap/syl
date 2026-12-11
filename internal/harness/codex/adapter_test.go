@@ -352,6 +352,43 @@ func TestDecodeCodexStreamMapsSessionAssistantToolAndTerminalEvents(t *testing.T
 	}
 }
 
+func TestRunReadsCodexCompactionFromRolloutFixture(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	rolloutDirectory := filepath.Join(home, ".codex", "sessions", "2026", "12", "11")
+	rolloutPath := filepath.Join(rolloutDirectory, "rollout-20261211T140000-session-1.jsonl")
+	fixture := strings.TrimSpace(readFile(t, "testdata/compacted.jsonl"))
+	command := filepath.Join(t.TempDir(), "codex")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"session-1\"}'\n" +
+		"mkdir -p " + shellQuote(rolloutDirectory) + "\n" +
+		"printf '%s\\n' " + shellQuote(fixture) + " > " + shellQuote(rolloutPath) + "\n" +
+		"printf '%s\\n' '{\"type\":\"turn.completed\"}'\n"
+	if err := os.WriteFile(command, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &Adapter{command: command, projectRoot: root, homeDir: home}
+	stream, err := adapter.Run(context.Background(), harness.Request{
+		Model: "smoke-model", Effort: config.EffortMedium, Prompt: "smoke",
+	})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	events := collectEvents(stream)
+	if err := stream.Wait(); err != nil {
+		t.Fatalf("stream.Wait() error = %v", err)
+	}
+	compactions := 0
+	for _, event := range events {
+		if event.Type == harness.EventCompaction {
+			compactions++
+		}
+	}
+	if compactions != 1 {
+		t.Fatalf("compaction events = %#v, want exactly one in the rollout", events)
+	}
+	t.Logf("Codex rollout adapter emitted %d compaction event", compactions)
+}
+
 func TestCodexResumeKeepsSessionModelEffortAndComposedSkillPrompt(t *testing.T) {
 	root := t.TempDir()
 	argsPath := filepath.Join(root, "args")

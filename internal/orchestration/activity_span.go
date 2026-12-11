@@ -26,16 +26,17 @@ const (
 )
 
 type activitySpan struct {
-	start      runrecord.ActivitySpanStart
-	view       *ui.ActivitySpanView
-	clock      ui.Clock
-	state      *runStateTracker
-	iteration  int
-	children   map[string]*childActivitySpan
-	childOrder []string
-	question   *childActivitySpan
-	ended      bool
-	transcript *spanTranscriptWriter
+	start       runrecord.ActivitySpanStart
+	view        *ui.ActivitySpanView
+	clock       ui.Clock
+	state       *runStateTracker
+	iteration   int
+	children    map[string]*childActivitySpan
+	childOrder  []string
+	question    *childActivitySpan
+	ended       bool
+	compactions int
+	transcript  *spanTranscriptWriter
 }
 
 type childActivitySpan struct {
@@ -75,6 +76,7 @@ type subagentEventSink interface {
 	SubagentStarted(id, label string) error
 	SubagentTool(id, name, gist string)
 	SubagentFinished(id string) error
+	SessionCompacted()
 	startTimedChild(label string) (timedActivityChild, error)
 }
 
@@ -116,7 +118,9 @@ func startActivitySpanWithAttempt(
 	}
 	view, err := startActivitySpanView(output, mode, clock, label, startedAt, transcript)
 	if err != nil {
-		_ = state.endActivitySpan(start.SpanID, activitySpanFailed, spanNow(clock))
+		_ = state.endActivitySpan(runrecord.ActivitySpanEnd{
+			SpanID: start.SpanID, EndedAt: spanNow(clock), Outcome: string(activitySpanFailed),
+		})
 		return nil, err
 	}
 	return &activitySpan{
@@ -198,7 +202,10 @@ func (span *activitySpan) finishWithOutcomeAndDetails(
 	endedAt := spanNow(span.clock)
 	outcome := activitySpanOutcomeFor(ctx, operationErr, successOutcome)
 	childrenErr := span.finishOpenChildren(endedAt, outcome)
-	stateErr := span.state.endActivitySpanWithDetails(span.start.SpanID, outcome, endedAt, details)
+	stateErr := span.state.endActivitySpan(runrecord.ActivitySpanEnd{
+		SpanID: span.start.SpanID, EndedAt: endedAt, Outcome: string(outcome), Details: details,
+		Compactions: span.compactions,
+	})
 	var viewErr error
 	if span.view != nil {
 		viewErr = span.view.End(endedAt, string(outcome))
@@ -210,6 +217,16 @@ func (span *activitySpan) finishWithOutcomeAndDetails(
 		viewErr = fmt.Errorf("render Activity span %q: %w", span.start.SpanID, viewErr)
 	}
 	return errors.Join(operationErr, childrenErr, stateErr, viewErr)
+}
+
+func (span *activitySpan) SessionCompacted() {
+	if span == nil || span.state == nil || span.ended {
+		return
+	}
+	span.compactions++
+	if span.view != nil {
+		span.view.SetCompactions(span.compactions)
+	}
 }
 
 func (span *activitySpan) SubagentStarted(id, label string) error {
@@ -574,7 +591,9 @@ func recordActivitySpan(
 	if err != nil {
 		return err
 	}
-	return state.endActivitySpan(start.SpanID, timing.outcome, timing.endedAt)
+	return state.endActivitySpan(runrecord.ActivitySpanEnd{
+		SpanID: start.SpanID, EndedAt: timing.endedAt, Outcome: string(timing.outcome),
+	})
 }
 
 type activitySpanOutput struct {

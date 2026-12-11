@@ -71,6 +71,14 @@ func TestDecodeTranscriptEntryHandlesThinkingFallbackAndMalformedContent(t *test
 	}
 }
 
+func TestDecodeTranscriptEntryEmitsCompaction(t *testing.T) {
+	contents := readClaudeFixture(t, "testdata/compact-boundary.jsonl")
+	events, err := decodeTranscriptEntry(json.RawMessage(strings.TrimSpace(string(contents))))
+	if err != nil || len(events) != 1 || events[0].Type != harness.EventCompaction {
+		t.Fatalf("compaction events = %#v, error = %v; want one compaction event", events, err)
+	}
+}
+
 func TestSubagentTranscriptEventFilterSkipsNestedSpawns(t *testing.T) {
 	events := make(chan harness.Event, 4)
 	monitor := transcriptMonitor{events: events}
