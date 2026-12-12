@@ -273,7 +273,7 @@ func TestComposeReviewPromptWithoutTicket(t *testing.T) {
 	})
 	want := `/code-review
 
-Review the pre-computed diff at /tmp/review.diff against the recorded branch point abc123. This file is the authoritative diff for this review. Do not run Git to re-derive the diff. You may still open individual files for surrounding context. Follow the Verdict contract for location rules. Cite each finding using the changed file's repository-relative path and its post-change, 1-based line. Determine it from the new-side (+) hunk arithmetic or confirm it in the file; a diff artifact line is never valid. Omit :line when no single line applies. This standalone review has no iteration Evidence directory. Do not modify files. Do not read or write review documents; the invoking tool records the verdict. The verdict block you print is the only record. End the review with the mandatory verdict block from the code-review skill.
+Review the pre-computed diff at /tmp/review.diff against the recorded branch point abc123. This file is the authoritative diff for this review. Do not run Git to re-derive the diff. You may still open individual files for surrounding context. Follow the Verdict contract for location rules. Cite each finding using the changed file's repository-relative path and its post-change, 1-based line. Determine it from the new-side (+) hunk arithmetic or confirm it in the file; a diff artifact line is never valid. Omit :line when no single line applies. Format each finding as - [blocking|nit] location — description, using either blocking or nit as the tag. The location can be a meaningful reference such as Verification evidence when no source file applies. For example: - [blocking] Verification evidence — (Spec) A required screenshot is missing. This standalone review has no iteration Evidence directory. Do not modify files. Do not read or write review documents; the invoking tool records the verdict. The verdict block you print is the only record. End the review with the mandatory verdict block from the code-review skill.
 
 If you are genuinely blocked on a decision that cannot be resolved from the ticket or the code, stop working and emit exactly this block:
 
@@ -297,6 +297,9 @@ func TestComposeReviewPromptContainsFindingLineRule(t *testing.T) {
 		"Cite each finding using the changed file's repository-relative path and its post-change, 1-based line.",
 		"Determine it from the new-side (+) hunk arithmetic or confirm it in the file; a diff artifact line is never valid.",
 		"Omit :line when no single line applies.",
+		"Format each finding as - [blocking|nit] location — description",
+		"meaningful reference such as Verification evidence",
+		"- [blocking] Verification evidence — (Spec) A required screenshot is missing.",
 	)
 }
 
@@ -329,7 +332,7 @@ func TestComposeReviewPromptWithTicket(t *testing.T) {
 	})
 	want := `/code-review
 
-Review the pre-computed diff at /tmp/review.diff against the recorded branch point abc123. This file is the authoritative diff for this review. Do not run Git to re-derive the diff. You may still open individual files for surrounding context. Follow the Verdict contract for location rules. Cite each finding using the changed file's repository-relative path and its post-change, 1-based line. Determine it from the new-side (+) hunk arithmetic or confirm it in the file; a diff artifact line is never valid. Omit :line when no single line applies. This standalone review has no iteration Evidence directory. Do not modify files. Do not read or write review documents; the invoking tool records the verdict. The verdict block you print is the only record. End the review with the mandatory verdict block from the code-review skill.
+Review the pre-computed diff at /tmp/review.diff against the recorded branch point abc123. This file is the authoritative diff for this review. Do not run Git to re-derive the diff. You may still open individual files for surrounding context. Follow the Verdict contract for location rules. Cite each finding using the changed file's repository-relative path and its post-change, 1-based line. Determine it from the new-side (+) hunk arithmetic or confirm it in the file; a diff artifact line is never valid. Omit :line when no single line applies. Format each finding as - [blocking|nit] location — description, using either blocking or nit as the tag. The location can be a meaningful reference such as Verification evidence when no source file applies. For example: - [blocking] Verification evidence — (Spec) A required screenshot is missing. This standalone review has no iteration Evidence directory. Do not modify files. Do not read or write review documents; the invoking tool records the verdict. The verdict block you print is the only record. End the review with the mandatory verdict block from the code-review skill.
 
 If you are genuinely blocked on a decision that cannot be resolved from the ticket or the code, stop working and emit exactly this block:
 

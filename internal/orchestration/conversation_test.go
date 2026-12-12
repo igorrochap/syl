@@ -20,6 +20,20 @@ import (
 
 const conversationTestVerdict = "VERDICT: approve\nSUMMARY: The working tree is ready\nFINDINGS:\n"
 
+const malformedFindingVerdict = `VERDICT: revise
+SUMMARY: Verification evidence is incomplete.
+FINDINGS:
+- [blocking] (Spec) A required verification screenshot is missing.
+- [nit] review.go:12 — Keep this valid finding.
+`
+
+const correctedFindingVerdict = `VERDICT: revise
+SUMMARY: Verification evidence is incomplete.
+FINDINGS:
+- [blocking] Verification evidence — (Spec) A required verification screenshot is missing.
+- [nit] review.go:12 — Keep this valid finding.
+`
+
 func TestProcessSubagentEventNormalizesAndValidatesIdentifiers(t *testing.T) {
 	sink := &recordingSubagentEventSink{}
 	events := []harness.Event{
@@ -376,11 +390,11 @@ func TestRunReviewExecutionFailsAfterOneUnparseableVerdictReask(t *testing.T) {
 	adapter := &scriptedConversationAdapter{
 		runs: [][]harness.Event{{
 			{Type: harness.EventSession, SessionID: "review-session"},
-			{Type: harness.EventAssistantText, Text: "The review is complete, but the verdict is missing."},
+			{Type: harness.EventAssistantText, Text: malformedFindingVerdict},
 		}},
 		resumes: [][]harness.Event{{
 			{Type: harness.EventSession, SessionID: "review-session"},
-			{Type: harness.EventAssistantText, Text: "Still no structured verdict."},
+			{Type: harness.EventAssistantText, Text: malformedFindingVerdict},
 		}},
 	}
 
@@ -388,12 +402,78 @@ func TestRunReviewExecutionFailsAfterOneUnparseableVerdictReask(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "reviewer produced no parseable verdict") {
 		t.Fatalf("RunReviewExecution() error = %v, want unparseable-verdict failure", err)
 	}
-	if len(adapter.resumeCalls) != 1 || adapter.resumeCalls[0].prompt != "emit the verdict block" {
+	if len(adapter.resumeCalls) != 1 {
 		t.Fatalf("resume calls = %#v, want exactly one verdict re-ask", adapter.resumeCalls)
 	}
-	if !strings.Contains(review.Transcript, "Still no structured verdict.") {
+	assertContainsAll(t, adapter.resumeCalls[0].prompt,
+		"invalid verdict finding \"- [blocking] (Spec) A required verification screenshot is missing.\"",
+		"Format each finding as - [blocking|nit] location — description",
+		"Return the complete corrected verdict block",
+		"Preserve the verdict status, severity, and substance of every finding",
+	)
+	if !strings.Contains(review.Transcript, malformedFindingVerdict) {
 		t.Fatalf("transcript = %q, want the full failed review transcript", review.Transcript)
 	}
+	if !strings.Contains(err.Error(), "invalid verdict finding \"- [blocking] (Spec) A required verification screenshot is missing.\"") {
+		t.Fatalf("error = %v, want parser error with offending finding", err)
+	}
+}
+
+func TestRunReviewExecutionAcceptsCorrectedCompleteVerdictAfterReask(t *testing.T) {
+	adapter := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-session"},
+			{Type: harness.EventAssistantText, Text: malformedFindingVerdict},
+		}},
+		resumes: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-session"},
+			{Type: harness.EventAssistantText, Text: correctedFindingVerdict},
+		}},
+	}
+
+	review, err := RunReviewExecution(context.Background(), adapter, harness.Request{}, io.Discard, ParsedHarnessOutput, nil)
+	if err != nil {
+		t.Fatalf("RunReviewExecution() error = %v", err)
+	}
+	if review.Verdict.Status != verdict.Revise || len(review.Verdict.Findings) != 2 {
+		t.Fatalf("verdict = %#v, want revise with both findings", review.Verdict)
+	}
+	if review.Verdict.Findings[0] != (verdict.Finding{
+		Kind: verdict.Blocking, Location: "Verification evidence", Issue: "(Spec) A required verification screenshot is missing.",
+	}) || review.Verdict.Findings[1] != (verdict.Finding{
+		Kind: verdict.Nit, Location: "review.go:12", Issue: "Keep this valid finding.",
+	}) {
+		t.Fatalf("findings = %#v, want repaired finding and preserved valid finding", review.Verdict.Findings)
+	}
+	if len(adapter.resumeCalls) != 1 || !strings.Contains(adapter.resumeCalls[0].prompt, "- [blocking] (Spec) A required verification screenshot is missing.") {
+		t.Fatalf("resume calls = %#v, want one re-ask identifying malformed finding", adapter.resumeCalls)
+	}
+}
+
+func TestRunReviewExecutionReaskIdentifiesInvalidFindingTag(t *testing.T) {
+	const invalidFinding = "- [major] foo.go — x"
+	adapter := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-session"},
+			{Type: harness.EventAssistantText, Text: "VERDICT: revise\nSUMMARY: Fix required\nFINDINGS:\n" + invalidFinding + "\n"},
+		}},
+		resumes: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-session"},
+			{Type: harness.EventAssistantText, Text: conversationTestVerdict},
+		}},
+	}
+
+	_, err := RunReviewExecution(context.Background(), adapter, harness.Request{}, io.Discard, ParsedHarnessOutput, nil)
+	if err != nil {
+		t.Fatalf("RunReviewExecution() error = %v", err)
+	}
+	if len(adapter.resumeCalls) != 1 {
+		t.Fatalf("resume calls = %#v, want exactly one verdict re-ask", adapter.resumeCalls)
+	}
+	assertContainsAll(t, adapter.resumeCalls[0].prompt,
+		`invalid verdict finding tag "major" in finding "`+invalidFinding+`"`,
+		"Format each finding as - [blocking|nit] location — description",
+	)
 }
 
 func TestRunReviewExecutionRecoversWhenVerdictReaskStalls(t *testing.T) {
@@ -436,8 +516,8 @@ func TestRunReviewExecutionRecoversWhenVerdictReaskStalls(t *testing.T) {
 			t.Errorf("resume session = %q, want stalled review session", call.sessionID)
 		}
 	}
-	if adapter.resumeCalls[0].prompt != "emit the verdict block" {
-		t.Errorf("first resume prompt = %q, want verdict re-ask", adapter.resumeCalls[0].prompt)
+	if !strings.Contains(adapter.resumeCalls[0].prompt, "The verdict parser rejected your response: verdict block is missing") {
+		t.Errorf("first resume prompt = %q, want parser-guided verdict re-ask", adapter.resumeCalls[0].prompt)
 	}
 	for _, want := range []string{
 		"no-progress limit",

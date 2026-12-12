@@ -36,10 +36,13 @@ func verifyFindingLocation(workRoot, location string) string {
 	if lineLocation.hasLine {
 		path = lineLocation.path
 	}
+	if strings.TrimSpace(path) != "" && !looksLikeFindingPath(path) {
+		return location
+	}
 
 	contents, readable := readWorkRootFile(workRoot, path)
 	if !readable {
-		return markUnreadableFindingLocation(location, path, lineLocation.hasLine)
+		return markLocationUnverified(path)
 	}
 	if !lineLocation.hasLine {
 		return location
@@ -59,14 +62,6 @@ func stripUnverifiedLocationMark(location string) string {
 	}
 	location = strings.TrimSuffix(location, unverifiedLocationMark)
 	return strings.TrimRight(location, " \t\r\n")
-}
-
-func markUnreadableFindingLocation(location, path string, hasLine bool) string {
-	isFreeTextLocation := hasLine && !looksLikeFindingPath(path)
-	if isFreeTextLocation {
-		return markLocationUnverified(location)
-	}
-	return markLocationUnverified(path)
 }
 
 func parseFindingLineLocation(location string) findingLineLocation {
