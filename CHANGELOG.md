@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.57.1 (2026-12-13)
+
+### Bug Fixes
+
+- **orchestration**: Recover from malformed findings in reviewer verdicts
+  ([#360](https://github.com/igorrochap/syl/pull/360),
+  [`3993af1`](https://github.com/igorrochap/syl/commit/3993af1db0b4a7f25477e3cfa2ac07b1af9a84a1))
+
+
 ## v1.57.0 (2026-12-11)
 
 ### Features
