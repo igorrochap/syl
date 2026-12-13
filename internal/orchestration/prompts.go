@@ -11,7 +11,8 @@ import (
 )
 
 const (
-	reviewFindingLocationInstruction = `Follow the Verdict contract for location rules. Cite each finding using the changed file's repository-relative path and its post-change, 1-based line. Determine it from the new-side (+) hunk arithmetic or confirm it in the file; a diff artifact line is never valid. Omit :line when no single line applies.`
+	reviewFindingFormatInstruction   = `Format each finding as - [blocking|nit] location — description, using either blocking or nit as the tag. The location can be a meaningful reference such as Verification evidence when no source file applies. For example: - [blocking] Verification evidence — (Spec) A required screenshot is missing.`
+	reviewFindingLocationInstruction = `Follow the Verdict contract for location rules. Cite each finding using the changed file's repository-relative path and its post-change, 1-based line. Determine it from the new-side (+) hunk arithmetic or confirm it in the file; a diff artifact line is never valid. Omit :line when no single line applies. ` + reviewFindingFormatInstruction
 
 	questionProtocolInstruction = `If you are genuinely blocked on a decision that cannot be resolved from the ticket or the code, stop working and emit exactly this block:
 

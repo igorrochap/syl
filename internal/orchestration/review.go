@@ -596,7 +596,7 @@ func finishReviewExecution(
 		role:      "review",
 		sessionID: first.SessionIDs[len(first.SessionIDs)-1],
 	}
-	retryOptions.request.Prompt = "emit the verdict block"
+	retryOptions.request.Prompt = verdictRepairPrompt(parseErr)
 	retry, err := retryReviewDetails(ctx, adapter, retryOptions)
 	initial := ReviewExecution{
 		Transcript: first.Transcript, Feed: feed.String(), FailureTail: first.FailureTail,
@@ -623,6 +623,14 @@ func finishReviewExecution(
 		return execution, nil
 	}
 	return execution, &UnparseableVerdictError{Execution: execution, Cause: parseErr}
+}
+
+func verdictRepairPrompt(parseErr error) string {
+	return fmt.Sprintf(`The verdict parser rejected your response: %v
+
+Return the complete corrected verdict block, not only the changed finding. Preserve the verdict status, severity, and substance of every finding, including findings that were already valid.
+
+%s`, parseErr, reviewFindingFormatInstruction)
 }
 
 func recoverStalledReview(

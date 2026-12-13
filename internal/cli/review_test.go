@@ -675,7 +675,9 @@ func TestReviewUnparseableVerdictIsReaskedOnceInSameSession(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("review code = %d, want 0; stderr = %q", code, fixture.stderr.String())
 	}
-	if harness.resumeCount != 1 || harness.resumedSession != "same-session" || harness.resumePrompt != "emit the verdict block" {
+	if harness.resumeCount != 1 || harness.resumedSession != "same-session" ||
+		!strings.Contains(harness.resumePrompt, "The verdict parser rejected your response") ||
+		!strings.Contains(harness.resumePrompt, "Format each finding as - [blocking|nit] location — description") {
 		t.Fatalf("resume = count %d, session %q, prompt %q; want one same-session re-ask", harness.resumeCount, harness.resumedSession, harness.resumePrompt)
 	}
 }

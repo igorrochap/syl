@@ -167,3 +167,11 @@ func TestParseFixtures(t *testing.T) {
 		})
 	}
 }
+
+func TestParseReportsFindingWithInvalidTag(t *testing.T) {
+	const malformed = "- [major] foo.go — x"
+	_, err := Parse("VERDICT: revise\nSUMMARY: Fix required\nFINDINGS:\n" + malformed + "\n")
+	if err == nil || err.Error() != `invalid verdict finding tag "major" in finding "`+malformed+`"` {
+		t.Fatalf("Parse() error = %v, want invalid tag error identifying %q", err, malformed)
+	}
+}

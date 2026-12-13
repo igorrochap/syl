@@ -1299,8 +1299,9 @@ func TestImplementFailsAfterOneUnparseableReviewReaskAndSavesTranscript(t *testi
 	if harness.resumeCount != 1 {
 		t.Fatalf("resume count = %d, want exactly one review re-ask", harness.resumeCount)
 	}
-	if len(harness.resumeRequests) != 1 || harness.resumeRequests[0].Prompt != "emit the verdict block" {
-		t.Fatalf("resume requests = %#v, want exactly the context-free verdict re-ask", harness.resumeRequests)
+	if len(harness.resumeRequests) != 1 || !strings.Contains(harness.resumeRequests[0].Prompt, "The verdict parser rejected your response") ||
+		!strings.Contains(harness.resumeRequests[0].Prompt, "Format each finding as - [blocking|nit] location — description") {
+		t.Fatalf("resume requests = %#v, want parser-guided verdict re-ask", harness.resumeRequests)
 	}
 	if len(harness.requests) != 2 {
 		t.Fatalf("harness requests = %d, want one implement and one review request", len(harness.requests))
@@ -1958,8 +1959,9 @@ func TestImplementLoopResumesPreviousReviewerSession(t *testing.T) {
 	if got := loop.resumeCalls[0].sessionID; got != "review-1b" {
 		t.Fatalf("resumed session = %q, want last review session review-1b", got)
 	}
-	if got := loop.resumeCalls[1].request.Prompt; got != "emit the verdict block" {
-		t.Fatalf("verdict re-ask prompt = %q, want mandatory verdict prompt", got)
+	if got := loop.resumeCalls[1].request.Prompt; !strings.Contains(got, "The verdict parser rejected your response") ||
+		!strings.Contains(got, "Format each finding as - [blocking|nit] location — description") {
+		t.Fatalf("verdict re-ask prompt = %q, want parser-guided verdict prompt", got)
 	}
 
 	runDirs, err := filepath.Glob(filepath.Join(fixture.root, ".syl", "runs", "*-42"))

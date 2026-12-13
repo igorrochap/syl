@@ -46,9 +46,10 @@ func TestVerifyVerdictLocations(t *testing.T) {
 		{name: "line number overflow", location: "valid.go:18446744073709551616", want: "valid.go (location unverified)"},
 		{name: "file without final newline", location: "without-final-newline.go:1", want: "without-final-newline.go:1"},
 		{name: "empty file line", location: "empty.go:1", want: "empty.go (location unverified)"},
-		{name: "free text", location: "the changed behavior", want: "the changed behavior (location unverified)"},
-		{name: "free text with line-like suffix", location: "around validation:20", want: "around validation:20 (location unverified)"},
-		{name: "free text with nonnumeric suffix", location: "around validation:later", want: "around validation:later (location unverified)"},
+		{name: "free text", location: "the changed behavior", want: "the changed behavior"},
+		{name: "meaningful evidence reference", location: "Verification evidence", want: "Verification evidence"},
+		{name: "free text with line-like suffix", location: "around validation:20", want: "around validation:20"},
+		{name: "free text with nonnumeric suffix", location: "around validation:later", want: "around validation:later"},
 		{name: "cannot read path as a file", location: "directory", want: "directory (location unverified)"},
 		{name: "path outside work root", location: "../outside.go:1", want: "../outside.go (location unverified)"},
 		{name: "absolute path", location: filepath.Join(root, "valid.go") + ":1", want: filepath.Join(root, "valid.go") + " (location unverified)"},
@@ -81,6 +82,7 @@ func TestVerifyVerdictLocationsPreservesVerdictAndFindingKinds(t *testing.T) {
 		Findings: []verdict.Finding{
 			{Kind: verdict.Blocking, Location: "missing.go:7", Issue: "Fix the error path."},
 			{Kind: verdict.Nit, Location: "existing.go:1", Issue: "Rename the helper."},
+			{Kind: verdict.Blocking, Location: "Verification evidence", Issue: "Attach the required screenshot."},
 		},
 	}
 
@@ -93,8 +95,9 @@ func TestVerifyVerdictLocationsPreservesVerdictAndFindingKinds(t *testing.T) {
 	if !reflect.DeepEqual(gotKinds, wantKinds) {
 		t.Fatalf("finding kinds = %v, want %v", gotKinds, wantKinds)
 	}
-	if got.Findings[0].Location != "missing.go (location unverified)" || got.Findings[1].Location != "existing.go:1" {
-		t.Fatalf("checked locations = (%q, %q), want checked missing and existing locations", got.Findings[0].Location, got.Findings[1].Location)
+	if got.Findings[0].Location != "missing.go (location unverified)" || got.Findings[1].Location != "existing.go:1" ||
+		got.Findings[2].Location != "Verification evidence" {
+		t.Fatalf("checked locations = (%q, %q, %q), want checked files and preserved meaningful reference", got.Findings[0].Location, got.Findings[1].Location, got.Findings[2].Location)
 	}
 	if input.Findings[0].Location != "missing.go:7" {
 		t.Fatalf("input verdict was mutated: %#v", input.Findings[0])

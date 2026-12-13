@@ -145,7 +145,7 @@ func parseFinding(line string) (Finding, error) {
 	}
 	kind := FindingKind(line[len(prefix):endTag])
 	if kind != Blocking && kind != Nit {
-		return Finding{}, fmt.Errorf("invalid verdict finding tag %q", kind)
+		return Finding{}, fmt.Errorf("invalid verdict finding tag %q in finding %q", kind, line)
 	}
 	payload := strings.TrimSpace(line[endTag+2:])
 	location, issue, ok := splitFinding(payload)

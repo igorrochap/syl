@@ -547,6 +547,119 @@ func TestRunImplementRecordsLifecycleThroughMemoryOpenRun(t *testing.T) {
 	}
 }
 
+func TestRunImplementCarriesRepairedAndValidFindingsIntoNextIteration(t *testing.T) {
+	root := t.TempDir()
+	var nextIterationPrompt string
+	implementer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "implement-1"},
+			{Type: harness.EventAssistantText, Text: "implemented"},
+		}},
+		resumes: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "implement-1"},
+			{Type: harness.EventAssistantText, Text: "revised"},
+		}},
+		resumeHooks: []func(harness.Request){func(request harness.Request) {
+			nextIterationPrompt = request.Prompt
+		}},
+	}
+	reviewer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: malformedFindingVerdict},
+		}},
+		resumes: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: correctedFindingVerdict},
+		}, {
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
+		}},
+		resumeHooks: []func(harness.Request){func(request harness.Request) {
+			assertContainsAll(t, request.Prompt,
+				"invalid verdict finding \"- [blocking] (Spec) A required verification screenshot is missing.\"",
+				"Format each finding as - [blocking|nit] location — description",
+			)
+		}},
+	}
+	err := runMalformedFindingImplement(t, root, implementer, reviewer)
+	if err != nil {
+		t.Fatalf("RunImplement() error = %v", err)
+	}
+	assertContainsAll(t, nextIterationPrompt,
+		"- [blocking] Verification evidence — (Spec) A required verification screenshot is missing.",
+		"- [nit] review.go (location unverified) — Keep this valid finding.",
+	)
+}
+
+func TestRunImplementSavesMalformedVerdictAfterOneReask(t *testing.T) {
+	root := t.TempDir()
+	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{{
+		{Type: harness.EventSession, SessionID: "implement-1"},
+		{Type: harness.EventAssistantText, Text: "implemented"},
+	}}}
+	reviewer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: malformedFindingVerdict},
+		}},
+		resumes: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: malformedFindingVerdict},
+		}},
+	}
+	err := runMalformedFindingImplement(t, root, implementer, reviewer)
+	if err == nil || !strings.Contains(err.Error(), "reviewer produced no parseable verdict after one re-ask") ||
+		!strings.Contains(err.Error(), "invalid verdict finding \"- [blocking] (Spec) A required verification screenshot is missing.\"") {
+		t.Fatalf("RunImplement() error = %v, want saved malformed finding parser error", err)
+	}
+	if len(reviewer.resumeCalls) != 1 {
+		t.Fatalf("reviewer resume calls = %d, want the single allowed re-ask", len(reviewer.resumeCalls))
+	}
+	if implementer.runCalls != 1 || len(implementer.resumeCalls) != 0 {
+		t.Fatalf("implementer calls = %d run, %d resume; want no second implementation iteration", implementer.runCalls, len(implementer.resumeCalls))
+	}
+	state := mustReadRunState(t, onlyRunStatePath(t, root))
+	if state.Status != runrecord.Failed || state.Iteration != 1 {
+		t.Fatalf("final Run state = %#v, want failed at iteration 1", state)
+	}
+	failure, readErr := os.ReadFile(filepath.Join(filepath.Dir(onlyRunStatePath(t, root)), "iteration-01-review.failure.txt"))
+	if readErr != nil {
+		t.Fatalf("read review failure artifact: %v", readErr)
+	}
+	if !strings.Contains(string(failure), "invalid verdict finding \"- [blocking] (Spec) A required verification screenshot is missing.\"") {
+		t.Fatalf("review failure artifact = %q, want offending finding parser error", failure)
+	}
+}
+
+func runMalformedFindingImplement(
+	t *testing.T,
+	root string,
+	implementer, reviewer harness.Adapter,
+) error {
+	t.Helper()
+	return RunImplement(context.Background(), ImplementOptions{
+		OriginRoot: root,
+		WorkRoot:   root,
+		OpenRun:    NewDiskRunOpener(root, sylhome.Dir{}, io.Discard),
+		ProjectConfig: config.Config{
+			Roles: config.RolesConfig{
+				Implement: config.RoleConfig{Harness: config.HarnessCodex},
+				Review:    config.RoleConfig{Harness: config.HarnessClaude},
+			},
+			Loop: config.LoopConfig{MaxIterations: 2},
+		},
+		IssueTracker: branchSetupTracker{},
+		Ticket:       tracker.Ticket{Number: 294, Title: "Recover malformed findings"},
+		Implementer:  implementer,
+		Reviewer:     reviewer,
+		Git:          &implementRunGit{},
+		OriginGit:    &implementRunGit{},
+		Input:        strings.NewReader(""),
+		Output:       io.Discard,
+	})
+}
+
 func TestRunImplementRecordsQuestionPauseAndResume(t *testing.T) {
 	root := t.TempDir()
 	statePath := func() string { return onlyRunStatePath(t, root) }
