@@ -2,6 +2,27 @@
 
 <!-- version list -->
 
+## v1.57.0 (2026-12-11)
+
+### Features
+
+- **harness**: Map Codex sub-agent events to child spans
+  ([#359](https://github.com/igorrochap/syl/pull/359),
+  [`a6ae909`](https://github.com/igorrochap/syl/commit/a6ae909ad25c3dc7bc699e3f25df66800c39ea7b))
+
+- **harness**: Refine spans and TUI for sub-agents and compactions
+  ([#359](https://github.com/igorrochap/syl/pull/359),
+  [`a6ae909`](https://github.com/igorrochap/syl/commit/a6ae909ad25c3dc7bc699e3f25df66800c39ea7b))
+
+- **orchestration**: Annotate activity spans with session compactions
+  ([#359](https://github.com/igorrochap/syl/pull/359),
+  [`a6ae909`](https://github.com/igorrochap/syl/commit/a6ae909ad25c3dc7bc699e3f25df66800c39ea7b))
+
+- **orchestration**: Show rollover handoff turn as an activity span
+  ([#359](https://github.com/igorrochap/syl/pull/359),
+  [`a6ae909`](https://github.com/igorrochap/syl/commit/a6ae909ad25c3dc7bc699e3f25df66800c39ea7b))
+
+
 ## v1.56.0 (2026-12-09)
 
 ### Bug Fixes
