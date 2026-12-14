@@ -2,6 +2,7 @@ package configedit_test
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,7 +38,7 @@ func TestLoadAndSaveRoundTripsConfig(t *testing.T) {
 	if _, err := config.Init(project); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := configedit.Load(project)
+	snapshot, err := configedit.Load(project, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,12 +57,39 @@ func TestLoadAndSaveRoundTripsConfig(t *testing.T) {
 	if loaded.Loop.NitBudget != 0 || loaded.Loop.MaxIterations != 8 || loaded.Publish.Language != "pt_br" || !reflect.DeepEqual(loaded.Worktree.Copy, snapshot.Values.WorktreeCopy) {
 		t.Fatalf("loaded config = %#v, want edited values", loaded)
 	}
-	updated, err := configedit.Load(project)
+	updated, err := configedit.Load(project, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if updated.Version == snapshot.Version {
 		t.Fatal("saved config kept the old version")
+	}
+}
+
+func TestLoadReportsUncataloguedModelsThroughConfiguredWarningWriter(t *testing.T) {
+	project := t.TempDir()
+	if _, err := config.Init(project); err != nil {
+		t.Fatal(err)
+	}
+	path := config.Path(project)
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = []byte(strings.Replace(string(contents), `model = "gpt-6-luna"`, `model = "gpt-6-lunar"`, 1))
+	if err := os.WriteFile(path, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var warnings strings.Builder
+	sink := config.ModelWarningSink(func(_ string, warning config.ModelWarning) {
+		_, _ = fmt.Fprintf(&warnings, "syl: warning: %s\n", warning.Error())
+	})
+	if _, err := configedit.Load(project, sink); err != nil {
+		t.Fatalf("Load() error = %v, want config form to load", err)
+	}
+	want := "syl: warning: roles.implement.model \"gpt-6-lunar\" is not a known codex model\n"
+	if warnings.String() != want {
+		t.Fatalf("warnings = %q, want one warning %q", warnings.String(), want)
 	}
 }
 
@@ -94,7 +122,7 @@ func TestParseAndSaveKeepsLoadedSandboxWhenFormOmitsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	snapshot, err := configedit.Load(project)
+	snapshot, err := configedit.Load(project, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +154,7 @@ func TestParseValidateAndSaveSandboxMode(t *testing.T) {
 	if _, err := config.Init(project); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := configedit.Load(project)
+	snapshot, err := configedit.Load(project, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +179,7 @@ func TestParseValidateAndSaveSandboxMode(t *testing.T) {
 		t.Fatalf("saved implement sandbox = %q, want read-only", loaded.Roles.Implement.SandboxMode)
 	}
 
-	snapshot, err = configedit.Load(project)
+	snapshot, err = configedit.Load(project, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +229,7 @@ func TestLoadPreservesInvalidConfigField(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = configedit.Load(project)
+	_, err = configedit.Load(project, nil)
 	var loadError configedit.LoadError
 	if !errors.As(err, &loadError) || loadError.Key != "roles.implement.effort" {
 		t.Fatalf("Load() error = %#v, want structured effort key", err)
@@ -217,7 +245,7 @@ func TestLoadPreservesInvalidConfigField(t *testing.T) {
 
 func TestLoadPreservesUnkeyedAndFilesystemErrors(t *testing.T) {
 	missingProject := t.TempDir()
-	_, err := configedit.Load(missingProject)
+	_, err := configedit.Load(missingProject, nil)
 	var missingError configedit.LoadError
 	if !errors.As(err, &missingError) || !errors.Is(err, os.ErrNotExist) || missingError.Key != "" {
 		t.Fatalf("missing config error = %#v, want unkeyed filesystem LoadError", err)
@@ -230,7 +258,7 @@ func TestLoadPreservesUnkeyedAndFilesystemErrors(t *testing.T) {
 	if err := os.WriteFile(config.Path(malformedProject), []byte("[tracker\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = configedit.Load(malformedProject)
+	_, err = configedit.Load(malformedProject, nil)
 	var malformedError configedit.LoadError
 	if !errors.As(err, &malformedError) || malformedError.Key != "" || !strings.Contains(malformedError.Error(), "malformed TOML") {
 		t.Fatalf("malformed config error = %#v, want unkeyed syntax LoadError", err)
@@ -242,7 +270,7 @@ func TestSaveRejectsInvalidValueWithoutWriting(t *testing.T) {
 	if _, err := config.Init(project); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := configedit.Load(project)
+	snapshot, err := configedit.Load(project, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +302,7 @@ func TestSaveRefusesChangedFile(t *testing.T) {
 	if _, err := config.Init(project); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := configedit.Load(project)
+	snapshot, err := configedit.Load(project, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

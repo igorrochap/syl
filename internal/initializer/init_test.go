@@ -40,8 +40,8 @@ func TestInitPromptSpecsOfferGitLabForReviews(t *testing.T) {
 
 func TestInitPromptSpecsRoleChoiceSkipsRoleQuestionsForRecommendedDefaults(t *testing.T) {
 	specs := initPromptSpecs(skillManifest{})
-	if len(specs) != 12 {
-		t.Fatalf("prompt count without optional skills = %d, want 12", len(specs))
+	if len(specs) != 15 {
+		t.Fatalf("prompt count without optional skills = %d, want 15", len(specs))
 	}
 	roleSpec := initPromptSpec(t, skillManifest{}, "roles")
 	if !reflect.DeepEqual(roleSpec.Options, []string{recommendedRoles, configuredRoles}) {
@@ -52,12 +52,72 @@ func TestInitPromptSpecsRoleChoiceSkipsRoleQuestionsForRecommendedDefaults(t *te
 	}
 
 	answers := map[string]tui.Answer{"roles": {Value: recommendedRoles}}
+	recommended := config.RecommendedRoles()
 	for _, spec := range specs {
-		if strings.HasPrefix(spec.Key, "plan.") || strings.HasPrefix(spec.Key, "implement.") || strings.HasPrefix(spec.Key, "review.") {
+		isRolePrompt := false
+		for _, role := range config.NamedRoles(&recommended) {
+			isRolePrompt = isRolePrompt || strings.HasPrefix(spec.Key, role.Name+".")
+		}
+		if isRolePrompt {
 			if spec.Skip == nil || !spec.Skip(answers) {
 				t.Fatalf("role prompt %q is not skipped for recommended defaults", spec.Key)
 			}
 		}
+	}
+}
+
+func TestModelPromptOptionsAndDefaultsFollowSelectedHarness(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		role        string
+		harness     config.Harness
+		wantDefault string
+		wantModels  []string
+	}{
+		{name: "claude recommendation", role: "plan", harness: config.HarnessClaude, wantDefault: "claude-opus-5-5", wantModels: []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", OtherModelOption}},
+		{name: "codex first model", role: "plan", harness: config.HarnessCodex, wantDefault: "gpt-6-luna", wantModels: append(config.Models(config.HarnessCodex), OtherModelOption)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			spec := initPromptSpec(t, skillManifest{}, test.role+".model")
+			answers := map[string]tui.Answer{test.role + ".harness": {Value: string(test.harness)}}
+			if got := spec.OptionsFor(answers); !reflect.DeepEqual(got, test.wantModels) {
+				t.Fatalf("model options = %#v, want %#v", got, test.wantModels)
+			}
+			if got := spec.DefaultFor(answers); got != test.wantDefault {
+				t.Fatalf("model default = %q, want %q", got, test.wantDefault)
+			}
+		})
+	}
+}
+
+func TestOtherModelAnswerIsWrittenAsRoleModel(t *testing.T) {
+	answers := map[string]tui.Answer{
+		"roles":             {Value: configuredRoles},
+		"plan.harness":      {Value: "codex"},
+		"plan.model":        {Value: OtherModelOption},
+		"plan.model.other":  {Value: "custom-model"},
+		"implement.harness": {Value: "codex"},
+		"implement.model":   {Value: "gpt-6-luna"},
+		"review.harness":    {Value: "claude"},
+		"review.model":      {Value: "claude-sonnet-5-5"},
+	}
+	got, _, err := configFromAnswers(answers)
+	if err != nil {
+		t.Fatalf("configFromAnswers() error = %v", err)
+	}
+	if got.Roles.Plan.Model != "custom-model" {
+		t.Fatalf("plan model = %q, want typed other model", got.Roles.Plan.Model)
+	}
+	root := t.TempDir()
+	if _, err := config.Write(root, got, config.NoOverwrite); err != nil {
+		t.Fatalf("config.Write() error = %v", err)
+	}
+	contents, err := os.ReadFile(config.Path(root))
+	if err != nil {
+		t.Fatalf("read written config: %v", err)
+	}
+	if !strings.Contains(string(contents), `model = "custom-model"`) {
+		t.Fatalf("written config = %q, want custom model", contents)
 	}
 }
 

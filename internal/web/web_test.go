@@ -1351,7 +1351,7 @@ func configSaveRoute(projectPath string) string {
 
 func configForm(t *testing.T, projectPath, token string) url.Values {
 	t.Helper()
-	snapshot, err := configedit.Load(projectPath)
+	snapshot, err := configedit.Load(projectPath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1440,7 +1440,7 @@ func writeMutationFixture(t *testing.T, live bool) (string, string) {
 
 func newServer(t *testing.T, path string) (*web.Server, error) {
 	t.Helper()
-	return web.NewWithProcessLiveness(openSylHome(t, path), 7777, testProcessAlive)
+	return web.NewWithProcessLiveness(openSylHome(t, path), 7777, testProcessAlive, nil)
 }
 
 func openSylHome(t *testing.T, path string) sylhome.Dir {

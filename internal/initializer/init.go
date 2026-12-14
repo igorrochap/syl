@@ -28,6 +28,9 @@ const (
 	configuredRoles   = "configure"
 )
 
+// OtherModelOption is the final model choice that opens a free-text prompt.
+const OtherModelOption = "other…"
+
 type skillManifest struct {
 	Version int             `json:"version"`
 	Skills  []manifestSkill `json:"skills"`
@@ -74,24 +77,46 @@ func initPromptSpecs(manifest skillManifest) []tui.PromptSpec {
 		tui.PromptSpec{Key: "tracker.reviews", Label: "Review log", Kind: tui.ChoicePrompt, Options: []string{"github", "local", "gitlab"}, DefaultValue: "local"},
 		tui.PromptSpec{Key: "roles", Label: "Role defaults", Kind: tui.ChoicePrompt, Options: []string{recommendedRoles, configuredRoles}, DefaultValue: recommendedRoles},
 	)
-	for _, spec := range rolePromptSpecs() {
-		spec.Skip = skipRolePrompt
-		specs = append(specs, spec)
+	return append(specs, rolePromptSpecs()...)
+}
+
+func rolePromptSpecs() []tui.PromptSpec {
+	recommendedRolesConfig := config.RecommendedRoles()
+	recommended := config.NamedRoles(&recommendedRolesConfig)
+	specs := make([]tui.PromptSpec, 0, len(recommended)*4)
+	for _, role := range recommended {
+		specs = append(specs, rolePromptSpecsFor(role)...)
 	}
 	return specs
 }
 
-func rolePromptSpecs() []tui.PromptSpec {
+func rolePromptSpecsFor(role config.NamedRole) []tui.PromptSpec {
+	name := role.Name
+	recommended := role.Config
+	harnessKey := name + ".harness"
+	modelKey := name + ".model"
 	return []tui.PromptSpec{
-		{Key: "plan.harness", Label: "plan harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: "claude"},
-		{Key: "plan.model", Label: "plan model", Kind: tui.TextPrompt, DefaultValue: "claude-opus-5"},
-		{Key: "plan.effort", Label: "plan effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: "high"},
-		{Key: "implement.harness", Label: "implement harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: "codex"},
-		{Key: "implement.model", Label: "implement model", Kind: tui.TextPrompt, DefaultValue: "gpt-5.6-luna"},
-		{Key: "implement.effort", Label: "implement effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: "xhigh"},
-		{Key: "review.harness", Label: "review harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: "claude"},
-		{Key: "review.model", Label: "review model", Kind: tui.TextPrompt, DefaultValue: "claude-sonnet-5"},
-		{Key: "review.effort", Label: "review effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: "medium"},
+		{Key: harnessKey, Label: name + " harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: string(recommended.Harness), Skip: skipRolePrompt},
+		{
+			Key: modelKey, Label: name + " model", Kind: tui.ChoicePrompt,
+			OptionsFor: func(answers map[string]tui.Answer) []string {
+				models := config.Models(config.Harness(answers[harnessKey].Value))
+				return append(models, OtherModelOption)
+			},
+			DefaultFor: func(answers map[string]tui.Answer) string {
+				harness := config.Harness(answers[harnessKey].Value)
+				if harness == recommended.Harness {
+					return recommended.Model
+				}
+				models := config.Models(harness)
+				return models[0]
+			},
+			Skip: skipRolePrompt,
+		},
+		{Key: modelKey + ".other", Label: name + " model", Kind: tui.TextPrompt, Required: true, Skip: func(answers map[string]tui.Answer) bool {
+			return skipRolePrompt(answers) || answers[modelKey].Value != OtherModelOption
+		}},
+		{Key: name + ".effort", Label: name + " effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: string(recommended.Effort), Skip: skipRolePrompt},
 	}
 }
 
@@ -154,32 +179,29 @@ func promptRenderer(caps ui.Caps) tui.ViewRenderer {
 }
 
 func configFromAnswers(answers map[string]tui.Answer) (config.Config, []string, error) {
-	defaults := roleDefaults()
-	value := func(key string) string {
-		if answer := answers[key].Value; answer != "" {
-			return answer
+	rolesConfig := config.RecommendedRoles()
+	roles := config.NamedRoles(&rolesConfig)
+	for index := range roles {
+		role := &roles[index]
+		if answer, exists := answers[role.Name+".harness"]; exists {
+			role.Config.Harness = config.Harness(answer.Value)
 		}
-		return defaults[key]
-	}
-	roles := config.RolesConfig{
-		Plan:      config.RoleConfig{Harness: config.Harness(value("plan.harness")), Model: value("plan.model"), Effort: config.Effort(value("plan.effort")), MCP: true, SandboxMode: config.SandboxModeFullAccess},
-		Implement: config.RoleConfig{Harness: config.Harness(value("implement.harness")), Model: value("implement.model"), Effort: config.Effort(value("implement.effort")), MCP: true, SandboxMode: config.SandboxModeFullAccess},
-		Review:    config.RoleConfig{Harness: config.Harness(value("review.harness")), Model: value("review.model"), Effort: config.Effort(value("review.effort")), SandboxMode: config.SandboxModeFullAccess},
+		if answer, exists := answers[role.Name+".model"]; exists {
+			role.Config.Model = answer.Value
+			if answer.Value == OtherModelOption {
+				role.Config.Model = answers[role.Name+".model.other"].Value
+			}
+		}
+		if answer, exists := answers[role.Name+".effort"]; exists {
+			role.Config.Effort = config.Effort(answer.Value)
+		}
 	}
 	return config.Config{
-		Tracker: config.TrackerConfig{Issues: config.Tracker(value("tracker.issues")), Reviews: config.Tracker(value("tracker.reviews"))},
-		Roles:   roles, Loop: config.LoopConfig{MaxIterations: 3, MaxGateAttempts: 3, NitBudget: 5},
+		Tracker: config.TrackerConfig{Issues: config.Tracker(answers["tracker.issues"].Value), Reviews: config.Tracker(answers["tracker.reviews"].Value)},
+		Roles:   rolesConfig, Loop: config.LoopConfig{MaxIterations: 3, MaxGateAttempts: 3, NitBudget: 5},
 		Notifications: config.NotificationsConfig{Enabled: true},
 		Worktree:      config.WorktreeConfig{Root: config.DefaultWorktreeRoot},
 	}, answers["optional"].Selected, nil
-}
-
-func roleDefaults() map[string]string {
-	defaults := make(map[string]string, len(rolePromptSpecs()))
-	for _, spec := range rolePromptSpecs() {
-		defaults[spec.Key] = spec.DefaultValue
-	}
-	return defaults
 }
 
 func optionalSkillNames(manifest skillManifest) []string {

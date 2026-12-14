@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/igorrochap/syl/internal/adapters/git"
 	"github.com/igorrochap/syl/internal/adapters/notify"
@@ -51,6 +52,42 @@ type App struct {
 	harnessAdapters map[string]harness.Adapter
 }
 
+type warningReporterContextKey struct{}
+
+type modelWarningReporter struct {
+	mu     sync.Mutex
+	writer io.Writer
+	seen   map[string]bool
+}
+
+func newModelWarningReporter(writer io.Writer) *modelWarningReporter {
+	return &modelWarningReporter{writer: writer, seen: make(map[string]bool)}
+}
+
+func (reporter *modelWarningReporter) report(path string, warning config.ModelWarning) {
+	reporter.mu.Lock()
+	defer reporter.mu.Unlock()
+	key := filepath.Clean(path) + ":" + warning.Field
+	if reporter.seen[key] {
+		return
+	}
+	reporter.seen[key] = true
+	_, _ = fmt.Fprintf(reporter.writer, "syl: warning: %s\n", warning.Error())
+}
+
+func warningReporter(ctx context.Context) *modelWarningReporter {
+	reporter, _ := ctx.Value(warningReporterContextKey{}).(*modelWarningReporter)
+	return reporter
+}
+
+func warningSink(ctx context.Context) config.ModelWarningSink {
+	reporter := warningReporter(ctx)
+	if reporter == nil {
+		return nil
+	}
+	return reporter.report
+}
+
 type implementCommandOptions struct {
 	additionalContext string
 	reviewContext     string
@@ -83,8 +120,11 @@ func (a *App) Run(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if stderr == nil {
 		stderr = io.Discard
 	}
+	reporter := newModelWarningReporter(stderr)
+	ctx = context.WithValue(ctx, warningReporterContextKey{}, reporter)
 
 	command := a.Command()
+	command.SetContext(ctx)
 	command.SetArgs(args)
 	command.SetOut(stdout)
 	command.SetErr(stderr)
@@ -145,14 +185,14 @@ func (a *App) uiCommand() *cobra.Command {
 }
 
 func (a *App) runUICommand(cmd *cobra.Command, port int, noOpen bool) error {
-	listener, server, err := a.newUIServer(port)
+	listener, server, err := a.newUIServer(port, warningSink(cmd.Context()))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = listener.Close() }()
 
 	renderer := ui.New(cmd.OutOrStdout(), ui.DetectCaps(cmd.OutOrStdout()))
-	startupRows, err := a.renderUIStartup(renderer, port, noOpen)
+	startupRows, err := a.renderUIStartup(cmd.Context(), renderer, port, noOpen)
 	if err != nil {
 		return fmt.Errorf("write ui banner: %w", err)
 	}
@@ -165,7 +205,7 @@ func (a *App) runUICommand(cmd *cobra.Command, port int, noOpen bool) error {
 	return a.serveUI(cmd.Context(), server, listener, renderer)
 }
 
-func (a *App) newUIServer(port int) (net.Listener, *web.Server, error) {
+func (a *App) newUIServer(port int, sink config.ModelWarningSink) (net.Listener, *web.Server, error) {
 	if port < 1 || port > 65535 {
 		return nil, nil, fmt.Errorf("ui port must be between 1 and 65535, got %d", port)
 	}
@@ -173,7 +213,7 @@ func (a *App) newUIServer(port int) (net.Listener, *web.Server, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("start ui on port %d: %w", port, err)
 	}
-	server, err := web.New(a.sylHome, port)
+	server, err := web.New(a.sylHome, port, sink)
 	if err != nil {
 		_ = listener.Close()
 		return nil, nil, err
@@ -181,13 +221,13 @@ func (a *App) newUIServer(port int) (net.Listener, *web.Server, error) {
 	return listener, server, nil
 }
 
-func (a *App) renderUIStartup(renderer *ui.Renderer, port int, noOpen bool) ([]ui.Field, error) {
-	overview, projectsAvailable, liveRunsAvailable := readUIOverview(a.sylHome)
+func (a *App) renderUIStartup(ctx context.Context, renderer *ui.Renderer, port int, noOpen bool) ([]ui.Field, error) {
+	overview, projectsAvailable, liveRunsAvailable := readUIOverview(a.sylHome, warningSink(ctx))
 	return renderUIStartupBanner(renderer, port, a.sylHome.String(), overview, projectsAvailable, liveRunsAvailable, noOpen)
 }
 
-func readUIOverview(sylHome sylhome.Dir) (readmodel.Overview, bool, bool) {
-	overview, err := readmodel.ReadOverview(sylHome)
+func readUIOverview(sylHome sylhome.Dir, sink config.ModelWarningSink) (readmodel.Overview, bool, bool) {
+	overview, err := readmodel.NewReaderWithModelWarningSink(sylHome, sink).ReadOverview()
 	if err == nil {
 		return overview, true, true
 	}
@@ -431,7 +471,7 @@ func provisionedWorktreePath(worktree *orchestration.Worktree) string {
 }
 
 func (a *App) resolveImplementTarget(ctx context.Context, args []string, stderr io.Writer, publishOnApprove bool) (config.Config, tracker.Tracker, tracker.Ticket, error) {
-	projectConfig, err := a.loadProjectConfig(stderr)
+	projectConfig, err := a.loadProjectConfig(ctx, stderr)
 	if err != nil {
 		return config.Config{}, nil, tracker.Ticket{}, err
 	}
@@ -531,7 +571,7 @@ func (a *App) reviewCommand() *cobra.Command {
 		Long:  "review the current working-tree changes\n\n" + orchestration.QuestionInputHelp,
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectConfig, err := a.loadProjectConfig(cmd.ErrOrStderr())
+			projectConfig, err := a.loadProjectConfig(cmd.Context(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -607,7 +647,7 @@ func (a *App) planCommand() *cobra.Command {
 		Short: "plan work in an interactive planner session",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projectConfig, err := a.loadProjectConfig(cmd.ErrOrStderr())
+			projectConfig, err := a.loadProjectConfig(cmd.Context(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -662,7 +702,7 @@ func (a *App) initCommand() *cobra.Command {
 			if err := initializer.Run(a.originRoot, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
 				return err
 			}
-			if _, err := a.loadProjectConfig(cmd.ErrOrStderr()); err != nil {
+			if _, err := a.loadProjectConfig(cmd.Context(), cmd.ErrOrStderr()); err != nil {
 				return err
 			}
 			return nil
@@ -708,7 +748,7 @@ func (a *App) stubCommand(name, description string) *cobra.Command {
 		Short: description,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := a.loadProjectConfig(cmd.ErrOrStderr()); err != nil {
+			if _, err := a.loadProjectConfig(cmd.Context(), cmd.ErrOrStderr()); err != nil {
 				return err
 			}
 			return fmt.Errorf("%s: not implemented yet", name)
@@ -716,11 +756,12 @@ func (a *App) stubCommand(name, description string) *cobra.Command {
 	}
 }
 
-func (a *App) loadProjectConfig(stderr io.Writer) (config.Config, error) {
-	projectConfig, err := config.Load(a.originRoot)
+func (a *App) loadProjectConfig(ctx context.Context, stderr io.Writer) (config.Config, error) {
+	projectConfig, warnings, err := config.LoadWithWarnings(a.originRoot)
 	if err != nil {
 		return config.Config{}, err
 	}
+	config.ReportModelWarnings(warningSink(ctx), config.Path(a.originRoot), warnings)
 	a.registerProject(stderr)
 	return projectConfig, nil
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -30,7 +31,7 @@ func (a *App) usageCommand() *cobra.Command {
 			contents, err := runrecord.NewReader(nil).ReadUsage(runDir)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
-					artifact, recomputeErr := a.recomputeUsage(cmd.ErrOrStderr(), runDir)
+					artifact, recomputeErr := a.recomputeUsage(cmd.Context(), cmd.ErrOrStderr(), runDir)
 					if recomputeErr != nil {
 						return recomputeErr
 					}
@@ -52,9 +53,9 @@ func (a *App) usageCommand() *cobra.Command {
 	return command
 }
 
-func (a *App) recomputeUsage(stderr io.Writer, runDir string) (usage.Artifact, error) {
+func (a *App) recomputeUsage(ctx context.Context, stderr io.Writer, runDir string) (usage.Artifact, error) {
 	roles := make(map[string]usage.RoleMetadata)
-	if projectConfig, err := a.loadProjectConfig(stderr); err == nil {
+	if projectConfig, err := a.loadProjectConfig(ctx, stderr); err == nil {
 		roles["implement"] = usage.RoleMetadata{
 			Harness: string(projectConfig.Roles.Implement.Harness),
 			Model:   projectConfig.Roles.Implement.Model,
