@@ -32,7 +32,7 @@ func (*recoveryIndexFileSystem) EvalSymlinks(path string) (string, error) {
 
 func TestRecoveryIndexUsesInjectedFileSystemAndHandlesMissingRunsDirectory(t *testing.T) {
 	files := &recoveryIndexFileSystem{dirErr: os.ErrNotExist}
-	reader := NewReaderWithFileSystemAndProcessLiveness(sylhome.Dir{}, files, nil)
+	reader := NewReaderWithFileSystemAndProcessLiveness(sylhome.Dir{}, files, nil, nil)
 	recoveries, err := reader.readRecoveryLinks("/project/.syl/runs")
 	if err != nil || len(recoveries) != 0 || files.dirCalls != 1 {
 		t.Fatalf("readRecoveryLinks() = %#v, %v after %d injected reads; want empty links without error", recoveries, err, files.dirCalls)
@@ -42,7 +42,7 @@ func TestRecoveryIndexUsesInjectedFileSystemAndHandlesMissingRunsDirectory(t *te
 func TestProjectRecoveryLinksReturnsReadError(t *testing.T) {
 	wantErr := errors.New("Run history is unreadable")
 	files := &recoveryIndexFileSystem{dirErr: wantErr}
-	reader := NewReaderWithFileSystemAndProcessLiveness(sylhome.Dir{}, files, nil)
+	reader := NewReaderWithFileSystemAndProcessLiveness(sylhome.Dir{}, files, nil, nil)
 	if _, err := reader.projectRecoveryLinks("/project"); !errors.Is(err, wantErr) {
 		t.Fatalf("projectRecoveryLinks() error = %v, want %v", err, wantErr)
 	}

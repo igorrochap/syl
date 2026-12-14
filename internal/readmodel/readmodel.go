@@ -92,7 +92,7 @@ func DismissWithProcessLiveness(
 	runDir string,
 	processAlive func(int) bool,
 ) error {
-	return dismiss(runDir, NewReaderWithProcessLiveness(sylHome, processAlive))
+	return dismiss(runDir, NewReaderWithProcessLiveness(sylHome, processAlive, nil))
 }
 
 func dismiss(runDir string, reader *Reader) error {
@@ -146,7 +146,7 @@ func (reader *Reader) ReadOverview() (Overview, error) {
 		return Overview{}, fmt.Errorf("read registered Projects: %w", err)
 	}
 
-	projects, projectConfigs := inspectProjects(entries)
+	projects, projectConfigs := inspectProjects(entries, reader.warningSink)
 	runs, err := reader.sylHome.LiveRuns()
 	if err != nil {
 		return Overview{Projects: projects}, fmt.Errorf("read live-run markers: %w", err)
@@ -190,12 +190,12 @@ type projectRecord struct {
 	configLoaded  bool
 }
 
-func inspectProjects(entries []sylhome.RegisteredProject) ([]Project, map[string]projectRecord) {
+func inspectProjects(entries []sylhome.RegisteredProject, sink config.ModelWarningSink) ([]Project, map[string]projectRecord) {
 	projects := make([]Project, 0, len(entries))
 	records := make(map[string]projectRecord, len(entries))
 	for _, entry := range entries {
 		path := filepath.Clean(entry.Path)
-		project, configuration, loaded := inspectProject(path, entry)
+		project, configuration, loaded := inspectProject(path, entry, sink)
 		projects = append(projects, project)
 		records[path] = projectRecord{
 			project:       project,
@@ -207,7 +207,7 @@ func inspectProjects(entries []sylhome.RegisteredProject) ([]Project, map[string
 	return projects, records
 }
 
-func inspectProject(path string, entry sylhome.RegisteredProject) (Project, config.Config, bool) {
+func inspectProject(path string, entry sylhome.RegisteredProject, sink config.ModelWarningSink) (Project, config.Config, bool) {
 	project := Project{Name: filepath.Base(path), Path: path, Health: HealthInvalid, FirstSeen: entry.FirstSeen}
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -222,10 +222,11 @@ func inspectProject(path string, entry sylhome.RegisteredProject) (Project, conf
 		project.Health = HealthUninitialized
 		return project, config.Config{}, false
 	}
-	configuration, err := config.Load(path)
+	configuration, warnings, err := config.LoadWithWarnings(path)
 	if err != nil {
 		return project, config.Config{}, false
 	}
+	config.ReportModelWarnings(sink, config.Path(path), warnings)
 	project.Health = HealthOK
 	project.IssueTracker = configuration.Tracker.Issues
 	project.ReviewLog = configuration.Tracker.Reviews

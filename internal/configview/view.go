@@ -56,7 +56,7 @@ type SourceLine struct {
 }
 
 // Build decides which Config tab screen to show and loads its data.
-func Build(page readmodel.ProjectPage) (View, error) {
+func Build(page readmodel.ProjectPage, sink config.ModelWarningSink) (View, error) {
 	view := newFormView(page)
 	if page.Project.Health == readmodel.HealthUninitialized {
 		view.State = StateUninitialized
@@ -64,7 +64,7 @@ func Build(page readmodel.ProjectPage) (View, error) {
 		return view, nil
 	}
 
-	snapshot, err := configedit.Load(page.Project.Path)
+	snapshot, err := configedit.Load(page.Project.Path, sink)
 	if err == nil {
 		view.Values = snapshot.Values
 		view.Version = snapshot.Version
@@ -98,7 +98,7 @@ func Build(page readmodel.ProjectPage) (View, error) {
 }
 
 // Save applies submitted values and returns the view and outcome for the next response.
-func Save(page readmodel.ProjectPage, version string, values configedit.Values, fieldErrors configedit.FieldErrors) SaveResult {
+func Save(page readmodel.ProjectPage, version string, values configedit.Values, fieldErrors configedit.FieldErrors, sink config.ModelWarningSink) SaveResult {
 	if len(fieldErrors) > 0 {
 		view := newFormView(page).withFeedback(values, version, fieldErrors, false)
 		return SaveResult{Outcome: SaveFieldErrors, View: view}
@@ -106,7 +106,7 @@ func Save(page readmodel.ProjectPage, version string, values configedit.Values, 
 
 	err := configedit.Save(page.Project.Path, version, values)
 	if err == nil {
-		nextView, err := Build(page)
+		nextView, err := Build(page, sink)
 		if err != nil {
 			return SaveResult{Outcome: SaveUnexpectedError, Err: err}
 		}

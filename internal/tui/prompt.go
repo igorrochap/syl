@@ -26,6 +26,9 @@ type PromptSpec struct {
 	Kind         PromptKind
 	Options      []string
 	DefaultValue string
+	OptionsFor   func(map[string]Answer) []string
+	DefaultFor   func(map[string]Answer) string
+	Required     bool
 	Skip         func(map[string]Answer) bool
 }
 
@@ -146,11 +149,12 @@ func (m *promptModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	spec := m.specs[m.index]
+	options := promptOptions(spec, m.answers)
 	switch spec.Kind {
 	case ChoicePrompt:
-		m.updateChoice(spec, key)
+		m.updateChoice(spec, options, key)
 	case MultiPrompt:
-		m.updateMulti(spec, key)
+		m.updateMulti(spec, options, key)
 	case TextPrompt:
 		m.updateText(spec, key)
 	}
@@ -173,16 +177,16 @@ func (m *promptModel) handleGlobalKey(key tea.KeyMsg) (bool, bool) {
 	return false, false
 }
 
-func (m *promptModel) updateChoice(spec PromptSpec, key tea.KeyMsg) {
+func (m *promptModel) updateChoice(spec PromptSpec, options []string, key tea.KeyMsg) {
 	switch key.Type {
 	case tea.KeyUp:
-		m.moveCursor(-1, len(spec.Options))
+		m.moveCursor(-1, len(options))
 		m.buffer = nil
 	case tea.KeyDown, tea.KeyRight:
-		m.moveCursor(1, len(spec.Options))
+		m.moveCursor(1, len(options))
 		m.buffer = nil
 	case tea.KeyEnter, tea.KeyCtrlJ:
-		index, ok := findOption(string(m.buffer), spec.Options)
+		index, ok := findOption(string(m.buffer), options)
 		if len(m.buffer) == 0 {
 			index, ok = m.cursor, true
 		}
@@ -190,7 +194,7 @@ func (m *promptModel) updateChoice(spec PromptSpec, key tea.KeyMsg) {
 			m.message = fmt.Sprintf("Unknown choice %q", string(m.buffer))
 			return
 		}
-		m.advance(spec, Answer{Value: spec.Options[index]})
+		m.advance(spec, Answer{Value: options[index]})
 	case tea.KeyBackspace, tea.KeyCtrlH, tea.KeyDelete:
 		m.removeLastRune()
 	default:
@@ -198,24 +202,24 @@ func (m *promptModel) updateChoice(spec PromptSpec, key tea.KeyMsg) {
 	}
 }
 
-func (m *promptModel) updateMulti(spec PromptSpec, key tea.KeyMsg) {
+func (m *promptModel) updateMulti(spec PromptSpec, options []string, key tea.KeyMsg) {
 	switch key.Type {
 	case tea.KeyUp:
-		m.moveCursor(-1, len(spec.Options))
+		m.moveCursor(-1, len(options))
 	case tea.KeyDown, tea.KeyRight:
-		m.moveCursor(1, len(spec.Options))
+		m.moveCursor(1, len(options))
 	case tea.KeySpace:
 		if len(m.buffer) == 0 {
-			m.selected[spec.Options[m.cursor]] = !m.selected[spec.Options[m.cursor]]
+			m.selected[options[m.cursor]] = !m.selected[options[m.cursor]]
 		} else {
 			m.appendRunes(key)
 		}
 	case tea.KeyEnter, tea.KeyCtrlJ:
 		if len(m.buffer) == 0 {
-			m.advance(spec, Answer{Selected: selectedOptions(spec.Options, m.selected)})
+			m.advance(spec, Answer{Selected: selectedOptions(options, m.selected)})
 			return
 		}
-		selected, ok := parseSelectedOptions(string(m.buffer), spec.Options)
+		selected, ok := parseSelectedOptions(string(m.buffer), options)
 		if !ok {
 			m.message = fmt.Sprintf("Unknown optional skill in %q", string(m.buffer))
 			return
@@ -233,7 +237,11 @@ func (m *promptModel) updateText(spec PromptSpec, key tea.KeyMsg) {
 	case tea.KeyEnter, tea.KeyCtrlJ:
 		value := strings.TrimSpace(string(m.buffer))
 		if value == "" {
-			value = spec.DefaultValue
+			value = promptDefault(spec, m.answers)
+		}
+		if value == "" && spec.Required {
+			m.message = "A value is required."
+			return
 		}
 		m.advance(spec, Answer{Value: value})
 	case tea.KeyBackspace, tea.KeyCtrlH, tea.KeyDelete:
@@ -293,13 +301,14 @@ func (m *promptModel) resetCurrent() {
 		return
 	}
 	spec := m.specs[m.index]
+	options := promptOptions(spec, m.answers)
 	answer, answered := m.answers[spec.Key]
 	if answered {
 		m.restoreAnswer(spec, answer)
 		return
 	}
 	if spec.Kind == ChoicePrompt {
-		if index, ok := findOption(spec.DefaultValue, spec.Options); ok {
+		if index, ok := findOption(promptDefault(spec, m.answers), options); ok {
 			m.cursor = index
 		}
 	}
@@ -314,10 +323,10 @@ func (m *promptModel) View() string {
 		Step:         m.currentStep(),
 		Total:        m.totalSteps(),
 		Label:        spec.Label,
-		Options:      makePromptOptions(spec, m.cursor, m.selected),
+		Options:      makePromptOptions(spec, promptOptions(spec, m.answers), m.cursor, m.selected),
 		Input:        string(m.buffer),
-		DefaultValue: spec.DefaultValue,
-		Hint:         promptHint(spec, m.buffer, m.cursor),
+		DefaultValue: promptDefault(spec, m.answers),
+		Hint:         promptHint(spec, promptOptions(spec, m.answers), m.buffer, m.cursor),
 		Message:      m.message,
 	}
 	if m.renderer != nil {
@@ -414,7 +423,12 @@ func (m *promptModel) totalSteps() int {
 func (m *promptModel) restoreAnswer(spec PromptSpec, answer Answer) {
 	switch spec.Kind {
 	case ChoicePrompt:
-		if index, ok := findOption(answer.Value, spec.Options); ok {
+		options := promptOptions(spec, m.answers)
+		if index, ok := findOption(answer.Value, options); ok {
+			m.cursor = index
+			return
+		}
+		if index, ok := findOption(promptDefault(spec, m.answers), options); ok {
 			m.cursor = index
 		}
 	case MultiPrompt:
@@ -426,9 +440,23 @@ func (m *promptModel) restoreAnswer(spec PromptSpec, answer Answer) {
 	}
 }
 
-func makePromptOptions(spec PromptSpec, cursor int, selected map[string]bool) []PromptOption {
-	options := make([]PromptOption, 0, len(spec.Options))
-	for index, option := range spec.Options {
+func promptOptions(spec PromptSpec, answers map[string]Answer) []string {
+	if spec.OptionsFor != nil {
+		return spec.OptionsFor(answers)
+	}
+	return spec.Options
+}
+
+func promptDefault(spec PromptSpec, answers map[string]Answer) string {
+	if spec.DefaultFor != nil {
+		return spec.DefaultFor(answers)
+	}
+	return spec.DefaultValue
+}
+
+func makePromptOptions(spec PromptSpec, available []string, cursor int, selected map[string]bool) []PromptOption {
+	options := make([]PromptOption, 0, len(available))
+	for index, option := range available {
 		options = append(options, PromptOption{
 			Label:    option,
 			Cursor:   index == cursor,
@@ -439,7 +467,7 @@ func makePromptOptions(spec PromptSpec, cursor int, selected map[string]bool) []
 	return options
 }
 
-func promptHint(spec PromptSpec, buffer []rune, cursor int) string {
+func promptHint(spec PromptSpec, options []string, buffer []rune, cursor int) string {
 	if len(buffer) > 0 {
 		if spec.Kind == MultiPrompt {
 			return "Typed selection: " + string(buffer)
@@ -450,10 +478,10 @@ func promptHint(spec PromptSpec, buffer []rune, cursor int) string {
 		return "Space toggles; Enter accepts; arrows navigate; Esc goes back."
 	}
 	if spec.Kind == ChoicePrompt {
-		if len(spec.Options) == 0 || cursor >= len(spec.Options) {
+		if len(options) == 0 || cursor >= len(options) {
 			return "Enter accepts the default; arrows navigate; Esc goes back."
 		}
-		return fmt.Sprintf("Enter accepts %s; arrows navigate; Esc goes back.", spec.Options[cursor])
+		return fmt.Sprintf("Enter accepts %s; arrows navigate; Esc goes back.", options[cursor])
 	}
 	return "Enter accepts; Esc goes back."
 }

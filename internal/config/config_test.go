@@ -45,6 +45,69 @@ func TestAcceptedValuesAndFieldError(t *testing.T) {
 	}
 }
 
+func TestRecommendedRoleModelsBelongToTheirHarnessCatalogs(t *testing.T) {
+	roles := RecommendedRoles()
+	for _, role := range NamedRoles(&roles) {
+		if !IsKnownModel(role.Config.Harness, role.Config.Model) {
+			t.Errorf("recommended %s model %q is missing from its catalog", role.Config.Harness, role.Config.Model)
+		}
+	}
+	if roles.Plan.Model != "claude-opus-5-5" || roles.Implement.Model != "gpt-6-luna" || roles.Review.Model != "claude-sonnet-5-5" {
+		t.Fatalf("recommended model defaults = %#v, want current role models", roles)
+	}
+}
+
+func TestModelsReturnsHarnessCatalogInOrderAndAsCopy(t *testing.T) {
+	got := Models(HarnessClaude)
+	want := []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Models(claude) = %#v, want %#v", got, want)
+	}
+	got[0] = "changed"
+	if Models(HarnessClaude)[0] != want[0] {
+		t.Fatal("Models() returned a mutable catalog slice")
+	}
+	if !reflect.DeepEqual(Models(HarnessCodex), []string{"gpt-6-luna", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"}) {
+		t.Fatalf("Models(codex) = %#v, want current Codex models", Models(HarnessCodex))
+	}
+}
+
+func TestUnknownModelWarningsNameOnlyUncataloguedRoles(t *testing.T) {
+	roles := RecommendedRoles()
+	roles.Implement.Model = "gpt-6-lunar"
+	warnings := UnknownModelWarnings(roles)
+	want := []ModelWarning{{Field: "roles.implement.model", Model: "gpt-6-lunar", Harness: HarnessCodex}}
+	if !reflect.DeepEqual(warnings, want) {
+		t.Fatalf("UnknownModelWarnings() = %#v, want %#v", warnings, want)
+	}
+}
+
+func TestLoadReturnsUnknownModelWarning(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Init(root); err != nil {
+		t.Fatal(err)
+	}
+	path := Path(root)
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = []byte(strings.Replace(string(contents), `model = "gpt-6-luna"`, `model = "gpt-6-lunar"`, 1))
+	if err := os.WriteFile(path, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := []ModelWarning{{Field: "roles.implement.model", Model: "gpt-6-lunar", Harness: HarnessCodex}}
+	for range 2 {
+		_, found, err := LoadWithWarnings(root)
+		if err != nil {
+			t.Fatalf("Load() error = %v, want valid config", err)
+		}
+		if !reflect.DeepEqual(found, want) {
+			t.Fatalf("LoadWithWarnings() warnings = %#v, want %#v", found, want)
+		}
+	}
+}
+
 func TestValidationErrorsMatchesLoadRules(t *testing.T) {
 	valid := defaultConfigValue()
 	if got := ValidationErrors(valid); len(got) != 0 {
@@ -542,7 +605,7 @@ func TestLoadRejectsMissingRoleValuesAndInvalidLoop(t *testing.T) {
 		after   string
 		wantKey string
 	}{
-		{name: "missing model", before: `model = "gpt-5.6-luna"`, after: `model = ""`, wantKey: "roles.implement.model"},
+		{name: "missing model", before: `model = "gpt-6-luna"`, after: `model = ""`, wantKey: "roles.implement.model"},
 		{name: "missing effort", before: `effort = "xhigh"`, after: `effort = ""`, wantKey: "roles.implement.effort"},
 		{name: "invalid loop", before: "max_iterations = 3", after: "max_iterations = 0", wantKey: "loop.max_iterations"},
 		{name: "invalid Nit budget", before: "nit_budget = 5", after: "nit_budget = -1", wantKey: "loop.nit_budget"},

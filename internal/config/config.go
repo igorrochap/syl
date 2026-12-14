@@ -57,6 +57,11 @@ var (
 	acceptedHarnesses    = []Harness{HarnessClaude, HarnessCodex, HarnessOpenCode}
 	acceptedEfforts      = []Effort{EffortLow, EffortMedium, EffortHigh, EffortXHigh}
 	acceptedRollovers    = []Rollover{RolloverOff, RolloverIterationBoundary}
+	modelCatalog         = map[Harness][]string{
+		HarnessClaude:   {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"},
+		HarnessCodex:    {"gpt-6-luna", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"},
+		HarnessOpenCode: {"anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5", "openai/gpt-6-luna", "google/gemini-3.8-flash"},
+	}
 )
 
 const (
@@ -84,6 +89,30 @@ type SandboxMode string
 // IsRemote reports whether the tracker stores tickets outside the local filesystem.
 func (t Tracker) IsRemote() bool {
 	return t == TrackerGitHub || t == TrackerGitLab
+}
+
+// Models returns the ordered model IDs known for a Harness.
+func Models(harness Harness) []string {
+	return append([]string(nil), modelCatalog[harness]...)
+}
+
+// IsKnownModel reports whether a model belongs to the selected Harness catalog.
+func IsKnownModel(harness Harness, model string) bool {
+	for _, known := range modelCatalog[harness] {
+		if known == model {
+			return true
+		}
+	}
+	return false
+}
+
+// RecommendedRoles returns the recommended Role defaults used by config and init.
+func RecommendedRoles() RolesConfig {
+	return RolesConfig{
+		Plan:      RoleConfig{Harness: HarnessClaude, Model: "claude-opus-5-5", Effort: EffortHigh, MCP: true, SandboxMode: SandboxModeFullAccess},
+		Implement: RoleConfig{Harness: HarnessCodex, Model: "gpt-6-luna", Effort: EffortXHigh, MCP: true, SandboxMode: SandboxModeFullAccess},
+		Review:    RoleConfig{Harness: HarnessClaude, Model: "claude-sonnet-5-5", Effort: EffortMedium, SandboxMode: SandboxModeFullAccess},
+	}
 }
 
 // WriteMode controls whether Write creates a new config or replaces an
@@ -114,6 +143,59 @@ type RolesConfig struct {
 	Plan      RoleConfig
 	Implement RoleConfig
 	Review    RoleConfig
+}
+
+// NamedRole pairs a Role name with its config.
+type NamedRole struct {
+	Name   string
+	Config *RoleConfig
+}
+
+// NamedRoles returns Roles in their canonical plan, implement, review order.
+func NamedRoles(roles *RolesConfig) []NamedRole {
+	return []NamedRole{
+		{Name: "plan", Config: &roles.Plan},
+		{Name: "implement", Config: &roles.Implement},
+		{Name: "review", Config: &roles.Review},
+	}
+}
+
+// ModelWarning describes one Role model outside its Harness catalog.
+type ModelWarning struct {
+	Field   string
+	Model   string
+	Harness Harness
+}
+
+// ModelWarningSink receives a config path and one model catalog warning.
+type ModelWarningSink func(path string, warning ModelWarning)
+
+func (warning ModelWarning) Error() string {
+	return fmt.Sprintf(`%s %q is not a known %s model`, warning.Field, warning.Model, warning.Harness)
+}
+
+// UnknownModelWarnings returns one warning for each Role with an uncatalogued model.
+func UnknownModelWarnings(roles RolesConfig) []ModelWarning {
+	warnings := make([]ModelWarning, 0, 3)
+	for _, role := range NamedRoles(&roles) {
+		if IsKnownModel(role.Config.Harness, role.Config.Model) {
+			continue
+		}
+		warnings = append(warnings, ModelWarning{
+			Field: "roles." + role.Name + ".model", Model: role.Config.Model, Harness: role.Config.Harness,
+		})
+	}
+	return warnings
+}
+
+// ReportModelWarnings sends each model catalog warning to the supplied sink.
+func ReportModelWarnings(sink ModelWarningSink, path string, warnings []ModelWarning) {
+	if sink == nil {
+		return
+	}
+	for _, warning := range warnings {
+		sink(path, warning)
+	}
 }
 
 type RoleConfig struct {
@@ -272,19 +354,25 @@ func ParseSandboxMode(field, value string) (SandboxMode, error) {
 }
 
 func Load(projectRoot string) (Config, error) {
+	cfg, _, err := LoadWithWarnings(projectRoot)
+	return cfg, err
+}
+
+// LoadWithWarnings reads and validates a project's configuration and returns model catalog warnings.
+func LoadWithWarnings(projectRoot string) (Config, []ModelWarning, error) {
 	path := Path(projectRoot)
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return Config{}, fmt.Errorf("%w: %s; run syl init", ErrNotFound, path)
+			return Config{}, nil, fmt.Errorf("%w: %s; run syl init", ErrNotFound, path)
 		}
-		return Config{}, fmt.Errorf("read config %s: %w", path, err)
+		return Config{}, nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 
 	var raw rawConfig
 	metadata, err := toml.Decode(string(contents), &raw)
 	if err != nil {
-		return Config{}, fmt.Errorf("malformed TOML in %s: %w", path, err)
+		return Config{}, nil, fmt.Errorf("malformed TOML in %s: %w", path, err)
 	}
 	if keys := metadata.Undecoded(); len(keys) > 0 {
 		unknown := make([]string, 0, len(keys))
@@ -292,10 +380,14 @@ func Load(projectRoot string) (Config, error) {
 			unknown = append(unknown, key.String())
 		}
 		sort.Strings(unknown)
-		return Config{}, FieldError{Field: unknown[0], Message: fmt.Sprintf("unknown config key %q", unknown[0])}
+		return Config{}, nil, FieldError{Field: unknown[0], Message: fmt.Sprintf("unknown config key %q", unknown[0])}
 	}
 
-	return validate(raw, metadata)
+	cfg, err := validate(raw, metadata)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	return cfg, UnknownModelWarnings(cfg.Roles), nil
 }
 
 func Init(projectRoot string) (string, error) {
@@ -456,12 +548,8 @@ func worktreeRoot(root string) string {
 
 func defaultConfigValue() Config {
 	return Config{
-		Tracker: TrackerConfig{Issues: TrackerGitHub, Reviews: TrackerLocal},
-		Roles: RolesConfig{
-			Plan:      RoleConfig{Harness: HarnessClaude, Model: "claude-opus-5", Effort: EffortHigh, MCP: true, SandboxMode: SandboxModeFullAccess},
-			Implement: RoleConfig{Harness: HarnessCodex, Model: "gpt-5.6-luna", Effort: EffortXHigh, MCP: true, SandboxMode: SandboxModeFullAccess},
-			Review:    RoleConfig{Harness: HarnessClaude, Model: "claude-sonnet-5", Effort: EffortMedium, SandboxMode: SandboxModeFullAccess},
-		},
+		Tracker:       TrackerConfig{Issues: TrackerGitHub, Reviews: TrackerLocal},
+		Roles:         RecommendedRoles(),
 		Loop:          LoopConfig{MaxIterations: 3, MaxGateAttempts: 3, NitBudget: 5},
 		Notifications: NotificationsConfig{Enabled: true},
 		Worktree:      WorktreeConfig{Root: DefaultWorktreeRoot},

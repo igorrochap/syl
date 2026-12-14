@@ -15,9 +15,10 @@ import (
 	"time"
 
 	"github.com/igorrochap/syl/internal/config"
+	"github.com/igorrochap/syl/internal/initializer"
 )
 
-const defaultInitPromptCount = 13
+const defaultInitPromptCount = 16
 
 func defaultInitInput() *strings.Reader {
 	return strings.NewReader(strings.Repeat("\n", defaultInitPromptCount))
@@ -37,12 +38,13 @@ func TestInitBlankDirectoryScaffoldsProject(t *testing.T) {
 		"local",
 		"configure",
 		"claude",
-		"claude-opus-5",
+		"",
 		"high",
 		"codex",
-		"gpt-5.6-luna",
+		"",
 		"xhigh",
 		"opencode",
+		initializer.OtherModelOption,
 		"reviewer",
 		"medium",
 	}, "\n") + "\n")
@@ -80,13 +82,13 @@ func TestInitBlankDirectoryScaffoldsProject(t *testing.T) {
 	if got.Tracker.Issues != config.TrackerGitHub || got.Tracker.Reviews != config.TrackerLocal {
 		t.Fatalf("tracker = %#v, want github/local", got.Tracker)
 	}
-	if got.Roles.Plan.Harness != config.HarnessClaude || got.Roles.Plan.Model != "claude-opus-5" || got.Roles.Plan.Effort != config.EffortHigh {
+	if got.Roles.Plan.Harness != config.HarnessClaude || got.Roles.Plan.Model != "claude-opus-5-5" || got.Roles.Plan.Effort != config.EffortHigh {
 		t.Fatalf("plan role = %#v, want configured values", got.Roles.Plan)
 	}
 	if !got.Roles.Plan.MCP {
 		t.Fatal("plan role MCP = false, want true in generated config")
 	}
-	if got.Roles.Implement.Harness != config.HarnessCodex || got.Roles.Implement.Model != "gpt-5.6-luna" || got.Roles.Implement.Effort != config.EffortXHigh {
+	if got.Roles.Implement.Harness != config.HarnessCodex || got.Roles.Implement.Model != "gpt-6-luna" || got.Roles.Implement.Effort != config.EffortXHigh {
 		t.Fatalf("implement role = %#v, want configured values", got.Roles.Implement)
 	}
 	if !got.Roles.Implement.MCP {
@@ -133,13 +135,14 @@ func TestInitReturnsConfigLoadError(t *testing.T) {
 		"local",
 		"configure",
 		"claude",
+		initializer.OtherModelOption,
 		"not-a-claude-model",
 		"high",
 		"codex",
-		"gpt-5.6-luna",
+		"",
 		"xhigh",
 		"opencode",
-		"reviewer",
+		"",
 		"medium",
 	}, "\n") + "\n")
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: input})
@@ -691,7 +694,7 @@ func TestInitRerunShowsChangesAndDoesNotModifyWithoutConfirmation(t *testing.T) 
 	}
 
 	runAgainInput := strings.NewReader(strings.Join([]string{
-		"", "local", "github", "configure", "codex", "new-model", "low",
+		"", "local", "github", "configure", "codex", initializer.OtherModelOption, "new-model", "low",
 		"", "", "", "", "", "", "no",
 	}, "\n") + "\n")
 	again := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: runAgainInput})
