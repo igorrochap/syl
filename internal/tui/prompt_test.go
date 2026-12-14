@@ -96,6 +96,19 @@ func TestPromptBackRestoresMultiSelectAnswer(t *testing.T) {
 	}
 }
 
+func TestMultiSelectUsesGenericInvalidSelectionMessage(t *testing.T) {
+	model := newPromptModel([]PromptSpec{{
+		Key: "roles", Label: "Roles", Kind: MultiPrompt, Options: []string{"plan", "implement", "review"},
+	}})
+
+	sendKey(model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("planner")})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyEnter})
+
+	if !strings.Contains(model.View(), `Unknown selection "planner"`) {
+		t.Fatalf("view = %q, want a generic invalid selection message", model.View())
+	}
+}
+
 func TestPromptEscAtFirstQuestionDoesNothing(t *testing.T) {
 	model := newPromptModel([]PromptSpec{{
 		Key: "first", Label: "First", Kind: ChoicePrompt, Options: []string{"one"}, DefaultValue: "one",

@@ -36,7 +36,7 @@ func TestInitBlankDirectoryScaffoldsProject(t *testing.T) {
 		"go-style",
 		"github",
 		"local",
-		"configure",
+		"plan,implement,review",
 		"claude",
 		"",
 		"high",
@@ -133,7 +133,7 @@ func TestInitReturnsConfigLoadError(t *testing.T) {
 		"",
 		"github",
 		"local",
-		"configure",
+		"plan,implement,review",
 		"claude",
 		initializer.OtherModelOption,
 		"not-a-claude-model",
@@ -694,7 +694,7 @@ func TestInitRerunShowsChangesAndDoesNotModifyWithoutConfirmation(t *testing.T) 
 	}
 
 	runAgainInput := strings.NewReader(strings.Join([]string{
-		"", "local", "github", "configure", "codex", initializer.OtherModelOption, "new-model", "low",
+		"", "local", "github", "plan", "codex", initializer.OtherModelOption, "new-model", "low",
 		"", "", "", "", "", "", "no",
 	}, "\n") + "\n")
 	again := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: runAgainInput})

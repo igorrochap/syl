@@ -221,7 +221,7 @@ func (m *promptModel) updateMulti(spec PromptSpec, options []string, key tea.Key
 		}
 		selected, ok := parseSelectedOptions(string(m.buffer), options)
 		if !ok {
-			m.message = fmt.Sprintf("Unknown optional skill in %q", string(m.buffer))
+			m.message = fmt.Sprintf("Unknown selection %q", string(m.buffer))
 			return
 		}
 		m.advance(spec, Answer{Selected: selected})
