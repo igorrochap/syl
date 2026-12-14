@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -24,8 +25,6 @@ const (
 	gitignoreEntry    = ".syl/runs/"
 	qualityScriptPath = "scripts/quality.sh"
 	minimalAgents     = "# Project instructions\n\nThis project is managed with syl.\n"
-	recommendedRoles  = "recommended"
-	configuredRoles   = "configure"
 )
 
 // OtherModelOption is the final model choice that opens a free-text prompt.
@@ -68,6 +67,12 @@ type linkPlan struct {
 
 func initPromptSpecs(manifest skillManifest) []tui.PromptSpec {
 	optional := optionalSkillNames(manifest)
+	recommendedRolesConfig := config.RecommendedRoles()
+	roles := config.NamedRoles(&recommendedRolesConfig)
+	roleOptions := make([]string, 0, len(roles))
+	for _, role := range roles {
+		roleOptions = append(roleOptions, role.Name)
+	}
 	specs := make([]tui.PromptSpec, 0, 13)
 	if len(optional) > 0 {
 		specs = append(specs, tui.PromptSpec{Key: "optional", Label: "Optional skills", Kind: tui.MultiPrompt, Options: optional})
@@ -75,16 +80,14 @@ func initPromptSpecs(manifest skillManifest) []tui.PromptSpec {
 	specs = append(specs,
 		tui.PromptSpec{Key: "tracker.issues", Label: "Issues tracker", Kind: tui.ChoicePrompt, Options: []string{"github", "local", "gitlab"}, DefaultValue: "github"},
 		tui.PromptSpec{Key: "tracker.reviews", Label: "Review log", Kind: tui.ChoicePrompt, Options: []string{"github", "local", "gitlab"}, DefaultValue: "local"},
-		tui.PromptSpec{Key: "roles", Label: "Role defaults", Kind: tui.ChoicePrompt, Options: []string{recommendedRoles, configuredRoles}, DefaultValue: recommendedRoles},
+		tui.PromptSpec{Key: "roles", Label: "Which roles do you want to customize?", Kind: tui.MultiPrompt, Options: roleOptions},
 	)
-	return append(specs, rolePromptSpecs()...)
+	return append(specs, rolePromptSpecs(roles)...)
 }
 
-func rolePromptSpecs() []tui.PromptSpec {
-	recommendedRolesConfig := config.RecommendedRoles()
-	recommended := config.NamedRoles(&recommendedRolesConfig)
-	specs := make([]tui.PromptSpec, 0, len(recommended)*4)
-	for _, role := range recommended {
+func rolePromptSpecs(roles []config.NamedRole) []tui.PromptSpec {
+	specs := make([]tui.PromptSpec, 0, len(roles)*4)
+	for _, role := range roles {
 		specs = append(specs, rolePromptSpecsFor(role)...)
 	}
 	return specs
@@ -95,8 +98,9 @@ func rolePromptSpecsFor(role config.NamedRole) []tui.PromptSpec {
 	recommended := role.Config
 	harnessKey := name + ".harness"
 	modelKey := name + ".model"
+	skip := func(answers map[string]tui.Answer) bool { return skipRolePrompt(answers, name) }
 	return []tui.PromptSpec{
-		{Key: harnessKey, Label: name + " harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: string(recommended.Harness), Skip: skipRolePrompt},
+		{Key: harnessKey, Label: name + " harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: string(recommended.Harness), Skip: skip},
 		{
 			Key: modelKey, Label: name + " model", Kind: tui.ChoicePrompt,
 			OptionsFor: func(answers map[string]tui.Answer) []string {
@@ -111,17 +115,17 @@ func rolePromptSpecsFor(role config.NamedRole) []tui.PromptSpec {
 				models := config.Models(harness)
 				return models[0]
 			},
-			Skip: skipRolePrompt,
+			Skip: skip,
 		},
 		{Key: modelKey + ".other", Label: name + " model", Kind: tui.TextPrompt, Required: true, Skip: func(answers map[string]tui.Answer) bool {
-			return skipRolePrompt(answers) || answers[modelKey].Value != OtherModelOption
+			return skip(answers) || answers[modelKey].Value != OtherModelOption
 		}},
-		{Key: name + ".effort", Label: name + " effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: string(recommended.Effort), Skip: skipRolePrompt},
+		{Key: name + ".effort", Label: name + " effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: string(recommended.Effort), Skip: skip},
 	}
 }
 
-func skipRolePrompt(answers map[string]tui.Answer) bool {
-	return answers["roles"].Value == recommendedRoles
+func skipRolePrompt(answers map[string]tui.Answer, role string) bool {
+	return !slices.Contains(answers["roles"].Selected, role)
 }
 
 func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest) (initPlan, bool, error) {

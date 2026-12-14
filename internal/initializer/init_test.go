@@ -38,29 +38,33 @@ func TestInitPromptSpecsOfferGitLabForReviews(t *testing.T) {
 	}
 }
 
-func TestInitPromptSpecsRoleChoiceSkipsRoleQuestionsForRecommendedDefaults(t *testing.T) {
+func TestInitPromptSpecsRoleMultiSelectSkipsUncheckedRoles(t *testing.T) {
 	specs := initPromptSpecs(skillManifest{})
 	if len(specs) != 15 {
 		t.Fatalf("prompt count without optional skills = %d, want 15", len(specs))
 	}
 	roleSpec := initPromptSpec(t, skillManifest{}, "roles")
-	if !reflect.DeepEqual(roleSpec.Options, []string{recommendedRoles, configuredRoles}) {
-		t.Fatalf("role choice options = %#v, want recommended/configure", roleSpec.Options)
+	if roleSpec.Kind != tui.MultiPrompt || roleSpec.Label != "Which roles do you want to customize?" {
+		t.Fatalf("role prompt = %#v, want a role multi-select", roleSpec)
 	}
-	if roleSpec.DefaultValue != recommendedRoles {
-		t.Fatalf("role choice default = %q, want %q", roleSpec.DefaultValue, recommendedRoles)
+	if !reflect.DeepEqual(roleSpec.Options, []string{"plan", "implement", "review"}) {
+		t.Fatalf("role options = %#v, want plan, implement, review", roleSpec.Options)
 	}
 
-	answers := map[string]tui.Answer{"roles": {Value: recommendedRoles}}
+	answers := map[string]tui.Answer{"roles": {Selected: []string{"implement"}}}
 	recommended := config.RecommendedRoles()
 	for _, spec := range specs {
+		if strings.HasSuffix(spec.Key, ".model.other") {
+			continue
+		}
 		isRolePrompt := false
 		for _, role := range config.NamedRoles(&recommended) {
 			isRolePrompt = isRolePrompt || strings.HasPrefix(spec.Key, role.Name+".")
 		}
 		if isRolePrompt {
-			if spec.Skip == nil || !spec.Skip(answers) {
-				t.Fatalf("role prompt %q is not skipped for recommended defaults", spec.Key)
+			wantSkipped := !strings.HasPrefix(spec.Key, "implement.")
+			if got := spec.Skip == nil || spec.Skip(answers); got != wantSkipped {
+				t.Fatalf("role prompt %q skipped = %t, want %t", spec.Key, got, wantSkipped)
 			}
 		}
 	}
@@ -92,7 +96,7 @@ func TestModelPromptOptionsAndDefaultsFollowSelectedHarness(t *testing.T) {
 
 func TestOtherModelAnswerIsWrittenAsRoleModel(t *testing.T) {
 	answers := map[string]tui.Answer{
-		"roles":             {Value: configuredRoles},
+		"roles":             {Selected: []string{"plan", "implement", "review"}},
 		"plan.harness":      {Value: "codex"},
 		"plan.model":        {Value: OtherModelOption},
 		"plan.model.other":  {Value: "custom-model"},
@@ -126,10 +130,61 @@ func TestRecommendedRoleDefaultsWriteTheSameConfigAsAcceptingEachDefault(t *test
 	if err != nil {
 		t.Fatalf("readSkillManifest() error = %v", err)
 	}
-	recommended := runInitForRoleMode(t, manifest, recommendedRoles)
-	configured := runInitForRoleMode(t, manifest, configuredRoles)
+	recommended := runInitForRoleSelection(t, manifest, "none")
+	configured := runInitForRoleSelection(t, manifest, "plan,implement,review")
 	if !bytes.Equal(recommended, configured) {
 		t.Fatalf("recommended config differs from configured defaults:\nrecommended:\n%s\nconfigured:\n%s", recommended, configured)
+	}
+}
+
+func TestInitCustomizesOnlySelectedRolesThroughTUI(t *testing.T) {
+	manifest := skillManifest{}
+	for _, test := range []struct {
+		name      string
+		selected  string
+		want      []string
+		wantRoles config.RolesConfig
+	}{
+		{name: "none selected", selected: "none", want: []string{"Issues tracker", "Review log", "Which roles do you want to customize?"}, wantRoles: config.RecommendedRoles()},
+		{name: "implement only", selected: "implement", want: []string{"Issues tracker", "Review log", "Which roles do you want to customize?", "implement harness", "implement model", "implement effort"}, wantRoles: config.RecommendedRoles()},
+		{name: "all roles", selected: "plan,implement,review", want: []string{"Issues tracker", "Review log", "Which roles do you want to customize?", "plan harness", "plan model", "plan effort", "implement harness", "implement model", "implement effort", "review harness", "review model", "review effort"}, wantRoles: config.RecommendedRoles()},
+		{name: "go back and change selection", selected: "back-review", want: []string{"Issues tracker", "Review log", "Which roles do you want to customize?", "implement harness", "Which roles do you want to customize?", "review harness", "review model", "review effort"}, wantRoles: config.RecommendedRoles()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			var labels []string
+			finalizer := func(answers map[string]tui.Answer) (tui.PromptSpec, bool, error) {
+				projectConfig, optional, err := configFromAnswers(answers)
+				if err != nil {
+					return tui.PromptSpec{}, false, err
+				}
+				if len(optional) != 0 {
+					t.Fatalf("unexpected optional skills: %v", optional)
+				}
+				_, err = config.Write(root, projectConfig, config.NoOverwrite)
+				return tui.PromptSpec{}, false, err
+			}
+			renderer := func(view tui.PromptView) string {
+				if len(labels) == 0 || labels[len(labels)-1] != view.Label {
+					labels = append(labels, view.Label)
+				}
+				return ""
+			}
+			input := initTUIInput(t, test.selected)
+			if _, err := tui.RunWithRenderer(strings.NewReader(input), &bytes.Buffer{}, initPromptSpecs(manifest), finalizer, renderer); err != nil {
+				t.Fatalf("RunWithRenderer() error = %v", err)
+			}
+			if !reflect.DeepEqual(labels, test.want) {
+				t.Fatalf("prompt labels = %#v, want %#v", labels, test.want)
+			}
+			got, err := config.Load(root)
+			if err != nil {
+				t.Fatalf("config.Load() error = %v", err)
+			}
+			if got.Roles != test.wantRoles {
+				t.Fatalf("Roles = %#v, want %#v", got.Roles, test.wantRoles)
+			}
+		})
 	}
 }
 
@@ -233,12 +288,12 @@ func initPromptSpec(t *testing.T, manifest skillManifest, key string) tui.Prompt
 	return tui.PromptSpec{}
 }
 
-func runInitForRoleMode(t *testing.T, manifest skillManifest, mode string) []byte {
+func runInitForRoleSelection(t *testing.T, manifest skillManifest, selection string) []byte {
 	t.Helper()
 	answers := make([]string, 0, len(initPromptSpecs(manifest)))
 	for _, spec := range initPromptSpecs(manifest) {
 		if spec.Key == "roles" {
-			answers = append(answers, mode)
+			answers = append(answers, selection)
 			continue
 		}
 		answers = append(answers, "")
@@ -246,13 +301,33 @@ func runInitForRoleMode(t *testing.T, manifest skillManifest, mode string) []byt
 	root := t.TempDir()
 	var output strings.Builder
 	if err := Run(root, strings.NewReader(strings.Join(answers, "\n")+"\n"), &output); err != nil {
-		t.Fatalf("Run(%s) error = %v; output = %q", mode, err, output.String())
+		t.Fatalf("Run(%s) error = %v; output = %q", selection, err, output.String())
 	}
 	contents, err := os.ReadFile(config.Path(root))
 	if err != nil {
-		t.Fatalf("read config after %s init: %v", mode, err)
+		t.Fatalf("read config after %s init: %v", selection, err)
 	}
 	return contents
+}
+
+func initTUIInput(t *testing.T, selection string) string {
+	t.Helper()
+	input := "\n\n"
+	switch selection {
+	case "none":
+		return input + "\n"
+	case "implement":
+		input += "\x1b[B \n"
+		return input + strings.Repeat("\n", 3)
+	case "plan,implement,review":
+		input += " \x1b[B \x1b[B \n"
+		return input + strings.Repeat("\n", 9)
+	case "back-review":
+		input += "\x1b[B \n\x1b[D\x1b[B \x1b[B \n"
+		return input + strings.Repeat("\n", 3)
+	}
+	t.Fatalf("unknown TUI input selection %q", selection)
+	return ""
 }
 
 func assertInitializerGolden(t *testing.T, name string, actual []byte) {
