@@ -10,10 +10,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/tui"
 	"github.com/igorrochap/syl/internal/ui"
@@ -22,9 +25,10 @@ import (
 )
 
 const (
-	gitignoreEntry    = ".syl/runs/"
-	qualityScriptPath = "scripts/quality.sh"
-	minimalAgents     = "# Project instructions\n\nThis project is managed with syl.\n"
+	gitignoreEntry     = ".syl/runs/"
+	qualityScriptPath  = "scripts/quality.sh"
+	configRelativePath = ".syl/config.toml"
+	minimalAgents      = "# Project instructions\n\nThis project is managed with syl.\n"
 )
 
 // OtherModelOption is the final model choice that opens a free-text prompt.
@@ -49,6 +53,8 @@ type initPlan struct {
 	claudeLink           linkPlan
 	claudeFileLink       linkPlan
 	writeConfig          bool
+	configExists         bool
+	configChange         string
 	writeSkillsLock      bool
 	writeQualityScript   bool
 	updateGitignore      bool
@@ -57,9 +63,10 @@ type initPlan struct {
 	requiresConfirmation bool
 }
 
-// Options controls non-interactive initialization.
+// Options controls project initialization.
 type Options struct {
 	Yes     bool
+	DryRun  bool
 	Issues  *string
 	Reviews *string
 	Skills  []string
@@ -136,7 +143,7 @@ func skipRolePrompt(answers map[string]tui.Answer, role string) bool {
 	return !slices.Contains(answers["roles"].Selected, role)
 }
 
-func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest) (initPlan, bool, error) {
+func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options) (initPlan, bool, error) {
 	var plan initPlan
 	finalizer := func(answers map[string]tui.Answer) (tui.PromptSpec, bool, error) {
 		projectConfig, optional, err := configFromAnswers(answers)
@@ -147,17 +154,25 @@ func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manife
 		if err != nil {
 			return tui.PromptSpec{}, false, err
 		}
-		if len(plan.changes) == 0 || !plan.requiresConfirmation {
-			return tui.PromptSpec{}, false, nil
-		}
-		return tui.PromptSpec{Key: "confirmation", Label: changesPrompt(plan), Kind: tui.ChoicePrompt, Options: []string{"yes", "no"}, DefaultValue: "no"}, true, nil
+		spec, askForConfirmation := initConfirmationPrompt(plan, options)
+		return spec, askForConfirmation, nil
 	}
 	answers, err := tui.RunWithRenderer(input, output, initPromptSpecs(manifest), finalizer, initPromptRenderer(output))
 	if err != nil {
 		return initPlan{}, false, err
 	}
-	confirmed := !plan.requiresConfirmation || answers["confirmation"].Value == "yes"
+	confirmed := options.DryRun || !plan.requiresConfirmation || answers["confirmation"].Value == "yes"
 	return plan, confirmed, nil
+}
+
+func initConfirmationPrompt(plan initPlan, options Options) (tui.PromptSpec, bool) {
+	if options.DryRun || len(plan.changes) == 0 || !plan.requiresConfirmation {
+		return tui.PromptSpec{}, false
+	}
+	return tui.PromptSpec{
+		Key: "confirmation", Label: changesPrompt(plan), Kind: tui.ChoicePrompt,
+		Options: []string{"yes", "no"}, DefaultValue: "no",
+	}, true
 }
 
 func initPromptRenderer(output io.Writer) tui.ViewRenderer {
@@ -249,26 +264,27 @@ func RunWithOptions(projectRoot string, input io.Reader, output io.Writer, optio
 	if err != nil {
 		return err
 	}
+	return finishInitPlan(output, plan, confirmed, options.DryRun)
+}
+
+func finishInitPlan(output io.Writer, plan initPlan, confirmed, dryRun bool) error {
 	if len(plan.changes) == 0 {
-		fmt.Fprintln(output, "Project is already initialized; no changes needed.")
+		_, _ = fmt.Fprintln(output, "Project is already initialized; no changes needed.")
 		return nil
 	}
-
-	if len(plan.changes) > 0 {
-		fmt.Fprintln(output, "Changes:")
-		for _, change := range plan.changes {
-			fmt.Fprintf(output, "- %s\n", change)
-		}
+	if dryRun {
+		return printInitDryRun(output, plan)
 	}
+	_ = writeChangeList(output, plan.changes)
 	if plan.requiresConfirmation && !confirmed {
-		fmt.Fprintln(output, "No changes made.")
+		_, _ = fmt.Fprintln(output, "No changes made.")
 		return nil
 	}
 
 	if err := applyInitPlan(plan); err != nil {
 		return err
 	}
-	fmt.Fprintf(output, "Initialized project in %s (config %s).\n", projectRoot, filepath.ToSlash(filepath.Join(".syl", "config.toml")))
+	_, _ = fmt.Fprintf(output, "Initialized project in %s (config %s).\n", plan.root, filepath.ToSlash(configRelativePath))
 	return nil
 }
 
@@ -277,7 +293,139 @@ func planInitialization(projectRoot string, input io.Reader, output io.Writer, m
 		plan, err := makeNonInteractiveInitPlan(projectRoot, manifest, options)
 		return plan, true, err
 	}
-	return runInitWizard(projectRoot, input, output, manifest)
+	return runInitWizard(projectRoot, input, output, manifest, options)
+}
+
+func printInitDryRun(output io.Writer, plan initPlan) error {
+	if err := writeChangeList(output, initDryRunChanges(plan)); err != nil {
+		return err
+	}
+	if plan.configExists {
+		return nil
+	}
+	return writeRenderedConfig(output, plan.config)
+}
+
+func initDryRunChanges(plan initPlan) []string {
+	changes := make([]string, 0, len(plan.changes)+1)
+	for _, change := range plan.changes {
+		if plan.configExists && plan.writeConfig && change == plan.configChange {
+			continue
+		}
+		changes = append(changes, change)
+	}
+	if !plan.configExists || !plan.writeConfig {
+		return changes
+	}
+	keyChanges, err := configKeyChanges(config.Path(plan.root), config.Render(plan.config))
+	if err != nil || len(keyChanges) == 0 {
+		return append(changes, plan.configChange)
+	}
+	return append(changes, keyChanges...)
+}
+
+func writeRenderedConfig(output io.Writer, projectConfig config.Config) error {
+	_, err := fmt.Fprintf(output, "\nConfig (%s):\n%s", filepath.ToSlash(configRelativePath), config.Render(projectConfig))
+	return err
+}
+
+func writeChangeList(output io.Writer, changes []string) error {
+	if _, err := fmt.Fprintln(output, "Changes:"); err != nil {
+		return err
+	}
+	for _, change := range changes {
+		if _, err := fmt.Fprintf(output, "- %s\n", change); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func configKeyChanges(configPath, rendered string) ([]string, error) {
+	contents, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", configPath, err)
+	}
+	currentValues, err := decodeConfigValues(configPath, string(contents))
+	if err != nil {
+		return nil, err
+	}
+	plannedValues, err := decodeConfigValues("planned config", rendered)
+	if err != nil {
+		return nil, err
+	}
+	return diffConfigValues(currentValues, plannedValues), nil
+}
+
+func decodeConfigValues(name, contents string) (map[string]any, error) {
+	var decoded map[string]any
+	if _, err := toml.Decode(contents, &decoded); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", name, err)
+	}
+	values := make(map[string]any)
+	flattenConfig(decoded, "", values)
+	return values, nil
+}
+
+func diffConfigValues(currentValues, plannedValues map[string]any) []string {
+	keys := make(map[string]struct{}, len(currentValues)+len(plannedValues))
+	for key := range currentValues {
+		keys[key] = struct{}{}
+	}
+	for key := range plannedValues {
+		keys[key] = struct{}{}
+	}
+
+	sortedKeys := make([]string, 0, len(keys))
+	for key := range keys {
+		sortedKeys = append(sortedKeys, key)
+	}
+	sort.Strings(sortedKeys)
+	var changes []string
+	for _, key := range sortedKeys {
+		oldValue, existed := currentValues[key]
+		newValue, plannedExists := plannedValues[key]
+		if existed && plannedExists && reflect.DeepEqual(oldValue, newValue) {
+			continue
+		}
+		oldText, newText := "<missing>", "<missing>"
+		if existed {
+			oldText = formatConfigValue(oldValue)
+		}
+		if plannedExists {
+			newText = formatConfigValue(newValue)
+		}
+		changes = append(changes, fmt.Sprintf("%s: %s → %s", key, oldText, newText))
+	}
+	return changes
+}
+
+func formatConfigValue(value any) string {
+	text, isString := value.(string)
+	if !isString {
+		return fmt.Sprint(value)
+	}
+	if text == "" || text == "true" || text == "false" {
+		return strconv.Quote(text)
+	}
+	if _, err := strconv.ParseFloat(text, 64); err == nil {
+		return strconv.Quote(text)
+	}
+	return text
+}
+
+func flattenConfig(values map[string]any, prefix string, flattened map[string]any) {
+	for key, value := range values {
+		path := key
+		if prefix != "" {
+			path = prefix + "." + key
+		}
+		if nested, ok := value.(map[string]any); ok {
+			flattenConfig(nested, path, flattened)
+			continue
+		}
+		flattened[path] = value
+	}
 }
 
 func makeNonInteractiveInitPlan(projectRoot string, manifest skillManifest, options Options) (initPlan, error) {
@@ -348,29 +496,51 @@ func readSkillManifest() (skillManifest, error) {
 func makeInitPlan(projectRoot string, projectConfig config.Config, manifest skillManifest, optional []string) (initPlan, error) {
 	plan := initPlan{root: projectRoot, config: projectConfig, manifest: manifest}
 	plan.initialized = hasInitMarker(projectRoot)
+	if err := planSkillAssets(&plan, manifest, optional); err != nil {
+		return initPlan{}, err
+	}
+	if err := planProjectAssets(&plan, projectConfig); err != nil {
+		return initPlan{}, err
+	}
+	if err := planGitignore(&plan); err != nil {
+		return initPlan{}, err
+	}
+	if plan.initialized && len(plan.changes) > 0 {
+		plan.requiresConfirmation = true
+	}
+	return plan, nil
+}
+
+func planSkillAssets(plan *initPlan, manifest skillManifest, optional []string) error {
+	projectRoot := plan.root
 	installedSkills, skillChanges, err := planSkills(projectRoot, manifest, optional)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	plan.installedSkills = installedSkills
 	plan.changes = append(plan.changes, skillChanges...)
 	plan.writeSkillsLock, err = needsSkillsLockUpdate(projectRoot, manifest, installedSkills)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	if plan.writeSkillsLock {
 		if _, exists, err := readSkillsLock(projectRoot); err != nil {
-			return initPlan{}, err
+			return err
 		} else if exists {
 			plan.changes = append(plan.changes, "update "+skillsLockRelativePath)
 		} else {
 			plan.changes = append(plan.changes, "write "+skillsLockRelativePath)
 		}
 	}
+	return nil
+}
 
+func planProjectAssets(plan *initPlan, projectConfig config.Config) error {
+	projectRoot := plan.root
+	var err error
 	plan.createAgents, err = needsAgentsFile(projectRoot)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	if plan.createAgents {
 		plan.changes = append(plan.changes, "create AGENTS.md")
@@ -378,7 +548,7 @@ func makeInitPlan(projectRoot string, projectConfig config.Config, manifest skil
 
 	plan.writeQualityScript, err = needsQualityScript(projectRoot)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	if plan.writeQualityScript {
 		plan.changes = append(plan.changes, "write "+qualityScriptPath)
@@ -386,36 +556,37 @@ func makeInitPlan(projectRoot string, projectConfig config.Config, manifest skil
 
 	claudeLink, claudeFileLink, linkChanges, err := planLayout(projectRoot)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	plan.claudeLink = claudeLink
 	plan.claudeFileLink = claudeFileLink
 	plan.changes = append(plan.changes, linkChanges...)
 	plan.requiresConfirmation = claudeLink.replace || claudeFileLink.replace
 
-	var configChange string
-	var configRequiresConfirmation bool
-	plan.writeConfig, configChange, configRequiresConfirmation, err = planConfig(projectRoot, projectConfig)
+	plannedConfig, err := planConfig(projectRoot, projectConfig)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
-	if configChange != "" {
-		plan.changes = append(plan.changes, configChange)
-		plan.requiresConfirmation = plan.requiresConfirmation || configRequiresConfirmation
+	plan.writeConfig = plannedConfig.write
+	plan.configExists = plannedConfig.exists
+	plan.configChange = plannedConfig.change
+	if plannedConfig.change != "" {
+		plan.changes = append(plan.changes, plannedConfig.change)
+		plan.requiresConfirmation = plan.requiresConfirmation || plannedConfig.requiresConfirmation
 	}
+	return nil
+}
 
-	plan.updateGitignore, err = gitignoreNeedsUpdate(projectRoot)
+func planGitignore(plan *initPlan) error {
+	var err error
+	plan.updateGitignore, err = gitignoreNeedsUpdate(plan.root)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	if plan.updateGitignore {
 		plan.changes = append(plan.changes, "ensure .syl/runs/ is gitignored")
 	}
-	if plan.initialized && len(plan.changes) > 0 {
-		plan.requiresConfirmation = true
-	}
-
-	return plan, nil
+	return nil
 }
 
 func planSkills(projectRoot string, manifest skillManifest, optional []string) ([]string, []string, error) {
@@ -489,25 +660,34 @@ func planLayout(projectRoot string) (linkPlan, linkPlan, []string, error) {
 	return claudeLink, claudeFileLink, changes, nil
 }
 
-func planConfig(projectRoot string, projectConfig config.Config) (bool, string, bool, error) {
+type plannedConfig struct {
+	write                bool
+	exists               bool
+	change               string
+	requiresConfirmation bool
+}
+
+func planConfig(projectRoot string, projectConfig config.Config) (plannedConfig, error) {
 	configPath := config.Path(projectRoot)
 	configInfo, err := os.Lstat(configPath)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return true, "write " + filepath.ToSlash(filepath.Join(".syl", "config.toml")), false, nil
+		return plannedConfig{write: true, change: "write " + filepath.ToSlash(configRelativePath)}, nil
 	case err != nil:
-		return false, "", false, fmt.Errorf("inspect config %s: %w", configPath, err)
+		return plannedConfig{}, fmt.Errorf("inspect config %s: %w", configPath, err)
 	case configInfo.IsDir():
-		return false, "", false, fmt.Errorf("config path %s is a directory", configPath)
+		return plannedConfig{}, fmt.Errorf("config path %s is a directory", configPath)
 	}
 	contents, err := os.ReadFile(configPath)
 	if err != nil {
-		return false, "", false, fmt.Errorf("read config %s: %w", configPath, err)
+		return plannedConfig{exists: true}, fmt.Errorf("read config %s: %w", configPath, err)
 	}
 	if bytes.Equal(contents, []byte(config.Render(projectConfig))) {
-		return false, "", false, nil
+		return plannedConfig{exists: true}, nil
 	}
-	return true, "update " + filepath.ToSlash(filepath.Join(".syl", "config.toml")), true, nil
+	return plannedConfig{
+		write: true, exists: true, change: "update " + filepath.ToSlash(configRelativePath), requiresConfirmation: true,
+	}, nil
 }
 
 func applyInitPlan(plan initPlan) error {

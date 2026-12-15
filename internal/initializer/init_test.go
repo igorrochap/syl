@@ -3,6 +3,7 @@ package initializer
 import (
 	"bytes"
 	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,6 +26,158 @@ func TestInitPromptSpecsOfferGitLabForIssues(t *testing.T) {
 	}
 	if spec.DefaultValue != "github" {
 		t.Fatalf("issues tracker default = %q, want github", spec.DefaultValue)
+	}
+}
+
+func TestInitWizardFinalizerSkipsConfirmationForDryRun(t *testing.T) {
+	plan := initPlan{
+		changes:              []string{"update .syl/config.toml"},
+		requiresConfirmation: true,
+	}
+	if prompt, shouldAsk := initConfirmationPrompt(plan, Options{DryRun: true}); shouldAsk || prompt.Key != "" {
+		t.Fatalf("dry-run finalizer prompt = %#v, shouldAsk = %t; want no confirmation", prompt, shouldAsk)
+	}
+	prompt, shouldAsk := initConfirmationPrompt(plan, Options{})
+	if !shouldAsk || prompt.Key != "confirmation" || !strings.Contains(prompt.Label, "Apply these changes?") {
+		t.Fatalf("normal finalizer prompt = %#v, shouldAsk = %t; want confirmation prompt", prompt, shouldAsk)
+	}
+}
+
+func TestRunWithOptionsDryRunPreviewsExistingConfigChanges(t *testing.T) {
+	root := t.TempDir()
+	configPath := config.Path(root)
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("[roles.implement]\nmodel = \"legacy-model\"\ncustom = \"remove-me\"\n")
+	if err := os.WriteFile(configPath, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true}); err != nil {
+		t.Fatalf("RunWithOptions() error = %v", err)
+	}
+	for _, change := range []string{
+		"roles.implement.model: legacy-model → gpt-6-luna",
+		"roles.implement.custom: remove-me → <missing>",
+	} {
+		if !strings.Contains(output.String(), change) {
+			t.Errorf("output = %q, want %q", output.String(), change)
+		}
+	}
+	after, err := os.ReadFile(configPath)
+	if err != nil || !bytes.Equal(after, original) {
+		t.Fatalf("config after dry-run = %q, error = %v; want original %q", after, err, original)
+	}
+}
+
+func TestRunWithOptionsDryRunShowsConfigRewriteWhenKeysMatch(t *testing.T) {
+	root := t.TempDir()
+	configPath := config.Path(root)
+	contents := []byte("# user's local note\n" + config.Render(config.DefaultConfig()))
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true}); err != nil {
+		t.Fatalf("RunWithOptions() error = %v", err)
+	}
+	if !strings.Contains(output.String(), "update .syl/config.toml") {
+		t.Fatalf("output = %q, want config rewrite entry", output.String())
+	}
+	if strings.Contains(output.String(), "roles.") {
+		t.Fatalf("output = %q, want no config key differences", output.String())
+	}
+}
+
+func TestRunWithOptionsDryRunPreviewsMalformedConfigRewrite(t *testing.T) {
+	root := t.TempDir()
+	configPath := config.Path(root)
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("not = [valid TOML")
+	if err := os.WriteFile(configPath, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true}); err != nil {
+		t.Fatalf("RunWithOptions() error = %v; output = %q", err, output.String())
+	}
+	if !strings.Contains(output.String(), "update .syl/config.toml") {
+		t.Fatalf("output = %q, want config rewrite entry", output.String())
+	}
+	after, err := os.ReadFile(configPath)
+	if err != nil || !bytes.Equal(after, original) {
+		t.Fatalf("config after dry-run = %q, error = %v; want original %q", after, err, original)
+	}
+}
+
+func TestRunWithOptionsDryRunDisplaysAmbiguousValuesClearly(t *testing.T) {
+	root := t.TempDir()
+	configPath := config.Path(root)
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("[worktree]\nsetup = \"npm ci\"\nroot = \"\"\n[notifications]\nenabled = \"true\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true}); err != nil {
+		t.Fatalf("RunWithOptions() error = %v", err)
+	}
+	for _, change := range []string{
+		"worktree.setup: npm ci → \"\"",
+		"worktree.root: \"\" → ~/.syl/worktrees",
+		"notifications.enabled: \"true\" → true",
+	} {
+		if !strings.Contains(output.String(), change) {
+			t.Errorf("output = %q, want %q", output.String(), change)
+		}
+	}
+}
+
+func TestRunWithOptionsDryRunFullyInitializedProject(t *testing.T) {
+	root := t.TempDir()
+	if err := RunWithOptions(root, strings.NewReader(""), &bytes.Buffer{}, Options{Yes: true}); err != nil {
+		t.Fatalf("initial RunWithOptions() error = %v", err)
+	}
+	var output bytes.Buffer
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true}); err != nil {
+		t.Fatalf("dry-run RunWithOptions() error = %v", err)
+	}
+	if !strings.Contains(output.String(), "Project is already initialized; no changes needed.") {
+		t.Fatalf("output = %q, want already-initialized message", output.String())
+	}
+}
+
+func TestRunWithOptionsIgnoresInitOutputWriteErrors(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		output io.Writer
+	}{
+		{name: "change list", output: &syncFailAtWriter{failAt: 1}},
+		{name: "completion message", output: &syncFailOnWriter{needle: "Initialized project"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := RunWithOptions(root, strings.NewReader(""), test.output, Options{Yes: true}); err != nil {
+				t.Fatalf("RunWithOptions() error = %v, want output error ignored", err)
+			}
+			if _, err := os.Stat(config.Path(root)); err != nil {
+				t.Fatalf("config stat error = %v, want initialized Project", err)
+			}
+		})
+	}
+}
+
+func TestRunWithOptionsReportsDryRunOutputErrors(t *testing.T) {
+	err := RunWithOptions(t.TempDir(), strings.NewReader(""), &syncFailAtWriter{failAt: 1}, Options{Yes: true, DryRun: true})
+	if err == nil {
+		t.Fatal("RunWithOptions() error = nil, want dry-run output error")
 	}
 }
 
