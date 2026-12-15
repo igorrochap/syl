@@ -62,7 +62,7 @@ type ReviewOptions struct {
 	WorkRoot             string
 	OpenRun              func(RunSpec) (RunRecorder, error)
 	ProjectConfig        config.Config
-	IssueTracker         tracker.Tracker
+	ReviewTracker        tracker.Tracker
 	Ticket               *tracker.Ticket
 	TicketRef            string
 	Context              string
@@ -95,11 +95,8 @@ type standaloneReviewRun struct {
 
 // RunReview runs one standalone reviewer Role against the current changes.
 func RunReview(ctx context.Context, options ReviewOptions) (returnErr error) {
-	if options.Raw && options.Verbose {
-		return errors.New("review: --raw and --verbose are mutually exclusive")
-	}
-	if options.Adapter == nil {
-		return fmt.Errorf("review harness %q is not configured", options.ProjectConfig.Roles.Review.Harness)
+	if err := validateReviewOptions(options); err != nil {
+		return err
 	}
 	options.Output = ensureLineTrackingWriter(options.Output)
 	preparation, err := runReviewPreparation(ctx, options)
@@ -124,6 +121,28 @@ func RunReview(ctx context.Context, options ReviewOptions) (returnErr error) {
 		return handleStandaloneReviewError(ctx, options, preparation, run, err)
 	}
 	return completeStandaloneReview(ctx, options, preparation, run)
+}
+
+func validateReviewOptions(options ReviewOptions) error {
+	if err := validateReviewTrackerCompatibility(options.ProjectConfig); err != nil {
+		return err
+	}
+	if options.Raw && options.Verbose {
+		return errors.New("review: --raw and --verbose are mutually exclusive")
+	}
+	if options.Adapter == nil {
+		return fmt.Errorf("review harness %q is not configured", options.ProjectConfig.Roles.Review.Harness)
+	}
+	return nil
+}
+
+func validateReviewTrackerCompatibility(projectConfig config.Config) error {
+	issues := projectConfig.Tracker.Issues
+	reviews := projectConfig.Tracker.Reviews
+	if reviews.IsRemote() && reviews != issues {
+		return fmt.Errorf("remote Review log Tracker %q must match Issues Tracker %q because review issue references are resolved by the Issues Tracker", reviews, issues)
+	}
+	return nil
 }
 
 func runReviewPreparation(
@@ -166,10 +185,13 @@ func completeStandaloneReview(ctx context.Context, options ReviewOptions, prepar
 
 func recordStandaloneReviewVerdict(ctx context.Context, options ReviewOptions, preparation reviewPreparation, reviewVerdict verdict.Verdict) error {
 	if options.ProjectConfig.Tracker.Reviews.IsRemote() {
-		if options.IssueTracker == nil || options.Ticket == nil {
+		if options.Ticket == nil {
 			return errors.New("remote review logging requires an issue reference (N or #N)")
 		}
-		if err := options.IssueTracker.AddComment(ctx, options.Ticket.Number, formatRemoteReviewComment(reviewVerdict)); err != nil {
+		if options.ReviewTracker == nil {
+			return errors.New("remote review logging requires a Review log Tracker")
+		}
+		if err := options.ReviewTracker.AddComment(ctx, options.Ticket.Number, formatRemoteReviewComment(reviewVerdict)); err != nil {
 			return fmt.Errorf("post review to remote issue #%d: %w", options.Ticket.Number, err)
 		}
 	} else {

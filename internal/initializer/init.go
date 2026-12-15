@@ -57,6 +57,14 @@ type initPlan struct {
 	requiresConfirmation bool
 }
 
+// Options controls non-interactive initialization.
+type Options struct {
+	Yes     bool
+	Issues  *string
+	Reviews *string
+	Skills  []string
+}
+
 type linkPlan struct {
 	linkPath string
 	target   string
@@ -200,12 +208,10 @@ func configFromAnswers(answers map[string]tui.Answer) (config.Config, []string, 
 			role.Config.Effort = config.Effort(answer.Value)
 		}
 	}
-	return config.Config{
-		Tracker: config.TrackerConfig{Issues: config.Tracker(answers["tracker.issues"].Value), Reviews: config.Tracker(answers["tracker.reviews"].Value)},
-		Roles:   rolesConfig, Loop: config.LoopConfig{MaxIterations: 3, MaxGateAttempts: 3, NitBudget: 5},
-		Notifications: config.NotificationsConfig{Enabled: true},
-		Worktree:      config.WorktreeConfig{Root: config.DefaultWorktreeRoot},
-	}, answers["optional"].Selected, nil
+	projectConfig := config.DefaultConfig()
+	projectConfig.Tracker = config.TrackerConfig{Issues: config.Tracker(answers["tracker.issues"].Value), Reviews: config.Tracker(answers["tracker.reviews"].Value)}
+	projectConfig.Roles = rolesConfig
+	return projectConfig, answers["optional"].Selected, nil
 }
 
 func optionalSkillNames(manifest skillManifest) []string {
@@ -229,8 +235,8 @@ func changesPrompt(plan initPlan) string {
 	return builder.String()
 }
 
-// Run initializes a project using the vendored skill set and interactive prompt engine.
-func Run(projectRoot string, input io.Reader, output io.Writer) error {
+// RunWithOptions initializes a project interactively or with explicit defaults.
+func RunWithOptions(projectRoot string, input io.Reader, output io.Writer, options Options) error {
 	if err := rejectRealClaudePath(projectRoot); err != nil {
 		return err
 	}
@@ -239,7 +245,7 @@ func Run(projectRoot string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	plan, confirmed, err := runInitWizard(projectRoot, input, output, manifest)
+	plan, confirmed, err := planInitialization(projectRoot, input, output, manifest, options)
 	if err != nil {
 		return err
 	}
@@ -264,6 +270,54 @@ func Run(projectRoot string, input io.Reader, output io.Writer) error {
 	}
 	fmt.Fprintf(output, "Initialized project in %s (config %s).\n", projectRoot, filepath.ToSlash(filepath.Join(".syl", "config.toml")))
 	return nil
+}
+
+func planInitialization(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options) (initPlan, bool, error) {
+	if options.Yes {
+		plan, err := makeNonInteractiveInitPlan(projectRoot, manifest, options)
+		return plan, true, err
+	}
+	return runInitWizard(projectRoot, input, output, manifest)
+}
+
+func makeNonInteractiveInitPlan(projectRoot string, manifest skillManifest, options Options) (initPlan, error) {
+	projectConfig := config.DefaultConfig()
+	issues, err := trackerOrDefault("issues tracker", projectConfig.Tracker.Issues, options.Issues)
+	if err != nil {
+		return initPlan{}, err
+	}
+	reviews, err := trackerOrDefault("review log", projectConfig.Tracker.Reviews, options.Reviews)
+	if err != nil {
+		return initPlan{}, err
+	}
+	acceptedSkills := optionalSkillNames(manifest)
+	for _, skill := range options.Skills {
+		if !slices.Contains(acceptedSkills, skill) {
+			return initPlan{}, fmt.Errorf("unknown optional skill %q; accepted values: %s", skill, strings.Join(acceptedSkills, ", "))
+		}
+	}
+	projectConfig.Tracker = config.TrackerConfig{Issues: issues, Reviews: reviews}
+	return makeInitPlan(projectRoot, projectConfig, manifest, options.Skills)
+}
+
+func trackerOrDefault(label string, defaultValue config.Tracker, override *string) (config.Tracker, error) {
+	if override == nil {
+		return defaultValue, nil
+	}
+	trackerValue := config.Tracker(*override)
+	acceptedTrackers := config.Trackers()
+	if !slices.Contains(acceptedTrackers, trackerValue) {
+		return "", fmt.Errorf("unknown %s %q; accepted values: %s", label, *override, trackerValues(acceptedTrackers))
+	}
+	return trackerValue, nil
+}
+
+func trackerValues(trackers []config.Tracker) string {
+	values := make([]string, len(trackers))
+	for index, tracker := range trackers {
+		values[index] = string(tracker)
+	}
+	return strings.Join(values, ", ")
 }
 
 func readSkillManifest() (skillManifest, error) {

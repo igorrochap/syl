@@ -391,7 +391,7 @@ func LoadWithWarnings(projectRoot string) (Config, []ModelWarning, error) {
 }
 
 func Init(projectRoot string) (string, error) {
-	return Write(projectRoot, defaultConfigValue(), NoOverwrite)
+	return Write(projectRoot, DefaultConfig(), NoOverwrite)
 }
 
 // Write writes the project configuration using the exact schema consumed by
@@ -546,7 +546,8 @@ func worktreeRoot(root string) string {
 	return root
 }
 
-func defaultConfigValue() Config {
+// DefaultConfig returns the defaults used when a project is initialized.
+func DefaultConfig() Config {
 	return Config{
 		Tracker:       TrackerConfig{Issues: TrackerGitHub, Reviews: TrackerLocal},
 		Roles:         RecommendedRoles(),
@@ -696,21 +697,14 @@ func parseLoopConfig(raw rawLoop, metadata toml.MetaData) (LoopConfig, error) {
 // field failure in the order Load checks the schema.
 func ValidationErrors(cfg Config) []FieldError {
 	errors := make([]FieldError, 0)
-	issues, issuesErr := parseTracker("tracker.issues", string(cfg.Tracker.Issues))
+	_, issuesErr := parseTracker("tracker.issues", string(cfg.Tracker.Issues))
 	if issuesErr != nil {
 		errors = append(errors, fieldError("tracker.issues", issuesErr))
 	}
-	reviews, reviewsErr := parseTracker("tracker.reviews", string(cfg.Tracker.Reviews))
+	_, reviewsErr := parseTracker("tracker.reviews", string(cfg.Tracker.Reviews))
 	if reviewsErr != nil {
 		errors = append(errors, fieldError("tracker.reviews", reviewsErr))
 	}
-	if issuesErr == nil && reviewsErr == nil && reviews.IsRemote() && reviews != issues {
-		errors = append(errors, FieldError{
-			Field:   "tracker.reviews",
-			Message: fmt.Sprintf("tracker.reviews = %q and tracker.issues = %q are incompatible; a remote review log needs a matching remote issue tracker", reviews, issues),
-		})
-	}
-
 	errors = append(errors, validateRoleConfig("roles.plan", cfg.Roles.Plan)...)
 	errors = append(errors, validateRoleConfig("roles.implement", cfg.Roles.Implement)...)
 	errors = append(errors, validateRoleConfig("roles.review", cfg.Roles.Review)...)
@@ -788,12 +782,6 @@ func parseTrackerConfig(raw rawTracker) (TrackerConfig, error) {
 	reviews, err := parseTracker("tracker.reviews", raw.Reviews)
 	if err != nil {
 		return TrackerConfig{}, err
-	}
-	if reviews.IsRemote() && reviews != issues {
-		return TrackerConfig{}, FieldError{
-			Field:   "tracker.reviews",
-			Message: fmt.Sprintf("tracker.reviews = %q and tracker.issues = %q are incompatible; a remote review log needs a matching remote issue tracker", reviews, issues),
-		}
 	}
 	return TrackerConfig{Issues: issues, Reviews: reviews}, nil
 }

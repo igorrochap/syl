@@ -207,30 +207,50 @@ func TestRunReviewPostsRemoteReviewComment(t *testing.T) {
 		"diff branch-point":                       {output: "diff --git a/change.txt b/change.txt\n+reviewed\n"},
 		"ls-files --others --exclude-standard -z": {},
 	}}
-	remote := &recordingReviewTracker{}
+	reviewTracker := &recordingReviewTracker{}
 	ticket := tracker.Ticket{Number: 42}
 
 	err := RunReview(context.Background(), ReviewOptions{
 		OriginRoot: root,
 		OpenRun:    NewDiskRunOpener(root, sylhome.Dir{}, io.Discard),
 		ProjectConfig: config.Config{
-			Tracker: config.TrackerConfig{Reviews: config.TrackerGitHub},
+			Tracker: config.TrackerConfig{Issues: config.TrackerGitHub, Reviews: config.TrackerGitHub},
 			Roles:   config.RolesConfig{Review: config.RoleConfig{Harness: config.HarnessClaude}},
 		},
-		IssueTracker: remote,
-		Ticket:       &ticket,
-		TicketRef:    "#42",
-		Adapter:      &capturingReviewAdapter{},
-		Input:        strings.NewReader(""),
-		Output:       &strings.Builder{},
-		Git:          git,
+		ReviewTracker: reviewTracker,
+		Ticket:        &ticket,
+		TicketRef:     "#42",
+		Adapter:       &capturingReviewAdapter{},
+		Input:         strings.NewReader(""),
+		Output:        &strings.Builder{},
+		Git:           git,
 	})
 	if err != nil {
 		t.Fatalf("RunReview() error = %v, want nil", err)
 	}
 	want := "## Review verdict\n\n```text\nVERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n- (none)\n```\n"
-	if remote.comment != want {
-		t.Fatalf("remote review comment = %q, want %q", remote.comment, want)
+	if reviewTracker.comment != want {
+		t.Fatalf("review Tracker comment = %q, want %q", reviewTracker.comment, want)
+	}
+}
+
+func TestRunReviewRejectsMismatchedRemoteReviewTrackerBeforeReviewerRuns(t *testing.T) {
+	adapterRan := false
+	adapter := &capturingReviewAdapter{runHook: func() { adapterRan = true }}
+	ticket := tracker.Ticket{Number: 1}
+	err := RunReview(context.Background(), ReviewOptions{
+		ProjectConfig: config.Config{
+			Tracker: config.TrackerConfig{Issues: config.TrackerLocal, Reviews: config.TrackerGitHub},
+		},
+		ReviewTracker: &recordingReviewTracker{},
+		Ticket:        &ticket,
+		Adapter:       adapter,
+	})
+	if err == nil || !strings.Contains(err.Error(), "must match Issues Tracker") {
+		t.Fatalf("RunReview() error = %v, want mismatched Tracker rejection", err)
+	}
+	if adapterRan {
+		t.Fatal("reviewer ran with mismatched issue and Review log Trackers")
 	}
 }
 
@@ -257,16 +277,16 @@ func TestRunReviewChecksFindingLocationBeforeShowingAndRecordingVerdict(t *testi
 		WorkRoot:   root,
 		OpenRun:    NewDiskRunOpener(root, sylhome.Dir{}, io.Discard),
 		ProjectConfig: config.Config{
-			Tracker: config.TrackerConfig{Reviews: config.TrackerGitHub},
+			Tracker: config.TrackerConfig{Issues: config.TrackerGitHub, Reviews: config.TrackerGitHub},
 			Roles:   config.RolesConfig{Review: config.RoleConfig{Harness: config.HarnessClaude}},
 		},
-		IssueTracker: remote,
-		Ticket:       &ticket,
-		TicketRef:    "#42",
-		Adapter:      adapter,
-		Input:        strings.NewReader(""),
-		Output:       &output,
-		Git:          git,
+		ReviewTracker: remote,
+		Ticket:        &ticket,
+		TicketRef:     "#42",
+		Adapter:       adapter,
+		Input:         strings.NewReader(""),
+		Output:        &output,
+		Git:           git,
 	})
 	if !errors.Is(err, ErrReviewNeedsRevision) {
 		t.Fatalf("RunReview() error = %v, want revise verdict", err)

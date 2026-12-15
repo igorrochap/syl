@@ -579,20 +579,9 @@ func (a *App) reviewCommand() *cobra.Command {
 				return errors.New("remote review logging requires an issue reference (N or #N)")
 			}
 
-			var ticket *tracker.Ticket
-			ticketRef := ""
-			var issueTracker tracker.Tracker
-			if len(args) == 1 {
-				issueTracker, err = a.newIssueTracker(projectConfig)
-				if err != nil {
-					return err
-				}
-				resolved, err := issueTracker.Resolve(cmd.Context(), args[0])
-				if err != nil {
-					return err
-				}
-				ticket = &resolved
-				ticketRef = canonicalIssueReference(args[0])
+			ticket, ticketRef, reviewTracker, err := a.resolveReviewTicket(cmd.Context(), args, projectConfig)
+			if err != nil {
+				return err
 			}
 			adapter, err := a.harness("review", projectConfig.Roles.Review.Harness)
 			if err != nil {
@@ -600,7 +589,7 @@ func (a *App) reviewCommand() *cobra.Command {
 			}
 			transcript := ui.NewCompactTranscript()
 			return orchestration.RunReview(cmd.Context(), orchestration.ReviewOptions{
-				OriginRoot: a.originRoot, WorkRoot: a.workRoot, OpenRun: orchestration.NewDiskRunOpener(a.originRoot, a.sylHome, cmd.ErrOrStderr()), ProjectConfig: projectConfig, IssueTracker: issueTracker,
+				OriginRoot: a.originRoot, WorkRoot: a.workRoot, OpenRun: orchestration.NewDiskRunOpener(a.originRoot, a.sylHome, cmd.ErrOrStderr()), ProjectConfig: projectConfig, ReviewTracker: reviewTracker,
 				Ticket: ticket, TicketRef: ticketRef, Context: additionalContext, Adapter: adapter, Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(),
 				Raw: raw, Verbose: verbose, Clock: a.deps.Clock, CompactTranscript: transcript,
 				Notifier: a.notifier(projectConfig.Notifications.Enabled), Git: a.gitRunner(a.workRoot),
@@ -635,6 +624,25 @@ func canonicalIssueReference(reference string) string {
 		return reference
 	}
 	return "#" + reference
+}
+
+func (a *App) resolveReviewTicket(ctx context.Context, args []string, projectConfig config.Config) (*tracker.Ticket, string, tracker.Tracker, error) {
+	if len(args) == 0 {
+		return nil, "", nil, nil
+	}
+	issueTracker, err := a.newIssueTracker(projectConfig)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	resolved, err := issueTracker.Resolve(ctx, args[0])
+	if err != nil {
+		return nil, "", nil, err
+	}
+	var reviewTracker tracker.Tracker
+	if projectConfig.Tracker.Reviews.IsRemote() {
+		reviewTracker = issueTracker
+	}
+	return &resolved, canonicalIssueReference(args[0]), reviewTracker, nil
 }
 
 func (a *App) planCommand() *cobra.Command {
@@ -694,12 +702,18 @@ func (a *App) planCommand() *cobra.Command {
 }
 
 func (a *App) initCommand() *cobra.Command {
-	return &cobra.Command{
+	var yes bool
+	var issues, reviews, skills string
+	command := &cobra.Command{
 		Use:   "init",
 		Short: "scaffold a project for the syl workflow",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := initializer.Run(a.originRoot, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
+			options, err := parseInitOptions(cmd, yes, issues, reviews, skills)
+			if err != nil {
+				return err
+			}
+			if err := initializer.RunWithOptions(a.originRoot, cmd.InOrStdin(), cmd.OutOrStdout(), options); err != nil {
 				return err
 			}
 			if _, err := a.loadProjectConfig(cmd.Context(), cmd.ErrOrStderr()); err != nil {
@@ -708,6 +722,33 @@ func (a *App) initCommand() *cobra.Command {
 			return nil
 		},
 	}
+	command.Flags().BoolVar(&yes, "yes", false, "accept defaults and apply changes without prompts")
+	command.Flags().StringVar(&issues, "issues", "", "issues tracker for non-interactive init (github, local, gitlab)")
+	command.Flags().StringVar(&reviews, "reviews", "", "review log for non-interactive init (github, local, gitlab)")
+	command.Flags().StringVar(&skills, "skills", "", "comma-separated optional skills for non-interactive init")
+	return command
+}
+
+func parseInitOptions(cmd *cobra.Command, yes bool, issues, reviews, skills string) (initializer.Options, error) {
+	for _, name := range []string{"issues", "reviews", "skills"} {
+		if cmd.Flags().Changed(name) && !yes {
+			return initializer.Options{}, fmt.Errorf("--%s requires --yes", name)
+		}
+	}
+	options := initializer.Options{Yes: yes}
+	if cmd.Flags().Changed("issues") {
+		options.Issues = &issues
+	}
+	if cmd.Flags().Changed("reviews") {
+		options.Reviews = &reviews
+	}
+	if cmd.Flags().Changed("skills") && skills != "" {
+		options.Skills = strings.Split(skills, ",")
+		for index := range options.Skills {
+			options.Skills[index] = strings.TrimSpace(options.Skills[index])
+		}
+	}
+	return options, nil
 }
 
 func (a *App) versionCommand() *cobra.Command {
