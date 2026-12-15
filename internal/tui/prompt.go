@@ -21,17 +21,18 @@ const (
 )
 
 type PromptSpec struct {
-	Key          string
-	Label        string
-	Kind         PromptKind
-	Options      []string
-	OptionLabels map[string]string
-	OptionHints  map[string]string
-	DefaultValue string
-	OptionsFor   func(map[string]Answer) []string
-	DefaultFor   func(map[string]Answer) string
-	Required     bool
-	Skip         func(map[string]Answer) bool
+	Key             string
+	Label           string
+	Kind            PromptKind
+	Options         []string
+	OptionLabels    map[string]string
+	OptionHints     map[string]string
+	DefaultValue    string
+	DefaultSelected []string
+	OptionsFor      func(map[string]Answer) []string
+	DefaultFor      func(map[string]Answer) string
+	Required        bool
+	Skip            func(map[string]Answer) bool
 }
 
 // PromptOption is the visible state of one option in a prompt.
@@ -312,6 +313,12 @@ func (m *promptModel) resetCurrent() {
 	if spec.Kind == ChoicePrompt {
 		if index, ok := findOption(promptDefault(spec, m.answers), options); ok {
 			m.cursor = index
+		}
+		return
+	}
+	if spec.Kind == MultiPrompt {
+		for _, option := range spec.DefaultSelected {
+			m.selected[option] = true
 		}
 	}
 }

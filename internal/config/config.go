@@ -358,9 +358,25 @@ func Load(projectRoot string) (Config, error) {
 	return cfg, err
 }
 
+// LoadFile reads and validates a configuration at an explicit path.
+func LoadFile(path string) (Config, error) {
+	cfg, _, err := loadFileWithWarnings(path)
+	if errors.Is(err, ErrNotFound) {
+		return Config{}, fmt.Errorf("config file %s not found", path)
+	}
+	var fieldError FieldError
+	if errors.As(err, &fieldError) {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, err
+}
+
 // LoadWithWarnings reads and validates a project's configuration and returns model catalog warnings.
 func LoadWithWarnings(projectRoot string) (Config, []ModelWarning, error) {
-	path := Path(projectRoot)
+	return loadFileWithWarnings(Path(projectRoot))
+}
+
+func loadFileWithWarnings(path string) (Config, []ModelWarning, error) {
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

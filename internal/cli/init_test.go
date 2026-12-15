@@ -213,6 +213,104 @@ func TestInitYesUsesDefaultsWithoutReadingInput(t *testing.T) {
 	}
 }
 
+func TestInitYesSeedsConfigAndAppliesOverrides(t *testing.T) {
+	seed := config.DefaultConfig()
+	seed.Tracker = config.TrackerConfig{Issues: config.TrackerGitLab, Reviews: config.TrackerGitHub}
+	seed.Roles.Plan = config.RoleConfig{Harness: config.HarnessOpenCode, Model: "custom-plan", Effort: config.EffortLow, MCP: false}
+	seed.Roles.Implement = config.RoleConfig{Harness: config.HarnessClaude, Model: "claude-haiku-5-5", Effort: config.EffortMedium, MCP: true}
+	seed.Roles.Review = config.RoleConfig{Harness: config.HarnessCodex, Model: "custom-review", Effort: config.EffortHigh, MCP: true}
+	seed.Loop.MaxIterations = 9
+	seed.Notifications.Enabled = false
+	seed.Worktree.Setup = "make setup"
+	seed.Publish.Language = "pt_br"
+	seed.Gate.ProtectedPaths = []string{"internal/secure"}
+	seedPath := writeInitSeedConfig(t, seed)
+	parsedSeed, err := config.LoadFile(seedPath)
+	if err != nil {
+		t.Fatalf("load seed config: %v", err)
+	}
+
+	for _, test := range []struct {
+		name string
+		args []string
+		want config.Tracker
+	}{
+		{name: "seed values", args: []string{"init", "--yes", "--config", seedPath}, want: config.TrackerGitLab},
+		{name: "explicit issue override", args: []string{"init", "--yes", "--config", seedPath, "--issues", "local"}, want: config.TrackerLocal},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
+			var stdout, stderr strings.Builder
+			if code := app.Run(context.Background(), test.args, &stdout, &stderr); code != 0 {
+				t.Fatalf("Run() code = %d, stderr = %q", code, stderr.String())
+			}
+			got, err := config.Load(root)
+			if err != nil {
+				t.Fatalf("config.Load() error = %v", err)
+			}
+			want := parsedSeed
+			want.Tracker.Issues = test.want
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("config = %#v, want seeded config %#v", got, want)
+			}
+		})
+	}
+}
+
+func TestInitConfigSeedErrorsBeforePromptOrWrite(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		seedPath  func(*testing.T) string
+		wantError string
+	}{
+		{name: "empty", seedPath: func(*testing.T) string { return "" }, wantError: "--config requires a file path"},
+		{name: "missing", seedPath: func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing.toml") }, wantError: "config file"},
+		{name: "invalid", seedPath: func(t *testing.T) string {
+			path := filepath.Join(t.TempDir(), "invalid.toml")
+			if err := os.WriteFile(path, []byte("[tracker]\nissues = \"jira\"\nreviews = \"local\"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}, wantError: "tracker.issues: invalid value \"jira\""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			seedPath := test.seedPath(t)
+			app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
+			var stdout, stderr strings.Builder
+			if code := app.Run(context.Background(), []string{"init", "--config", seedPath}, &stdout, &stderr); code == 0 {
+				t.Fatalf("Run() code = 0, want failure; stdout = %q", stdout.String())
+			}
+			wantValues := []string{test.wantError}
+			if seedPath != "" {
+				wantValues = append(wantValues, seedPath)
+			}
+			for _, want := range wantValues {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr = %q, want %q", stderr.String(), want)
+				}
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want no prompt output", stdout.String())
+			}
+			if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+				t.Fatalf("root entries = %#v, error %v; want no writes", entries, err)
+			}
+		})
+	}
+}
+
+func writeInitSeedConfig(t *testing.T, seed config.Config) string {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, "config.toml")
+	if err := os.WriteFile(path, []byte(config.Render(seed)), 0o644); err != nil {
+		t.Fatalf("write seed config: %v", err)
+	}
+	return path
+}
+
 func TestInitDryRunYesPrintsPlanWithoutChangingDirectoryOrRegistry(t *testing.T) {
 	root := t.TempDir()
 	sylHome := t.TempDir()

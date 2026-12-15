@@ -704,13 +704,13 @@ func (a *App) planCommand() *cobra.Command {
 
 func (a *App) initCommand() *cobra.Command {
 	var yes, dryRun bool
-	var issues, reviews, skills string
+	var issues, reviews, skills, configPath string
 	command := &cobra.Command{
 		Use:   "init",
 		Short: "scaffold a project for the syl workflow",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			options, err := parseInitOptions(cmd, yes, dryRun, issues, reviews, skills)
+			options, err := parseInitOptions(cmd, yes, dryRun, configPath, issues, reviews, skills)
 			if err != nil {
 				return err
 			}
@@ -729,19 +729,25 @@ func (a *App) initCommand() *cobra.Command {
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "accept defaults and apply changes without prompts")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "show planned changes without writing files")
+	command.Flags().StringVar(&configPath, "config", "", "seed init answers from a config.toml file")
 	command.Flags().StringVar(&issues, "issues", "", "issues tracker for non-interactive init (github, local, gitlab)")
 	command.Flags().StringVar(&reviews, "reviews", "", "review log for non-interactive init (github, local, gitlab)")
 	command.Flags().StringVar(&skills, "skills", "", "comma-separated optional skills for non-interactive init")
 	return command
 }
 
-func parseInitOptions(cmd *cobra.Command, yes, dryRun bool, issues, reviews, skills string) (initializer.Options, error) {
+func parseInitOptions(cmd *cobra.Command, yes, dryRun bool, configPath, issues, reviews, skills string) (initializer.Options, error) {
 	for _, name := range []string{"issues", "reviews", "skills"} {
 		if cmd.Flags().Changed(name) && !yes {
 			return initializer.Options{}, fmt.Errorf("--%s requires --yes", name)
 		}
 	}
 	options := initializer.Options{Yes: yes, DryRun: dryRun}
+	parsedConfigPath, err := parseInitConfigPath(cmd, configPath)
+	if err != nil {
+		return initializer.Options{}, err
+	}
+	options.ConfigPath = parsedConfigPath
 	if cmd.Flags().Changed("issues") {
 		options.Issues = &issues
 	}
@@ -755,6 +761,16 @@ func parseInitOptions(cmd *cobra.Command, yes, dryRun bool, issues, reviews, ski
 		}
 	}
 	return options, nil
+}
+
+func parseInitConfigPath(cmd *cobra.Command, configPath string) (string, error) {
+	if !cmd.Flags().Changed("config") {
+		return "", nil
+	}
+	if configPath == "" {
+		return "", fmt.Errorf("--config requires a file path")
+	}
+	return configPath, nil
 }
 
 func (a *App) versionCommand() *cobra.Command {
