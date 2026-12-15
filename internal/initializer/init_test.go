@@ -208,6 +208,143 @@ func TestInitPromptSpecsOfferGitLabForReviews(t *testing.T) {
 	}
 }
 
+func TestInitWizardHighlightsSeededAnswers(t *testing.T) {
+	seed := config.DefaultConfig()
+	seed.Tracker = config.TrackerConfig{Issues: config.TrackerGitLab, Reviews: config.TrackerGitHub}
+	seed.Roles.Plan = config.RoleConfig{Harness: config.HarnessCodex, Model: "custom-plan", Effort: config.EffortLow}
+	seed.Roles.Implement = config.RoleConfig{Harness: config.HarnessOpenCode, Model: "openai/gpt-6-luna", Effort: config.EffortMedium}
+	seed.Roles.Review = config.RoleConfig{Harness: config.HarnessClaude, Model: "claude-haiku-5-5", Effort: config.EffortXHigh}
+	seedPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(seedPath, []byte(config.Render(seed)), 0o644); err != nil {
+		t.Fatalf("write seed config: %v", err)
+	}
+	loadedSeed, err := config.LoadFile(seedPath)
+	if err != nil {
+		t.Fatalf("LoadFile() error = %v", err)
+	}
+	manifest, err := readSkillManifest()
+	if err != nil {
+		t.Fatalf("readSkillManifest() error = %v", err)
+	}
+	var views []tui.PromptView
+	renderer := func(view tui.PromptView) string {
+		views = append(views, view)
+		return ""
+	}
+	probes := ProbeResults{
+		HarnessUnavailable: map[string]string{"codex": "not found on PATH", "opencode": "not found on PATH"},
+		TrackerUnavailable: map[string]string{"github": "not authenticated", "gitlab": "not authenticated"},
+		RemoteChecked:      true,
+		GitRepository:      true,
+		OriginRemote:       true,
+	}
+	specs := initPromptSpecs(manifest, probes, &loadedSeed)
+	answersBySpec := make([]string, len(specs))
+	var answers map[string]tui.Answer
+	_, err = tui.RunWithRenderer(strings.NewReader(strings.Join(answersBySpec, "\n")+"\n"), &bytes.Buffer{}, specs, func(got map[string]tui.Answer) (tui.PromptSpec, bool, error) {
+		answers = got
+		return tui.PromptSpec{}, false, nil
+	}, renderer)
+	if err != nil {
+		t.Fatalf("RunWithRenderer() error = %v", err)
+	}
+
+	assertCursor := func(label, value string) {
+		t.Helper()
+		for _, view := range views {
+			if view.Label != label {
+				continue
+			}
+			for _, option := range view.Options {
+				if strings.HasPrefix(option.Label, value) && option.Cursor {
+					return
+				}
+			}
+			t.Fatalf("prompt %q did not highlight %q: %#v", label, value, view.Options)
+		}
+		t.Fatalf("prompt %q was not shown", label)
+	}
+	assertCursor("Issues tracker", "gitlab")
+	assertCursor("Review log", "github")
+	assertCursor("plan harness", "codex")
+	assertCursor("plan model", OtherModelOption)
+	assertCursor("plan effort", "low")
+	assertCursor("implement harness", "opencode")
+	assertCursor("implement model", "openai/gpt-6-luna")
+	assertCursor("implement effort", "medium")
+	assertCursor("review harness", "claude")
+	assertCursor("review model", "claude-haiku-5-5")
+	assertCursor("review effort", "xhigh")
+	for _, view := range views {
+		if view.Label == "Which roles do you want to customize?" {
+			for _, option := range view.Options {
+				if !option.Selected {
+					t.Fatalf("role %q not preselected: %#v", option.Label, view.Options)
+				}
+			}
+		}
+		if view.Label == "plan model" && len(view.Options) == 0 && view.DefaultValue != "custom-plan" {
+			t.Fatalf("plan other model default = %q, want custom-plan", view.DefaultValue)
+		}
+	}
+	got, _ := configFromAnswers(answers, &loadedSeed)
+	if got.Roles != loadedSeed.Roles || got.Tracker != loadedSeed.Tracker {
+		t.Fatalf("wizard defaults produced tracker %#v and roles %#v, want seed values", got.Tracker, got.Roles)
+	}
+}
+
+func TestRunWithOptionsWizardUsesConfigFileDefaults(t *testing.T) {
+	seed := config.DefaultConfig()
+	seed.Tracker = config.TrackerConfig{Issues: config.TrackerLocal, Reviews: config.TrackerGitLab}
+	seed.Roles.Plan.MCP = false
+	seed.Roles.Plan.SandboxMode = config.SandboxModeReadOnly
+	seed.Loop.MaxIterations = 8
+	seedPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(seedPath, []byte(config.Render(seed)), 0o644); err != nil {
+		t.Fatalf("write seed config: %v", err)
+	}
+	loadedSeed, err := config.LoadFile(seedPath)
+	if err != nil {
+		t.Fatalf("LoadFile() error = %v", err)
+	}
+	manifest, err := readSkillManifest()
+	if err != nil {
+		t.Fatalf("readSkillManifest() error = %v", err)
+	}
+	input := strings.Repeat("\n", len(initPromptSpecs(manifest, ProbeResults{}, &loadedSeed)))
+	root := t.TempDir()
+	var output bytes.Buffer
+	err = RunWithOptions(root, strings.NewReader(input), &output, Options{ConfigPath: seedPath, Probe: func(string) ProbeResults { return ProbeResults{} }})
+	if err != nil {
+		t.Fatalf("RunWithOptions() error = %v; output = %q", err, output.String())
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if !reflect.DeepEqual(got, loadedSeed) {
+		t.Fatalf("interactive config = %#v, want seed config %#v", got, loadedSeed)
+	}
+}
+
+func TestOtherModelPromptDefaultsOnlyForSeededUncataloguedModels(t *testing.T) {
+	defaultPrompt := initPromptSpec(t, skillManifest{}, "plan.model.other")
+	if got := defaultPrompt.DefaultFor(map[string]tui.Answer{"plan.harness": {Value: "claude"}}); got != "" {
+		t.Fatalf("unseeded other model default = %q, want empty", got)
+	}
+
+	seed := config.DefaultConfig()
+	seed.Roles.Plan.Harness = config.HarnessCodex
+	seed.Roles.Plan.Model = "custom-codex"
+	seededPrompt := promptSpecFrom(t, initPromptSpecs(skillManifest{}, ProbeResults{}, &seed), "plan.model.other")
+	if got := seededPrompt.DefaultFor(map[string]tui.Answer{"plan.harness": {Value: "codex"}}); got != "custom-codex" {
+		t.Fatalf("seeded same-harness other model default = %q, want custom-codex", got)
+	}
+	if got := seededPrompt.DefaultFor(map[string]tui.Answer{"plan.harness": {Value: "claude"}}); got != "" {
+		t.Fatalf("other model default after Harness change = %q, want empty", got)
+	}
+}
+
 func TestInitPreflightAnnotatesChoicesAndMovesUnavailableDefaults(t *testing.T) {
 	probes := ProbeResults{
 		HarnessUnavailable: map[string]string{"codex": "not found on PATH"},
@@ -215,14 +352,14 @@ func TestInitPreflightAnnotatesChoicesAndMovesUnavailableDefaults(t *testing.T) 
 		GitRepository:      true,
 		OriginRemote:       true,
 	}
-	harness := promptSpecFrom(t, initPromptSpecs(skillManifest{}, probes), "implement.harness")
+	harness := promptSpecFrom(t, initPromptSpecs(skillManifest{}, probes, nil), "implement.harness")
 	if harness.DefaultValue != "claude" {
 		t.Fatalf("implement harness default = %q, want available claude", harness.DefaultValue)
 	}
 	if harness.OptionLabels["codex"] != "codex  (not found on PATH)" || harness.OptionLabels["claude"] != "" {
 		t.Fatalf("harness labels = %#v, want only codex annotated", harness.OptionLabels)
 	}
-	tracker := trackerPromptSpec("tracker.issues", "Issues tracker", config.TrackerGitHub, probes)
+	tracker := promptSpecFrom(t, initPromptSpecs(skillManifest{}, probes, nil), "tracker.issues")
 	if tracker.DefaultValue != "local" || tracker.OptionLabels["github"] != "github  (not authenticated)" {
 		t.Fatalf("tracker spec = %#v, want github annotated and local default", tracker)
 	}
@@ -243,15 +380,12 @@ func TestInitPreflightRepeatsNoteAfterAcceptingAnnotatedChoiceAndWritesConfig(t 
 		return ""
 	}
 	finalizer := func(answers map[string]tui.Answer) (tui.PromptSpec, bool, error) {
-		projectConfig, _, err := configFromAnswers(answers)
-		if err != nil {
-			return tui.PromptSpec{}, false, err
-		}
-		_, err = config.Write(root, projectConfig, config.NoOverwrite)
+		projectConfig, _ := configFromAnswers(answers, nil)
+		_, err := config.Write(root, projectConfig, config.NoOverwrite)
 		return tui.PromptSpec{}, false, err
 	}
 	input := strings.NewReader("github\n\nimplement\ncodex\n\n\n")
-	answers, err := tui.RunWithRenderer(input, &bytes.Buffer{}, initPromptSpecs(manifest, probes), finalizer, renderer)
+	answers, err := tui.RunWithRenderer(input, &bytes.Buffer{}, initPromptSpecs(manifest, probes, nil), finalizer, renderer)
 	if err != nil {
 		t.Fatalf("RunWithRenderer() error = %v", err)
 	}
@@ -303,7 +437,7 @@ func TestRunWithOptionsProbesOnceAndInitializesWizardWhenEveryProbeFails(t *test
 		t.Fatalf("readSkillManifest() error = %v", err)
 	}
 	answers := make([]string, 0)
-	for _, spec := range initPromptSpecs(manifest, probes) {
+	for _, spec := range initPromptSpecs(manifest, probes, nil) {
 		if spec.Key == "roles" {
 			answers = append(answers, "implement")
 			continue
@@ -470,14 +604,14 @@ func TestInitWithoutGitShowsPlanningHintAndCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readSkillManifest() error = %v", err)
 	}
-	answers := make([]string, len(initPromptSpecs(manifest, ProbeResults{})))
+	answers := make([]string, len(initPromptSpecs(manifest, ProbeResults{}, nil)))
 	const hint = noGitPlanHint
 	probes := ProbeResults{
 		HarnessUnavailable: map[string]string{},
 		TrackerUnavailable: map[string]string{},
 		RemoteChecked:      true,
 	}
-	specs := initPromptSpecs(manifest, probes)
+	specs := initPromptSpecs(manifest, probes, nil)
 	for _, key := range []string{"tracker.issues", "tracker.reviews"} {
 		spec := promptSpecFrom(t, specs, key)
 		if !strings.Contains(spec.OptionLabels["github"], hint) || !strings.Contains(spec.OptionLabels["gitlab"], hint) {
@@ -499,7 +633,7 @@ func TestInitWithoutGitShowsPlanningHintAndCompletes(t *testing.T) {
 }
 
 func TestInitPromptSpecsRoleMultiSelectSkipsUncheckedRoles(t *testing.T) {
-	specs := initPromptSpecs(skillManifest{}, ProbeResults{})
+	specs := initPromptSpecs(skillManifest{}, ProbeResults{}, nil)
 	if len(specs) != 15 {
 		t.Fatalf("prompt count without optional skills = %d, want 15", len(specs))
 	}
@@ -565,10 +699,7 @@ func TestOtherModelAnswerIsWrittenAsRoleModel(t *testing.T) {
 		"review.harness":    {Value: "claude"},
 		"review.model":      {Value: "claude-sonnet-5-5"},
 	}
-	got, _, err := configFromAnswers(answers)
-	if err != nil {
-		t.Fatalf("configFromAnswers() error = %v", err)
-	}
+	got, _ := configFromAnswers(answers, nil)
 	if got.Roles.Plan.Model != "custom-model" {
 		t.Fatalf("plan model = %q, want typed other model", got.Roles.Plan.Model)
 	}
@@ -736,14 +867,11 @@ func TestInitCustomizesOnlySelectedRolesThroughTUI(t *testing.T) {
 			root := t.TempDir()
 			var labels []string
 			finalizer := func(answers map[string]tui.Answer) (tui.PromptSpec, bool, error) {
-				projectConfig, optional, err := configFromAnswers(answers)
-				if err != nil {
-					return tui.PromptSpec{}, false, err
-				}
+				projectConfig, optional := configFromAnswers(answers, nil)
 				if len(optional) != 0 {
 					t.Fatalf("unexpected optional skills: %v", optional)
 				}
-				_, err = config.Write(root, projectConfig, config.NoOverwrite)
+				_, err := config.Write(root, projectConfig, config.NoOverwrite)
 				return tui.PromptSpec{}, false, err
 			}
 			renderer := func(view tui.PromptView) string {
@@ -753,7 +881,7 @@ func TestInitCustomizesOnlySelectedRolesThroughTUI(t *testing.T) {
 				return ""
 			}
 			input := initTUIInput(t, test.selected)
-			if _, err := tui.RunWithRenderer(strings.NewReader(input), &bytes.Buffer{}, initPromptSpecs(manifest, ProbeResults{}), finalizer, renderer); err != nil {
+			if _, err := tui.RunWithRenderer(strings.NewReader(input), &bytes.Buffer{}, initPromptSpecs(manifest, ProbeResults{}, nil), finalizer, renderer); err != nil {
 				t.Fatalf("RunWithRenderer() error = %v", err)
 			}
 			if !reflect.DeepEqual(labels, test.want) {
@@ -800,8 +928,8 @@ func TestRunWithGitLabTrackersWritesLoadableConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readSkillManifest() error = %v", err)
 	}
-	answers := make([]string, 0, len(initPromptSpecs(manifest, ProbeResults{})))
-	for _, spec := range initPromptSpecs(manifest, ProbeResults{}) {
+	answers := make([]string, 0, len(initPromptSpecs(manifest, ProbeResults{}, nil)))
+	for _, spec := range initPromptSpecs(manifest, ProbeResults{}, nil) {
 		answer := ""
 		if spec.Key == "tracker.issues" || spec.Key == "tracker.reviews" {
 			answer = "gitlab"
@@ -843,8 +971,8 @@ func TestInitInstallsVerifySkillAndPreservesProjectRecipe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readSkillManifest() error = %v", err)
 	}
-	answers := make([]string, 0, len(initPromptSpecs(manifest, ProbeResults{})))
-	for range initPromptSpecs(manifest, ProbeResults{}) {
+	answers := make([]string, 0, len(initPromptSpecs(manifest, ProbeResults{}, nil)))
+	for range initPromptSpecs(manifest, ProbeResults{}, nil) {
 		answers = append(answers, "")
 	}
 	var output strings.Builder
@@ -861,7 +989,7 @@ func TestInitInstallsVerifySkillAndPreservesProjectRecipe(t *testing.T) {
 
 func initPromptSpec(t *testing.T, manifest skillManifest, key string) tui.PromptSpec {
 	t.Helper()
-	return promptSpecFrom(t, initPromptSpecs(manifest, ProbeResults{}), key)
+	return promptSpecFrom(t, initPromptSpecs(manifest, ProbeResults{}, nil), key)
 }
 
 func promptSpecFrom(t *testing.T, specs []tui.PromptSpec, key string) tui.PromptSpec {
@@ -877,8 +1005,8 @@ func promptSpecFrom(t *testing.T, specs []tui.PromptSpec, key string) tui.Prompt
 
 func runInitForRoleSelection(t *testing.T, manifest skillManifest, selection string) []byte {
 	t.Helper()
-	answers := make([]string, 0, len(initPromptSpecs(manifest, ProbeResults{})))
-	for _, spec := range initPromptSpecs(manifest, ProbeResults{}) {
+	answers := make([]string, 0, len(initPromptSpecs(manifest, ProbeResults{}, nil)))
+	for _, spec := range initPromptSpecs(manifest, ProbeResults{}, nil) {
 		if spec.Key == "roles" {
 			answers = append(answers, selection)
 			continue

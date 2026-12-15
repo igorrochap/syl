@@ -76,12 +76,14 @@ type initPlan struct {
 
 // Options controls project initialization.
 type Options struct {
-	Yes     bool
-	DryRun  bool
-	Issues  *string
-	Reviews *string
-	Skills  []string
-	Probe   func(string) ProbeResults
+	Yes        bool
+	DryRun     bool
+	ConfigPath string
+	Issues     *string
+	Reviews    *string
+	Skills     []string
+	Probe      func(string) ProbeResults
+	seed       *config.Config
 }
 
 // ProbeResults records the environment checks made before init prompts.
@@ -101,24 +103,49 @@ type linkPlan struct {
 	needed   bool
 }
 
-func initPromptSpecs(manifest skillManifest, probes ProbeResults) []tui.PromptSpec {
+func initPromptSpecs(manifest skillManifest, probes ProbeResults, seed *config.Config) []tui.PromptSpec {
 	optional := optionalSkillNames(manifest)
-	recommendedRolesConfig := config.RecommendedRoles()
-	roles := config.NamedRoles(&recommendedRolesConfig)
-	roleOptions := make([]string, 0, len(roles))
-	for _, role := range roles {
-		roleOptions = append(roleOptions, role.Name)
+	defaults := configForSeed(seed)
+	if seed == nil {
+		defaults = applyAvailableInitDefaults(defaults, probes)
 	}
+	roles := config.NamedRoles(&defaults.Roles)
+	recommendedRolesConfig := config.RecommendedRoles()
+	recommendedRoles := config.NamedRoles(&recommendedRolesConfig)
+	roleOptions := make([]string, 0, len(roles))
+	selectedRoles := make([]string, 0, len(roles))
+	for index, role := range roles {
+		roleOptions = append(roleOptions, role.Name)
+		if seed != nil && *role.Config != *recommendedRoles[index].Config {
+			selectedRoles = append(selectedRoles, role.Name)
+		}
+	}
+	issuesPrompt := trackerPromptSpec("tracker.issues", "Issues tracker", defaults.Tracker.Issues, probes)
+	reviewsPrompt := trackerPromptSpec("tracker.reviews", "Review log", defaults.Tracker.Reviews, probes)
 	specs := make([]tui.PromptSpec, 0, 13)
 	if len(optional) > 0 {
 		specs = append(specs, tui.PromptSpec{Key: "optional", Label: "Optional skills", Kind: tui.MultiPrompt, Options: optional})
 	}
 	specs = append(specs,
-		trackerPromptSpec("tracker.issues", "Issues tracker", "github", probes),
-		trackerPromptSpec("tracker.reviews", "Review log", "local", probes),
-		tui.PromptSpec{Key: "roles", Label: "Which roles do you want to customize?", Kind: tui.MultiPrompt, Options: roleOptions},
+		issuesPrompt,
+		reviewsPrompt,
+		tui.PromptSpec{Key: "roles", Label: "Which roles do you want to customize?", Kind: tui.MultiPrompt, Options: roleOptions, DefaultSelected: selectedRoles},
 	)
 	return append(specs, rolePromptSpecs(roles, probes)...)
+}
+
+func applyAvailableInitDefaults(defaults config.Config, probes ProbeResults) config.Config {
+	unavailableTrackers := trackerUnavailableNotes(probes)
+	defaults.Tracker.Issues = config.Tracker(passingDefault(string(defaults.Tracker.Issues), trackerChoices, unavailableTrackers))
+	defaults.Tracker.Reviews = config.Tracker(passingDefault(string(defaults.Tracker.Reviews), trackerChoices, unavailableTrackers))
+	for _, role := range config.NamedRoles(&defaults.Roles) {
+		harness := config.Harness(passingDefault(string(role.Config.Harness), harnessChoices, probes.HarnessUnavailable))
+		if harness != role.Config.Harness {
+			role.Config.Harness = harness
+			role.Config.Model = config.Models(harness)[0]
+		}
+	}
+	return defaults
 }
 
 func trackerPromptSpec(key, label string, defaultValue config.Tracker, probes ProbeResults) tui.PromptSpec {
@@ -127,7 +154,7 @@ func trackerPromptSpec(key, label string, defaultValue config.Tracker, probes Pr
 	return tui.PromptSpec{
 		Key: key, Label: label, Kind: tui.ChoicePrompt, Options: trackerChoices,
 		OptionLabels: labels, OptionHints: hints,
-		DefaultValue: passingDefault(string(defaultValue), trackerChoices, unavailable),
+		DefaultValue: string(defaultValue),
 	}
 }
 
@@ -141,7 +168,7 @@ func rolePromptSpecs(roles []config.NamedRole, probes ProbeResults) []tui.Prompt
 
 func rolePromptSpecsFor(role config.NamedRole, probes ProbeResults) []tui.PromptSpec {
 	name := role.Name
-	recommended := role.Config
+	roleDefaults := role.Config
 	harnessKey := name + ".harness"
 	modelKey := name + ".model"
 	skip := func(answers map[string]tui.Answer) bool { return skipRolePrompt(answers, name) }
@@ -150,7 +177,7 @@ func rolePromptSpecsFor(role config.NamedRole, probes ProbeResults) []tui.Prompt
 		{
 			Key: harnessKey, Label: name + " harness", Kind: tui.ChoicePrompt,
 			Options: harnessChoices, OptionLabels: harnessLabels, OptionHints: harnessHints,
-			DefaultValue: passingDefault(string(recommended.Harness), harnessChoices, probes.HarnessUnavailable), Skip: skip,
+			DefaultValue: string(roleDefaults.Harness), Skip: skip,
 		},
 		{
 			Key: modelKey, Label: name + " model", Kind: tui.ChoicePrompt,
@@ -160,18 +187,26 @@ func rolePromptSpecsFor(role config.NamedRole, probes ProbeResults) []tui.Prompt
 			},
 			DefaultFor: func(answers map[string]tui.Answer) string {
 				harness := config.Harness(answers[harnessKey].Value)
-				if harness == recommended.Harness {
-					return recommended.Model
+				if harness == roleDefaults.Harness {
+					if !config.IsKnownModel(harness, roleDefaults.Model) {
+						return OtherModelOption
+					}
+					return roleDefaults.Model
 				}
 				models := config.Models(harness)
 				return models[0]
 			},
 			Skip: skip,
 		},
-		{Key: modelKey + ".other", Label: name + " model", Kind: tui.TextPrompt, Required: true, Skip: func(answers map[string]tui.Answer) bool {
+		{Key: modelKey + ".other", Label: name + " model", Kind: tui.TextPrompt, Required: true, DefaultFor: func(answers map[string]tui.Answer) string {
+			if config.Harness(answers[harnessKey].Value) != roleDefaults.Harness || config.IsKnownModel(roleDefaults.Harness, roleDefaults.Model) {
+				return ""
+			}
+			return roleDefaults.Model
+		}, Skip: func(answers map[string]tui.Answer) bool {
 			return skip(answers) || answers[modelKey].Value != OtherModelOption
 		}},
-		{Key: name + ".effort", Label: name + " effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: string(recommended.Effort), Skip: skip},
+		{Key: name + ".effort", Label: name + " effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: string(roleDefaults.Effort), Skip: skip},
 	}
 }
 
@@ -324,10 +359,8 @@ func skipRolePrompt(answers map[string]tui.Answer, role string) bool {
 func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options, probes ProbeResults) (initPlan, bool, error) {
 	var plan initPlan
 	finalizer := func(answers map[string]tui.Answer) (tui.PromptSpec, bool, error) {
-		projectConfig, optional, err := configFromAnswers(answers)
-		if err != nil {
-			return tui.PromptSpec{}, false, err
-		}
+		projectConfig, optional := configFromAnswers(answers, options.seed)
+		var err error
 		plan, err = makeInitPlan(projectRoot, projectConfig, manifest, optional)
 		if err != nil {
 			return tui.PromptSpec{}, false, err
@@ -335,7 +368,8 @@ func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manife
 		spec, askForConfirmation := initConfirmationPrompt(plan, options)
 		return spec, askForConfirmation, nil
 	}
-	answers, err := tui.RunWithRenderer(input, output, initPromptSpecs(manifest, probes), finalizer, initPromptRenderer(output))
+	specs := initPromptSpecs(manifest, probes, options.seed)
+	answers, err := tui.RunWithRenderer(input, output, specs, finalizer, initPromptRenderer(output))
 	if err != nil {
 		return initPlan{}, false, err
 	}
@@ -383,11 +417,18 @@ func promptRenderer(caps ui.Caps) tui.ViewRenderer {
 	}
 }
 
-func configFromAnswers(answers map[string]tui.Answer) (config.Config, []string, error) {
-	rolesConfig := config.RecommendedRoles()
+func configFromAnswers(answers map[string]tui.Answer, seed *config.Config) (config.Config, []string) {
+	projectConfig := configForSeed(seed)
+	rolesConfig := projectConfig.Roles
+	recommendedRoles := config.RecommendedRoles()
 	roles := config.NamedRoles(&rolesConfig)
+	recommended := config.NamedRoles(&recommendedRoles)
 	for index := range roles {
 		role := &roles[index]
+		if !slices.Contains(answers["roles"].Selected, role.Name) {
+			*role.Config = *recommended[index].Config
+			continue
+		}
 		if answer, exists := answers[role.Name+".harness"]; exists {
 			role.Config.Harness = config.Harness(answer.Value)
 		}
@@ -401,10 +442,16 @@ func configFromAnswers(answers map[string]tui.Answer) (config.Config, []string, 
 			role.Config.Effort = config.Effort(answer.Value)
 		}
 	}
-	projectConfig := config.DefaultConfig()
 	projectConfig.Tracker = config.TrackerConfig{Issues: config.Tracker(answers["tracker.issues"].Value), Reviews: config.Tracker(answers["tracker.reviews"].Value)}
 	projectConfig.Roles = rolesConfig
-	return projectConfig, answers["optional"].Selected, nil
+	return projectConfig, answers["optional"].Selected
+}
+
+func configForSeed(seed *config.Config) config.Config {
+	if seed != nil {
+		return *seed
+	}
+	return config.DefaultConfig()
 }
 
 func optionalSkillNames(manifest skillManifest) []string {
@@ -430,6 +477,13 @@ func changesPrompt(plan initPlan) string {
 
 // RunWithOptions initializes a project interactively or with explicit defaults.
 func RunWithOptions(projectRoot string, input io.Reader, output io.Writer, options Options) error {
+	if options.ConfigPath != "" {
+		seed, err := config.LoadFile(options.ConfigPath)
+		if err != nil {
+			return err
+		}
+		options.seed = &seed
+	}
 	if err := rejectRealClaudePath(projectRoot); err != nil {
 		return err
 	}
@@ -612,7 +666,7 @@ func flattenConfig(values map[string]any, prefix string, flattened map[string]an
 }
 
 func makeNonInteractiveInitPlan(projectRoot string, manifest skillManifest, options Options) (initPlan, error) {
-	projectConfig := config.DefaultConfig()
+	projectConfig := configForSeed(options.seed)
 	issues, err := trackerOrDefault("issues tracker", projectConfig.Tracker.Issues, options.Issues)
 	if err != nil {
 		return initPlan{}, err
