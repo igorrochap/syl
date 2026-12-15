@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/initializer"
 	vendoredskills "github.com/igorrochap/syl/skills"
@@ -169,6 +170,244 @@ func TestInitYesUsesDefaultsWithoutReadingInput(t *testing.T) {
 	}
 	if got, want := projectTreeSnapshot(t, root), projectTreeSnapshot(t, wizardRoot); !reflect.DeepEqual(got, want) {
 		t.Fatalf("--yes project tree differs from wizard defaults:\n--yes: %#v\nwizard: %#v", got, want)
+	}
+}
+
+func TestInitDryRunYesPrintsPlanWithoutChangingDirectoryOrRegistry(t *testing.T) {
+	root := t.TempDir()
+	sylHome := t.TempDir()
+	app := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
+	var stdout, stderr strings.Builder
+
+	if code := app.Run(context.Background(), []string{"init", "--yes", "--dry-run"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("Run() code = %d, want 0; stderr = %q", code, stderr.String())
+	}
+	if got := projectTreeSnapshot(t, root); len(got) != 0 {
+		t.Fatalf("project tree after dry-run = %#v, want empty", got)
+	}
+	if !strings.Contains(stdout.String(), "Changes:\n") || !strings.Contains(stdout.String(), "write .syl/config.toml") {
+		t.Fatalf("stdout = %q, want planned change list", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Config (.syl/config.toml):\n") || !strings.Contains(stdout.String(), config.Render(config.DefaultConfig())) {
+		t.Fatalf("stdout = %q, want rendered config", stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(sylHome, "projects.json")); !os.IsNotExist(err) {
+		t.Fatalf("registry stat error = %v, want no project registry", err)
+	}
+}
+
+func TestInitDryRunWizardSkipsConfirmationAndWritesNothing(t *testing.T) {
+	root := t.TempDir()
+	sylHome := t.TempDir()
+	setup := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
+	var setupOutput, setupError strings.Builder
+	if code := setup.Run(context.Background(), []string{"init", "--yes"}, &setupOutput, &setupError); code != 0 {
+		t.Fatalf("setup init code = %d, stderr = %q", code, setupError.String())
+	}
+	projectConfig, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectConfig.Roles.Implement.Model = "legacy-model"
+	if _, err := config.Write(root, projectConfig, config.OverwriteExisting); err != nil {
+		t.Fatal(err)
+	}
+	before := projectTreeSnapshot(t, root)
+	app := New(root, root, testSylHome(t, sylHome), Dependencies{Input: defaultInitInput()})
+	var stdout, stderr strings.Builder
+
+	if code := app.Run(context.Background(), []string{"init", "--dry-run"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("Run() code = %d, want 0; stderr = %q", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "Apply these changes?") {
+		t.Fatalf("stdout = %q, must not prompt for confirmation", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Changes:\n") {
+		t.Fatalf("stdout = %q, want wizard change list", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "roles.implement.model: legacy-model → gpt-6-luna") {
+		t.Fatalf("stdout = %q, want planned Role model change", stdout.String())
+	}
+	if after := projectTreeSnapshot(t, root); !reflect.DeepEqual(after, before) {
+		t.Fatalf("project tree changed after dry-run:\nbefore: %#v\nafter: %#v", before, after)
+	}
+}
+
+func TestInitDryRunWizardConfirmationWithPTY(t *testing.T) {
+	root := t.TempDir()
+	sylHome := t.TempDir()
+	setup := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
+	var setupOutput, setupError strings.Builder
+	if code := setup.Run(context.Background(), []string{"init", "--yes"}, &setupOutput, &setupError); code != 0 {
+		t.Fatalf("setup init code = %d, stderr = %q", code, setupError.String())
+	}
+	projectConfig, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectConfig.Roles.Implement.Model = "legacy-model"
+	if _, err := config.Write(root, projectConfig, config.OverwriteExisting); err != nil {
+		t.Fatal(err)
+	}
+	before := projectTreeSnapshot(t, root)
+
+	master, terminal, err := pty.Open()
+	if err != nil {
+		t.Fatalf("open PTY: %v", err)
+	}
+	defer func() {
+		if err := master.Close(); err != nil {
+			t.Errorf("close PTY master: %v", err)
+		}
+	}()
+	terminalClosed := false
+	defer func() {
+		if !terminalClosed {
+			if err := terminal.Close(); err != nil {
+				t.Errorf("close PTY terminal: %v", err)
+			}
+		}
+	}()
+	if err := pty.Setsize(terminal, &pty.Winsize{Rows: 30, Cols: 120}); err != nil {
+		t.Fatalf("size PTY: %v", err)
+	}
+	app := New(root, root, testSylHome(t, sylHome), Dependencies{Input: terminal})
+	var stderr strings.Builder
+	terminalOutput := make(chan []byte, 8)
+	terminalReadError := make(chan error, 1)
+	go func() {
+		buffer := make([]byte, 4096)
+		for {
+			count, err := master.Read(buffer)
+			if count > 0 {
+				terminalOutput <- append([]byte(nil), buffer[:count]...)
+			}
+			if err != nil {
+				terminalReadError <- err
+				return
+			}
+		}
+	}()
+	var visible bytes.Buffer
+	readUntil := func(markers ...string) (string, error) {
+		timeout := time.NewTimer(10 * time.Second)
+		defer timeout.Stop()
+		for {
+			for _, marker := range markers {
+				if strings.Contains(visible.String(), marker) {
+					return marker, nil
+				}
+			}
+			select {
+			case chunk := <-terminalOutput:
+				_, _ = visible.Write(chunk)
+			case err := <-terminalReadError:
+				return "", err
+			case <-timeout.C:
+				return "", fmt.Errorf("timed out waiting for %q", markers)
+			}
+		}
+	}
+	commandDone := make(chan int, 1)
+	go func() {
+		commandDone <- app.Run(context.Background(), []string{"init", "--dry-run"}, terminal, &stderr)
+	}()
+	for step := 1; step <= 4; step++ {
+		marker := fmt.Sprintf("Step %d of 4:", step)
+		if _, err := readUntil(marker); err != nil {
+			t.Fatalf("wait for wizard prompt %d: %v; output = %q", step, err, visible.String())
+		}
+		if _, err := master.Write([]byte{'\r'}); err != nil {
+			t.Fatalf("answer wizard prompt %d: %v", step, err)
+		}
+	}
+	marker, err := readUntil("Apply these changes?", "roles.implement.model: legacy-model → gpt-6-luna")
+	if err != nil {
+		t.Fatalf("wait for finalizer result: %v; output = %q", err, visible.String())
+	}
+	if marker == "Apply these changes?" {
+		t.Fatalf("PTY output = %q, want no confirmation prompt", visible.String())
+	}
+	select {
+	case code := <-commandDone:
+		if code != 0 {
+			t.Fatalf("PTY init code = %d, stderr = %q", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("PTY init did not finish after wizard answers")
+	}
+	if err := terminal.Close(); err != nil {
+		t.Fatalf("close PTY terminal: %v", err)
+	}
+	terminalClosed = true
+	if !strings.Contains(visible.String(), "roles.implement.model: legacy-model → gpt-6-luna") {
+		t.Fatalf("PTY output = %q, want planned Role model change", visible.String())
+	}
+	if after := projectTreeSnapshot(t, root); !reflect.DeepEqual(after, before) {
+		t.Fatalf("project tree changed after PTY dry-run:\nbefore: %#v\nafter: %#v", before, after)
+	}
+}
+
+func TestInitDryRunFullyInitializedProjectReportsNoChanges(t *testing.T) {
+	root := t.TempDir()
+	sylHome := t.TempDir()
+	setup := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
+	var setupOutput, setupError strings.Builder
+	if code := setup.Run(context.Background(), []string{"init", "--yes"}, &setupOutput, &setupError); code != 0 {
+		t.Fatalf("setup init code = %d, stderr = %q", code, setupError.String())
+	}
+	app := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"init", "--yes", "--dry-run"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("dry-run code = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Project is already initialized; no changes needed.") {
+		t.Fatalf("stdout = %q, want already-initialized message", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "roles.") || strings.Contains(stdout.String(), "update .syl/config.toml") {
+		t.Fatalf("stdout = %q, want no planned changes", stdout.String())
+	}
+}
+
+func TestInitDryRunShowsOnlyChangedConfigKeys(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		model     string
+		wantLine  string
+		wantNoKey bool
+	}{
+		{name: "one changed key", model: "legacy-model", wantLine: "roles.implement.model: legacy-model → gpt-6-luna"},
+		{name: "matching config", model: config.RecommendedRoles().Implement.Model, wantNoKey: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			projectConfig := config.DefaultConfig()
+			projectConfig.Roles.Implement.Model = test.model
+			if _, err := config.Write(root, projectConfig, config.NoOverwrite); err != nil {
+				t.Fatal(err)
+			}
+			before := projectTreeSnapshot(t, root)
+			sylHome := t.TempDir()
+			app := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
+			var stdout, stderr strings.Builder
+
+			if code := app.Run(context.Background(), []string{"init", "--yes", "--dry-run"}, &stdout, &stderr); code != 0 {
+				t.Fatalf("Run() code = %d, want 0; stderr = %q", code, stderr.String())
+			}
+			if test.wantNoKey {
+				if strings.Contains(stdout.String(), "roles.") {
+					t.Fatalf("stdout = %q, want no config key lines", stdout.String())
+				}
+			} else if strings.Count(stdout.String(), "roles.") != 1 || !strings.Contains(stdout.String(), test.wantLine) {
+				t.Fatalf("stdout = %q, want exactly %q", stdout.String(), test.wantLine)
+			}
+			if after := projectTreeSnapshot(t, root); !reflect.DeepEqual(after, before) {
+				t.Fatalf("project tree changed after dry-run:\nbefore: %#v\nafter: %#v", before, after)
+			}
+			if _, err := os.Stat(filepath.Join(sylHome, "projects.json")); !os.IsNotExist(err) {
+				t.Fatalf("registry stat error = %v, want no project registry", err)
+			}
+		})
 	}
 }
 

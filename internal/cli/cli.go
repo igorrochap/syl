@@ -702,19 +702,22 @@ func (a *App) planCommand() *cobra.Command {
 }
 
 func (a *App) initCommand() *cobra.Command {
-	var yes bool
+	var yes, dryRun bool
 	var issues, reviews, skills string
 	command := &cobra.Command{
 		Use:   "init",
 		Short: "scaffold a project for the syl workflow",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			options, err := parseInitOptions(cmd, yes, issues, reviews, skills)
+			options, err := parseInitOptions(cmd, yes, dryRun, issues, reviews, skills)
 			if err != nil {
 				return err
 			}
 			if err := initializer.RunWithOptions(a.originRoot, cmd.InOrStdin(), cmd.OutOrStdout(), options); err != nil {
 				return err
+			}
+			if options.DryRun {
+				return nil
 			}
 			if _, err := a.loadProjectConfig(cmd.Context(), cmd.ErrOrStderr()); err != nil {
 				return err
@@ -723,19 +726,20 @@ func (a *App) initCommand() *cobra.Command {
 		},
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "accept defaults and apply changes without prompts")
+	command.Flags().BoolVar(&dryRun, "dry-run", false, "show planned changes without writing files")
 	command.Flags().StringVar(&issues, "issues", "", "issues tracker for non-interactive init (github, local, gitlab)")
 	command.Flags().StringVar(&reviews, "reviews", "", "review log for non-interactive init (github, local, gitlab)")
 	command.Flags().StringVar(&skills, "skills", "", "comma-separated optional skills for non-interactive init")
 	return command
 }
 
-func parseInitOptions(cmd *cobra.Command, yes bool, issues, reviews, skills string) (initializer.Options, error) {
+func parseInitOptions(cmd *cobra.Command, yes, dryRun bool, issues, reviews, skills string) (initializer.Options, error) {
 	for _, name := range []string{"issues", "reviews", "skills"} {
 		if cmd.Flags().Changed(name) && !yes {
 			return initializer.Options{}, fmt.Errorf("--%s requires --yes", name)
 		}
 	}
-	options := initializer.Options{Yes: yes}
+	options := initializer.Options{Yes: yes, DryRun: dryRun}
 	if cmd.Flags().Changed("issues") {
 		options.Issues = &issues
 	}
