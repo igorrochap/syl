@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -579,6 +580,42 @@ func TestReviewWithGitHubReviewLogPostsFencedVerdictWithoutClosingIssue(t *testi
 	}
 	if github.hasCall("issue close 42") || github.hasCall("issue edit 42 --state closed") {
 		t.Fatalf("GitHub calls = %#v, want no close operation", github.calls)
+	}
+}
+
+func TestReviewWithLocalIssuesAndGitHubReviewLogIsRejectedBeforeReview(t *testing.T) {
+	harness := &scriptedHarness{first: []harness.Event{
+		{Type: harness.EventSession, SessionID: "local-issues-github-review"},
+		{Type: harness.EventAssistantText, Text: approveVerdictText},
+	}}
+	fixture := newReviewFixture(t, harness)
+	configureLocalIssues(t, fixture.root)
+	configureGitHubReviewLog(t, fixture.root)
+	ticketPath := filepath.Join(fixture.root, ".scratch", "feature-review-routing", "issues", "42-ticket.md")
+	writeReviewTicket(t, fixture.root, "feature-review-routing", "42", "Review routing", "Keep issue and review backends independent.")
+	before, err := os.ReadFile(ticketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	github := &reviewGitHubRunner{}
+	fixture.app.deps.GH = fixedGH(github)
+
+	code := fixture.app.Run(context.Background(), []string{"review", "42"}, &fixture.stdout, &fixture.stderr)
+	if code == 0 || !strings.Contains(fixture.stderr.String(), "must match Issues Tracker") {
+		t.Fatalf("review code = %d, stderr = %q, want mismatched Tracker rejection", code, fixture.stderr.String())
+	}
+	if harness.runRequest.Prompt != "" {
+		t.Fatalf("reviewer prompt = %q, want no reviewer run", harness.runRequest.Prompt)
+	}
+	if len(github.calls) != 0 {
+		t.Fatalf("GitHub calls = %#v, want no review comment", github.calls)
+	}
+	after, err := os.ReadFile(ticketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Fatalf("local issue changed during remote review logging:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }
 

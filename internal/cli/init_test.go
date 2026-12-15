@@ -3,11 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/initializer"
+	vendoredskills "github.com/igorrochap/syl/skills"
 )
 
 const defaultInitPromptCount = 16
@@ -66,8 +70,13 @@ func TestInitBlankDirectoryScaffoldsProject(t *testing.T) {
 	if lock.Version != 1 || lock.Skills["close-issue"] == "" || lock.Skills["go-style"] == "" {
 		t.Fatalf("skills lock = %#v, want hashes for installed core and optional skills", lock)
 	}
-	if _, ok := lock.Skills["prototype"]; ok {
-		t.Fatal("skills lock contains an uninstalled optional skill")
+	for _, skill := range optionalInitSkills(t) {
+		if skill == "go-style" {
+			continue
+		}
+		if _, ok := lock.Skills[skill]; ok {
+			t.Errorf("skills lock contains unselected optional skill %q", skill)
+		}
 	}
 
 	assertSymlink(t, filepath.Join(root, ".claude"), ".agents")
@@ -124,6 +133,236 @@ func TestInitBlankDirectoryScaffoldsProject(t *testing.T) {
 		if !strings.Contains(string(generated), expected) {
 			t.Fatalf("generated config = %q, want %q", generated, expected)
 		}
+	}
+}
+
+func TestInitYesUsesDefaultsWithoutReadingInput(t *testing.T) {
+	root := t.TempDir()
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"init", "--yes"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("Run() code = %d, stderr = %q", code, stderr.String())
+	}
+	assertFileExists(t, filepath.Join(root, "AGENTS.md"))
+	assertFileExists(t, filepath.Join(root, "scripts", "quality.sh"))
+	assertSymlink(t, filepath.Join(root, ".claude"), ".agents")
+	assertSymlink(t, filepath.Join(root, "CLAUDE.md"), "AGENTS.md")
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "go-style", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("optional go-style skill exists, want no optional skills; err = %v", err)
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if got.Tracker.Issues != config.TrackerGitHub || got.Tracker.Reviews != config.TrackerLocal || got.Roles != config.RecommendedRoles() {
+		t.Fatalf("config defaults = %#v, want recommended roles and github/local trackers", got)
+	}
+	if !strings.Contains(stdout.String(), "Initialized project") {
+		t.Fatalf("stdout = %q, want initialized message", stdout.String())
+	}
+
+	wizardRoot := t.TempDir()
+	wizard := New(wizardRoot, wizardRoot, testSylHome(t, t.TempDir()), Dependencies{Input: defaultInitInput()})
+	var wizardOutput, wizardError strings.Builder
+	if code := wizard.Run(context.Background(), []string{"init"}, &wizardOutput, &wizardError); code != 0 {
+		t.Fatalf("wizard Run() code = %d, stderr = %q", code, wizardError.String())
+	}
+	if got, want := projectTreeSnapshot(t, root), projectTreeSnapshot(t, wizardRoot); !reflect.DeepEqual(got, want) {
+		t.Fatalf("--yes project tree differs from wizard defaults:\n--yes: %#v\nwizard: %#v", got, want)
+	}
+}
+
+func projectTreeSnapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	snapshot := make(map[string]string)
+	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path != root {
+			relative, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				target, err := os.Readlink(path)
+				if err != nil {
+					return err
+				}
+				snapshot[relative] = "symlink:" + target
+				return nil
+			}
+			if entry.IsDir() {
+				snapshot[relative] = "directory"
+				return nil
+			}
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			snapshot[relative] = fmt.Sprintf("%#o:%s", info.Mode().Perm(), contents)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
+func optionalInitSkills(t *testing.T) []string {
+	t.Helper()
+	contents, err := fs.ReadFile(vendoredskills.Assets, "manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Skills []struct {
+			Name           string `json:"name"`
+			Classification string `json:"classification"`
+		} `json:"skills"`
+	}
+	if err := json.Unmarshal(contents, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	var optional []string
+	for _, skill := range manifest.Skills {
+		if skill.Classification == "optional" {
+			optional = append(optional, skill.Name)
+		}
+	}
+	return optional
+}
+
+func TestInitYesTrackerAndSkillOverrides(t *testing.T) {
+	root := t.TempDir()
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
+	var stdout, stderr strings.Builder
+	args := []string{"init", "--yes", "--issues", "local", "--reviews", "github", "--skills", "go-style, go-style"}
+	if code := app.Run(context.Background(), args, &stdout, &stderr); code != 0 {
+		t.Fatalf("Run() code = %d, stderr = %q", code, stderr.String())
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if got.Tracker.Issues != config.TrackerLocal || got.Tracker.Reviews != config.TrackerGitHub {
+		t.Fatalf("tracker = %#v, want local/github", got.Tracker)
+	}
+	assertFileExists(t, filepath.Join(root, ".agents", "skills", "go-style", "SKILL.md"))
+	for _, skill := range optionalInitSkills(t) {
+		if skill == "go-style" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, ".agents", "skills", skill, "SKILL.md")); !os.IsNotExist(err) {
+			t.Errorf("unselected optional skill %q exists; err = %v", skill, err)
+		}
+	}
+}
+
+func TestInitYesRejectsUnknownOverridesBeforeWriting(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		args       []string
+		wantError  string
+		wantValues []string
+	}{
+		{name: "tracker", args: []string{"init", "--yes", "--issues", "jira"}, wantError: "jira", wantValues: []string{"github", "local", "gitlab"}},
+		{name: "optional skill", args: []string{"init", "--yes", "--skills", "does-not-exist"}, wantError: "does-not-exist", wantValues: []string{"go-style"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
+			var stdout, stderr strings.Builder
+			if code := app.Run(context.Background(), test.args, &stdout, &stderr); code == 0 {
+				t.Fatalf("Run() code = 0, want failure; stdout = %q", stdout.String())
+			}
+			for _, value := range append([]string{test.wantError}, test.wantValues...) {
+				if !strings.Contains(stderr.String(), value) {
+					t.Errorf("stderr = %q, want %q", stderr.String(), value)
+				}
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("root entries = %#v, want no files", entries)
+			}
+		})
+	}
+}
+
+func TestInitYesOverwritesExistingConfig(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".syl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.Path(root), []byte("old config\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"init", "--yes"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("Run() code = %d, stderr = %q", code, stderr.String())
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if got.Tracker.Issues != config.TrackerGitHub || got.Tracker.Reviews != config.TrackerLocal {
+		t.Fatalf("tracker = %#v, want github/local defaults", got.Tracker)
+	}
+}
+
+func TestInitYesReplacesExistingClaudeSymlink(t *testing.T) {
+	root := t.TempDir()
+	linkPath := filepath.Join(root, ".claude")
+	if err := os.Symlink("old-target", linkPath); err != nil {
+		t.Fatal(err)
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"init", "--yes"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("Run() code = %d, stderr = %q", code, stderr.String())
+	}
+	assertSymlink(t, linkPath, ".agents")
+	if !strings.Contains(stdout.String(), "replace .claude symlink with symlink to .agents") {
+		t.Fatalf("stdout = %q, want planned symlink replacement", stdout.String())
+	}
+}
+
+func TestInitOverrideRequiresYes(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+	}{
+		{name: "issues", args: []string{"init", "--issues", "local"}},
+		{name: "reviews", args: []string{"init", "--reviews", "github"}},
+		{name: "skills", args: []string{"init", "--skills", "go-style"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
+			var stdout, stderr strings.Builder
+			if code := app.Run(context.Background(), test.args, &stdout, &stderr); code == 0 {
+				t.Fatalf("Run() code = 0, want failure; stdout = %q", stdout.String())
+			}
+			wantError := "--" + test.name + " requires --yes"
+			if !strings.Contains(stderr.String(), wantError) {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), wantError)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("root entries = %#v, want no files", entries)
+			}
+		})
 	}
 }
 

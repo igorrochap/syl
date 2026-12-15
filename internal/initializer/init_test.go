@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,6 +138,128 @@ func TestRecommendedRoleDefaultsWriteTheSameConfigAsAcceptingEachDefault(t *test
 	}
 }
 
+func TestRunWithOptionsUsesDefaultsWithoutReadingInput(t *testing.T) {
+	root := t.TempDir()
+	var output bytes.Buffer
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true}); err != nil {
+		t.Fatalf("RunWithOptions() error = %v; output = %q", err, output.String())
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if got.Tracker.Issues != config.TrackerGitHub || got.Tracker.Reviews != config.TrackerLocal || got.Roles != config.RecommendedRoles() {
+		t.Fatalf("config defaults = %#v, want recommended roles and github/local trackers", got)
+	}
+	assertOptionalSkillSelection(t, root)
+	if !strings.Contains(output.String(), "Initialized project") {
+		t.Fatalf("output = %q, want initialized message", output.String())
+	}
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true}); err != nil {
+		t.Fatalf("RunWithOptions() on initialized project error = %v", err)
+	}
+	if !strings.Contains(output.String(), "no changes needed") {
+		t.Fatalf("output = %q, want already initialized message", output.String())
+	}
+}
+
+func TestRunWithOptionsAppliesTrackerAndSkillOverrides(t *testing.T) {
+	root := t.TempDir()
+	issues := "local"
+	reviews := "github"
+	options := Options{
+		Yes: true, Issues: &issues, Reviews: &reviews,
+		Skills: []string{"go-style"},
+	}
+	if err := RunWithOptions(root, strings.NewReader(""), &bytes.Buffer{}, options); err != nil {
+		t.Fatalf("RunWithOptions() error = %v", err)
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if got.Tracker.Issues != config.TrackerLocal || got.Tracker.Reviews != config.TrackerGitHub {
+		t.Fatalf("tracker = %#v, want local/github", got.Tracker)
+	}
+	assertOptionalSkillSelection(t, root, "go-style")
+}
+
+func assertOptionalSkillSelection(t *testing.T, root string, selected ...string) {
+	t.Helper()
+	manifest, err := readSkillManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range optionalSkillNames(manifest) {
+		selectedSkill := slices.Contains(selected, name)
+		_, err := os.Stat(filepath.Join(root, ".agents", "skills", name, "SKILL.md"))
+		if selectedSkill && err != nil {
+			t.Errorf("selected optional skill %q missing: %v", name, err)
+		}
+		if !selectedSkill && !os.IsNotExist(err) {
+			t.Errorf("unselected optional skill %q exists; err = %v", name, err)
+		}
+	}
+}
+
+func TestRunWithOptionsRejectsUnknownValuesBeforeWriting(t *testing.T) {
+	unknownTracker := "jira"
+	for _, test := range []struct {
+		name    string
+		options Options
+		want    []string
+	}{
+		{name: "issues tracker", options: Options{Yes: true, Issues: &unknownTracker}, want: []string{"jira", "github", "local", "gitlab"}},
+		{name: "reviews tracker", options: Options{Yes: true, Reviews: &unknownTracker}, want: []string{"jira", "github", "local", "gitlab"}},
+		{name: "optional skill", options: Options{Yes: true, Skills: []string{"does-not-exist"}}, want: []string{"does-not-exist", "go-style"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			var output bytes.Buffer
+			err := RunWithOptions(root, strings.NewReader(""), &output, test.options)
+			if err == nil {
+				t.Fatal("RunWithOptions() error = nil, want invalid option error")
+			}
+			for _, value := range test.want {
+				if !strings.Contains(err.Error(), value) {
+					t.Errorf("error = %q, want %q", err, value)
+				}
+			}
+			entries, readErr := os.ReadDir(root)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("project entries = %#v, want no files", entries)
+			}
+		})
+	}
+}
+
+func TestRunWithOptionsOverwritesConfigWithoutConfirmation(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".syl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.Path(root), []byte("old config\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true}); err != nil {
+		t.Fatalf("RunWithOptions() error = %v", err)
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if got.Tracker.Issues != config.TrackerGitHub || got.Tracker.Reviews != config.TrackerLocal {
+		t.Fatalf("tracker = %#v, want github/local defaults", got.Tracker)
+	}
+	if !strings.Contains(output.String(), "update .syl/config.toml") || !strings.Contains(output.String(), "Initialized project") {
+		t.Fatalf("output = %q, want overwrite plan and successful initialization", output.String())
+	}
+}
+
 func TestInitCustomizesOnlySelectedRolesThroughTUI(t *testing.T) {
 	manifest := skillManifest{}
 	for _, test := range []struct {
@@ -229,7 +352,7 @@ func TestRunWithGitLabTrackersWritesLoadableConfig(t *testing.T) {
 
 	var output strings.Builder
 	input := strings.NewReader(strings.Join(answers, "\n") + "\n")
-	if err := Run(root, input, &output); err != nil {
+	if err := RunWithOptions(root, input, &output, Options{}); err != nil {
 		t.Fatalf("Run() error = %v; output = %q", err, output.String())
 	}
 
@@ -266,7 +389,7 @@ func TestInitInstallsVerifySkillAndPreservesProjectRecipe(t *testing.T) {
 		answers = append(answers, "")
 	}
 	var output strings.Builder
-	if err := Run(root, strings.NewReader(strings.Join(answers, "\n")+"\n"), &output); err != nil {
+	if err := RunWithOptions(root, strings.NewReader(strings.Join(answers, "\n")+"\n"), &output, Options{}); err != nil {
 		t.Fatalf("Run() error = %v; output = %q", err, output.String())
 	}
 
@@ -300,7 +423,7 @@ func runInitForRoleSelection(t *testing.T, manifest skillManifest, selection str
 	}
 	root := t.TempDir()
 	var output strings.Builder
-	if err := Run(root, strings.NewReader(strings.Join(answers, "\n")+"\n"), &output); err != nil {
+	if err := RunWithOptions(root, strings.NewReader(strings.Join(answers, "\n")+"\n"), &output, Options{}); err != nil {
 		t.Fatalf("Run(%s) error = %v; output = %q", selection, err, output.String())
 	}
 	contents, err := os.ReadFile(config.Path(root))
