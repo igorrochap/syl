@@ -161,7 +161,7 @@ func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manife
 	if err != nil {
 		return initPlan{}, false, err
 	}
-	confirmed := options.DryRun || !plan.requiresConfirmation || answers["confirmation"].Value == "yes"
+	confirmed := !plan.requiresConfirmation || answers["confirmation"].Value == "yes"
 	return plan, confirmed, nil
 }
 

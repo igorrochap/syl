@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -274,18 +273,60 @@ func TestInitDryRunWizardConfirmationWithPTY(t *testing.T) {
 	}
 	app := New(root, root, testSylHome(t, sylHome), Dependencies{Input: terminal})
 	var stderr strings.Builder
-	var terminalOutput bytes.Buffer
-	outputDone := make(chan error, 1)
+	terminalOutput := make(chan []byte, 8)
+	terminalReadError := make(chan error, 1)
 	go func() {
-		_, err := io.Copy(&terminalOutput, master)
-		outputDone <- err
+		buffer := make([]byte, 4096)
+		for {
+			count, err := master.Read(buffer)
+			if count > 0 {
+				terminalOutput <- append([]byte(nil), buffer[:count]...)
+			}
+			if err != nil {
+				terminalReadError <- err
+				return
+			}
+		}
 	}()
+	var visible bytes.Buffer
+	readUntil := func(markers ...string) (string, error) {
+		timeout := time.NewTimer(10 * time.Second)
+		defer timeout.Stop()
+		for {
+			for _, marker := range markers {
+				if strings.Contains(visible.String(), marker) {
+					return marker, nil
+				}
+			}
+			select {
+			case chunk := <-terminalOutput:
+				_, _ = visible.Write(chunk)
+			case err := <-terminalReadError:
+				return "", err
+			case <-timeout.C:
+				return "", fmt.Errorf("timed out waiting for %q", markers)
+			}
+		}
+	}
 	commandDone := make(chan int, 1)
 	go func() {
 		commandDone <- app.Run(context.Background(), []string{"init", "--dry-run"}, terminal, &stderr)
 	}()
-	if _, err := master.Write([]byte(strings.Repeat("\n", 40))); err != nil {
-		t.Fatalf("write wizard answers: %v", err)
+	for step := 1; step <= 4; step++ {
+		marker := fmt.Sprintf("Step %d of 4:", step)
+		if _, err := readUntil(marker); err != nil {
+			t.Fatalf("wait for wizard prompt %d: %v; output = %q", step, err, visible.String())
+		}
+		if _, err := master.Write([]byte{'\r'}); err != nil {
+			t.Fatalf("answer wizard prompt %d: %v", step, err)
+		}
+	}
+	marker, err := readUntil("Apply these changes?", "roles.implement.model: legacy-model → gpt-6-luna")
+	if err != nil {
+		t.Fatalf("wait for finalizer result: %v; output = %q", err, visible.String())
+	}
+	if marker == "Apply these changes?" {
+		t.Fatalf("PTY output = %q, want no confirmation prompt", visible.String())
 	}
 	select {
 	case code := <-commandDone:
@@ -299,13 +340,8 @@ func TestInitDryRunWizardConfirmationWithPTY(t *testing.T) {
 		t.Fatalf("close PTY terminal: %v", err)
 	}
 	terminalClosed = true
-	<-outputDone
-	visible := terminalOutput.String()
-	if strings.Contains(visible, "Apply these changes?") {
-		t.Fatalf("PTY output = %q, want no confirmation prompt", visible)
-	}
-	if !strings.Contains(visible, "roles.implement.model: legacy-model → gpt-6-luna") {
-		t.Fatalf("PTY output = %q, want planned Role model change", visible)
+	if !strings.Contains(visible.String(), "roles.implement.model: legacy-model → gpt-6-luna") {
+		t.Fatalf("PTY output = %q, want planned Role model change", visible.String())
 	}
 	if after := projectTreeSnapshot(t, root); !reflect.DeepEqual(after, before) {
 		t.Fatalf("project tree changed after PTY dry-run:\nbefore: %#v\nafter: %#v", before, after)
