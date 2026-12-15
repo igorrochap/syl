@@ -2,9 +2,11 @@ package initializer
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -17,6 +19,14 @@ import (
 )
 
 var updateInitializerGolden = flag.Bool("update-initializer-golden", false, "rewrite initializer golden files")
+
+func failingProbe(string) ProbeResults {
+	return ProbeResults{
+		HarnessUnavailable: map[string]string{"claude": "not found on PATH", "codex": "not found on PATH", "opencode": "not found on PATH"},
+		TrackerUnavailable: map[string]string{"github": "gh not found on PATH", "gitlab": "glab not found on PATH"},
+		RemoteChecked:      true,
+	}
+}
 
 func TestInitPromptSpecsOfferGitLabForIssues(t *testing.T) {
 	spec := initPromptSpec(t, skillManifest{}, "tracker.issues")
@@ -54,7 +64,7 @@ func TestRunWithOptionsDryRunPreviewsExistingConfigChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true}); err != nil {
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true, Probe: failingProbe}); err != nil {
 		t.Fatalf("RunWithOptions() error = %v", err)
 	}
 	for _, change := range []string{
@@ -82,7 +92,7 @@ func TestRunWithOptionsDryRunShowsConfigRewriteWhenKeysMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true}); err != nil {
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true, Probe: failingProbe}); err != nil {
 		t.Fatalf("RunWithOptions() error = %v", err)
 	}
 	if !strings.Contains(output.String(), "update .syl/config.toml") {
@@ -90,6 +100,9 @@ func TestRunWithOptionsDryRunShowsConfigRewriteWhenKeysMatch(t *testing.T) {
 	}
 	if strings.Contains(output.String(), "roles.") {
 		t.Fatalf("output = %q, want no config key differences", output.String())
+	}
+	if strings.Contains(output.String(), "Pre-flight warnings:") {
+		t.Fatalf("dry-run output = %q, want no pre-flight summary", output.String())
 	}
 }
 
@@ -146,11 +159,14 @@ func TestRunWithOptionsDryRunFullyInitializedProject(t *testing.T) {
 		t.Fatalf("initial RunWithOptions() error = %v", err)
 	}
 	var output bytes.Buffer
-	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true}); err != nil {
+	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true, DryRun: true, Probe: failingProbe}); err != nil {
 		t.Fatalf("dry-run RunWithOptions() error = %v", err)
 	}
 	if !strings.Contains(output.String(), "Project is already initialized; no changes needed.") {
 		t.Fatalf("output = %q, want already-initialized message", output.String())
+	}
+	if strings.Contains(output.String(), "Pre-flight warnings:") {
+		t.Fatalf("already-initialized output = %q, want no pre-flight summary", output.String())
 	}
 }
 
@@ -192,8 +208,298 @@ func TestInitPromptSpecsOfferGitLabForReviews(t *testing.T) {
 	}
 }
 
+func TestInitPreflightAnnotatesChoicesAndMovesUnavailableDefaults(t *testing.T) {
+	probes := ProbeResults{
+		HarnessUnavailable: map[string]string{"codex": "not found on PATH"},
+		TrackerUnavailable: map[string]string{"github": "not authenticated"},
+		GitRepository:      true,
+		OriginRemote:       true,
+	}
+	harness := promptSpecFrom(t, initPromptSpecs(skillManifest{}, probes), "implement.harness")
+	if harness.DefaultValue != "claude" {
+		t.Fatalf("implement harness default = %q, want available claude", harness.DefaultValue)
+	}
+	if harness.OptionLabels["codex"] != "codex  (not found on PATH)" || harness.OptionLabels["claude"] != "" {
+		t.Fatalf("harness labels = %#v, want only codex annotated", harness.OptionLabels)
+	}
+	tracker := trackerPromptSpec("tracker.issues", "Issues tracker", config.TrackerGitHub, probes)
+	if tracker.DefaultValue != "local" || tracker.OptionLabels["github"] != "github  (not authenticated)" {
+		t.Fatalf("tracker spec = %#v, want github annotated and local default", tracker)
+	}
+}
+
+func TestInitPreflightRepeatsNoteAfterAcceptingAnnotatedChoiceAndWritesConfig(t *testing.T) {
+	root := t.TempDir()
+	manifest := skillManifest{}
+	probes := ProbeResults{
+		HarnessUnavailable: map[string]string{"codex": "not found on PATH"},
+		TrackerUnavailable: map[string]string{"github": "not authenticated"},
+		GitRepository:      true,
+		OriginRemote:       true,
+	}
+	var views []tui.PromptView
+	renderer := func(view tui.PromptView) string {
+		views = append(views, view)
+		return ""
+	}
+	finalizer := func(answers map[string]tui.Answer) (tui.PromptSpec, bool, error) {
+		projectConfig, _, err := configFromAnswers(answers)
+		if err != nil {
+			return tui.PromptSpec{}, false, err
+		}
+		_, err = config.Write(root, projectConfig, config.NoOverwrite)
+		return tui.PromptSpec{}, false, err
+	}
+	input := strings.NewReader("github\n\nimplement\ncodex\n\n\n")
+	answers, err := tui.RunWithRenderer(input, &bytes.Buffer{}, initPromptSpecs(manifest, probes), finalizer, renderer)
+	if err != nil {
+		t.Fatalf("RunWithRenderer() error = %v", err)
+	}
+	if answers["tracker.issues"].Value != "github" || answers["implement.harness"].Value != "codex" {
+		t.Fatalf("selected values = %#v, want github tracker and codex harness", answers)
+	}
+	var claudeDefault, codexAnnotated, repeatedTrackerNote, repeatedHarnessNote bool
+	for _, view := range views {
+		if view.Label == "implement harness" {
+			for _, option := range view.Options {
+				if option.Label == "claude" && option.Cursor {
+					claudeDefault = true
+				}
+				if option.Label == "codex  (not found on PATH)" {
+					codexAnnotated = true
+				}
+			}
+		}
+		if view.Label == "Review log" && view.Message == "not authenticated" {
+			repeatedTrackerNote = true
+		}
+		if view.Label == "implement model" && view.Message == "not found on PATH" {
+			repeatedHarnessNote = true
+		}
+	}
+	if !claudeDefault || !codexAnnotated || !repeatedTrackerNote || !repeatedHarnessNote {
+		t.Fatalf("prompt views = %#v, want defaults, annotated choices, and repeated Tracker and Harness notes", views)
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if got.Tracker.Issues != config.TrackerGitHub || got.Roles.Implement.Harness != config.HarnessCodex {
+		t.Fatalf("written config = %#v, want selected github/codex values", got)
+	}
+}
+
+func TestRunWithOptionsProbesOnceAndInitializesWizardWhenEveryProbeFails(t *testing.T) {
+	root := t.TempDir()
+	probes := ProbeResults{
+		HarnessUnavailable: map[string]string{"claude": "not found on PATH", "codex": "not found on PATH", "opencode": "not found on PATH"},
+		TrackerUnavailable: map[string]string{"github": "not authenticated", "gitlab": "not authenticated"},
+		RemoteChecked:      true,
+	}
+	probeCount := 0
+	var output bytes.Buffer
+	manifest, err := readSkillManifest()
+	if err != nil {
+		t.Fatalf("readSkillManifest() error = %v", err)
+	}
+	answers := make([]string, 0)
+	for _, spec := range initPromptSpecs(manifest, probes) {
+		if spec.Key == "roles" {
+			answers = append(answers, "implement")
+			continue
+		}
+		answers = append(answers, "")
+	}
+	if err := RunWithOptions(root, strings.NewReader(strings.Join(answers, "\n")+"\n"), &output, Options{Probe: func(string) ProbeResults {
+		probeCount++
+		return probes
+	}}); err != nil {
+		t.Fatalf("RunWithOptions() error = %v", err)
+	}
+	if probeCount != 1 {
+		t.Fatalf("probe calls = %d, want one", probeCount)
+	}
+	if _, err := os.Stat(config.Path(root)); err != nil {
+		t.Fatalf("config was not written: %v", err)
+	}
+	if !strings.Contains(output.String(), "Pre-flight warnings:") || !strings.Contains(output.String(), "codex: not found on PATH") {
+		t.Fatalf("output = %q, want pre-flight warning summary", output.String())
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if got.Roles.Implement.Harness != config.HarnessCodex {
+		t.Fatalf("implement harness = %q, want built-in codex default when all fail", got.Roles.Implement.Harness)
+	}
+}
+
+func TestProbeEnvironmentMapsAuthAndMissingOriginFailures(t *testing.T) {
+	root := t.TempDir()
+	path := probeCommandDirectory(t)
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("LookPath(git) error = %v", err)
+	}
+	if err := os.Symlink(gitPath, filepath.Join(path, "git")); err != nil {
+		t.Fatalf("symlink git: %v", err)
+	}
+	if err := exec.Command(gitPath, "-C", root, "init", "--quiet").Run(); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	t.Setenv("PATH", path)
+
+	probes := ProbeEnvironment(root)
+	if !probes.GitRepository || probes.OriginRemote {
+		t.Fatalf("git probe = %#v, want repository without origin", probes)
+	}
+	if probes.HarnessUnavailable["codex"] != "not found on PATH" {
+		t.Fatalf("codex probe = %q, want missing PATH note", probes.HarnessUnavailable["codex"])
+	}
+	if probes.TrackerUnavailable["github"] != "not authenticated" || probes.TrackerUnavailable["gitlab"] != "" {
+		t.Fatalf("tracker CLI probes = %#v, want only GitHub unauthenticated", probes.TrackerUnavailable)
+	}
+	notes := trackerUnavailableNotes(probes)
+	if !strings.Contains(notes["github"], "not authenticated") || !strings.Contains(notes["github"], "no origin remote") || !strings.Contains(notes["gitlab"], "no origin remote") {
+		t.Fatalf("tracker notes = %#v, want auth and missing-origin notes", notes)
+	}
+	var summary strings.Builder
+	appendPreflightSummary(&summary, probes)
+	if !strings.Contains(summary.String(), "origin: no origin remote") {
+		t.Fatalf("summary = %q, want missing-origin warning", summary.String())
+	}
+	if err := exec.Command(gitPath, "-C", root, "remote", "add", "origin", "https://example.invalid/project.git").Run(); err != nil {
+		t.Fatalf("git remote add: %v", err)
+	}
+	probes = ProbeEnvironment(root)
+	if !probes.OriginRemote || strings.Contains(trackerUnavailableNotes(probes)["gitlab"], "no origin remote") {
+		t.Fatalf("origin probe = %#v, want origin available", probes)
+	}
+	summary.Reset()
+	appendPreflightSummary(&summary, probes)
+	if strings.Contains(summary.String(), "origin: no origin remote") {
+		t.Fatalf("summary with origin = %q, want no missing-origin warning", summary.String())
+	}
+}
+
+func TestProbeEnvironmentKeepsCLIWarningsWithNoGitHint(t *testing.T) {
+	path := probeCommandDirectory(t)
+	t.Setenv("PATH", path)
+	root := t.TempDir()
+	probes := ProbeEnvironment(root)
+	if probes.GitRepository {
+		t.Fatal("GitRepository = true, want no repository")
+	}
+	githubNote := trackerUnavailableNotes(probes)["github"]
+	if !strings.Contains(githubNote, "not authenticated") || !strings.Contains(githubNote, noGitPlanHint) {
+		t.Fatalf("github note = %q, want auth failure and no-git hint", githubNote)
+	}
+	var summary strings.Builder
+	appendPreflightSummary(&summary, probes)
+	if !strings.Contains(summary.String(), "github: not authenticated") || strings.Contains(summary.String(), "no git repo") {
+		t.Fatalf("summary = %q, want CLI warning without no-Git warning", summary.String())
+	}
+	if err := os.Remove(filepath.Join(path, "gh")); err != nil {
+		t.Fatalf("remove gh stub: %v", err)
+	}
+	probes = ProbeEnvironment(root)
+	githubNote = trackerUnavailableNotes(probes)["github"]
+	if !strings.Contains(githubNote, "gh not found on PATH") || !strings.Contains(githubNote, noGitPlanHint) {
+		t.Fatalf("github note = %q, want missing CLI and no-git hint", githubNote)
+	}
+	summary.Reset()
+	appendPreflightSummary(&summary, probes)
+	if !strings.Contains(summary.String(), "github: gh not found on PATH") {
+		t.Fatalf("summary = %q, want missing CLI warning", summary.String())
+	}
+}
+
+func TestTrackerAuthNoteDistinguishesTimeout(t *testing.T) {
+	if got := trackerAuthNote(context.DeadlineExceeded); got != "auth status timed out" {
+		t.Fatalf("trackerAuthNote(timeout) = %q, want timeout note", got)
+	}
+	if got := trackerAuthNote(nil); got != "not authenticated" {
+		t.Fatalf("trackerAuthNote(auth failure) = %q, want authentication note", got)
+	}
+}
+
+func TestFinishInitPlanOmitsPreflightWarningsWithoutInitialization(t *testing.T) {
+	probes := ProbeResults{
+		HarnessUnavailable: map[string]string{"codex": "not found on PATH"},
+		TrackerUnavailable: map[string]string{"github": "not authenticated"},
+	}
+	tests := []struct {
+		name      string
+		plan      initPlan
+		confirmed bool
+		dryRun    bool
+	}{
+		{name: "dry run", plan: initPlan{root: t.TempDir(), changes: []string{"write config"}}, confirmed: true, dryRun: true},
+		{name: "already initialized", plan: initPlan{}},
+		{name: "confirmation declined", plan: initPlan{changes: []string{"replace config"}, requiresConfirmation: true}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var output strings.Builder
+			if err := finishInitPlan(&output, test.plan, test.confirmed, test.dryRun, probes); err != nil {
+				t.Fatalf("finishInitPlan() error = %v", err)
+			}
+			if strings.Contains(output.String(), "Pre-flight warnings:") {
+				t.Fatalf("output = %q, want no pre-flight summary", output.String())
+			}
+		})
+	}
+}
+
+func probeCommandDirectory(t *testing.T) string {
+	t.Helper()
+	path := t.TempDir()
+	commands := map[string]string{"gh": "exit 1", "glab": "exit 0"}
+	for name, body := range commands {
+		commandPath := filepath.Join(path, name)
+		if err := os.WriteFile(commandPath, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatalf("write %s stub: %v", name, err)
+		}
+	}
+	return path
+}
+
+func TestInitWithoutGitShowsPlanningHintAndCompletes(t *testing.T) {
+	root := t.TempDir()
+	manifest, err := readSkillManifest()
+	if err != nil {
+		t.Fatalf("readSkillManifest() error = %v", err)
+	}
+	answers := make([]string, len(initPromptSpecs(manifest, ProbeResults{})))
+	const hint = noGitPlanHint
+	probes := ProbeResults{
+		HarnessUnavailable: map[string]string{},
+		TrackerUnavailable: map[string]string{},
+		RemoteChecked:      true,
+	}
+	specs := initPromptSpecs(manifest, probes)
+	for _, key := range []string{"tracker.issues", "tracker.reviews"} {
+		spec := promptSpecFrom(t, specs, key)
+		if !strings.Contains(spec.OptionLabels["github"], hint) || !strings.Contains(spec.OptionLabels["gitlab"], hint) {
+			t.Fatalf("%s labels = %#v, want no-git hint", key, spec.OptionLabels)
+		}
+	}
+	var output bytes.Buffer
+	input := strings.NewReader(strings.Join(answers, "\n") + "\n")
+	if err := RunWithOptions(root, input, &output, Options{Probe: func(string) ProbeResults { return probes }}); err != nil {
+		t.Fatalf("RunWithOptions() error = %v; output = %q", err, output.String())
+	}
+	got, err := config.Load(root)
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if got.Tracker.Issues != config.TrackerLocal || got.Tracker.Reviews != config.TrackerLocal {
+		t.Fatalf("tracker config = %#v, want local/local defaults", got.Tracker)
+	}
+}
+
 func TestInitPromptSpecsRoleMultiSelectSkipsUncheckedRoles(t *testing.T) {
-	specs := initPromptSpecs(skillManifest{})
+	specs := initPromptSpecs(skillManifest{}, ProbeResults{})
 	if len(specs) != 15 {
 		t.Fatalf("prompt count without optional skills = %d, want 15", len(specs))
 	}
@@ -447,7 +753,7 @@ func TestInitCustomizesOnlySelectedRolesThroughTUI(t *testing.T) {
 				return ""
 			}
 			input := initTUIInput(t, test.selected)
-			if _, err := tui.RunWithRenderer(strings.NewReader(input), &bytes.Buffer{}, initPromptSpecs(manifest), finalizer, renderer); err != nil {
+			if _, err := tui.RunWithRenderer(strings.NewReader(input), &bytes.Buffer{}, initPromptSpecs(manifest, ProbeResults{}), finalizer, renderer); err != nil {
 				t.Fatalf("RunWithRenderer() error = %v", err)
 			}
 			if !reflect.DeepEqual(labels, test.want) {
@@ -494,8 +800,8 @@ func TestRunWithGitLabTrackersWritesLoadableConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readSkillManifest() error = %v", err)
 	}
-	answers := make([]string, 0, len(initPromptSpecs(manifest)))
-	for _, spec := range initPromptSpecs(manifest) {
+	answers := make([]string, 0, len(initPromptSpecs(manifest, ProbeResults{})))
+	for _, spec := range initPromptSpecs(manifest, ProbeResults{}) {
 		answer := ""
 		if spec.Key == "tracker.issues" || spec.Key == "tracker.reviews" {
 			answer = "gitlab"
@@ -537,8 +843,8 @@ func TestInitInstallsVerifySkillAndPreservesProjectRecipe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readSkillManifest() error = %v", err)
 	}
-	answers := make([]string, 0, len(initPromptSpecs(manifest)))
-	for range initPromptSpecs(manifest) {
+	answers := make([]string, 0, len(initPromptSpecs(manifest, ProbeResults{})))
+	for range initPromptSpecs(manifest, ProbeResults{}) {
 		answers = append(answers, "")
 	}
 	var output strings.Builder
@@ -555,7 +861,12 @@ func TestInitInstallsVerifySkillAndPreservesProjectRecipe(t *testing.T) {
 
 func initPromptSpec(t *testing.T, manifest skillManifest, key string) tui.PromptSpec {
 	t.Helper()
-	for _, spec := range initPromptSpecs(manifest) {
+	return promptSpecFrom(t, initPromptSpecs(manifest, ProbeResults{}), key)
+}
+
+func promptSpecFrom(t *testing.T, specs []tui.PromptSpec, key string) tui.PromptSpec {
+	t.Helper()
+	for _, spec := range specs {
 		if spec.Key == key {
 			return spec
 		}
@@ -566,8 +877,8 @@ func initPromptSpec(t *testing.T, manifest skillManifest, key string) tui.Prompt
 
 func runInitForRoleSelection(t *testing.T, manifest skillManifest, selection string) []byte {
 	t.Helper()
-	answers := make([]string, 0, len(initPromptSpecs(manifest)))
-	for _, spec := range initPromptSpecs(manifest) {
+	answers := make([]string, 0, len(initPromptSpecs(manifest, ProbeResults{})))
+	for _, spec := range initPromptSpecs(manifest, ProbeResults{}) {
 		if spec.Key == "roles" {
 			answers = append(answers, selection)
 			continue

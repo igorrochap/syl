@@ -31,6 +31,7 @@ import (
 
 type Dependencies struct {
 	Input         io.Reader
+	InitProbe     func(string) initializer.ProbeResults
 	Harnesses     func(root string) map[string]harness.Adapter
 	Notifier      orchestration.Notifier
 	GH            func(root string) tracker.GHRunner
@@ -713,6 +714,7 @@ func (a *App) initCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			options.Probe = a.deps.InitProbe
 			if err := initializer.RunWithOptions(a.originRoot, cmd.InOrStdin(), cmd.OutOrStdout(), options); err != nil {
 				return err
 			}

@@ -25,6 +25,38 @@ import (
 
 const defaultInitPromptCount = 16
 
+func TestInitUsesInjectedProbeResultsOnce(t *testing.T) {
+	root := t.TempDir()
+	probeCalls := 0
+	probe := initializer.ProbeResults{
+		HarnessUnavailable: map[string]string{"codex": "not found on PATH"},
+		TrackerUnavailable: map[string]string{"github": "not authenticated"},
+		RemoteChecked:      true,
+		GitRepository:      true,
+		OriginRemote:       true,
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{
+		Input: defaultInitInput(),
+		InitProbe: func(string) initializer.ProbeResults {
+			probeCalls++
+			return probe
+		},
+	})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"init"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("init code = %d, stderr = %q", code, stderr.String())
+	}
+	if probeCalls != 1 {
+		t.Fatalf("probe calls = %d, want one", probeCalls)
+	}
+	if !strings.Contains(stdout.String(), "Pre-flight warnings:") || !strings.Contains(stdout.String(), "github: not authenticated") {
+		t.Fatalf("stdout = %q, want injected warning summary", stdout.String())
+	}
+	if _, err := config.Load(root); err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+}
+
 func defaultInitInput() *strings.Reader {
 	return strings.NewReader(strings.Repeat("\n", defaultInitPromptCount))
 }
@@ -168,8 +200,16 @@ func TestInitYesUsesDefaultsWithoutReadingInput(t *testing.T) {
 	if code := wizard.Run(context.Background(), []string{"init"}, &wizardOutput, &wizardError); code != 0 {
 		t.Fatalf("wizard Run() code = %d, stderr = %q", code, wizardError.String())
 	}
-	if got, want := projectTreeSnapshot(t, root), projectTreeSnapshot(t, wizardRoot); !reflect.DeepEqual(got, want) {
-		t.Fatalf("--yes project tree differs from wizard defaults:\n--yes: %#v\nwizard: %#v", got, want)
+	wizardConfig, err := config.Load(wizardRoot)
+	if err != nil {
+		t.Fatalf("wizard config.Load() error = %v", err)
+	}
+	got.Tracker = wizardConfig.Tracker
+	if !reflect.DeepEqual(got, wizardConfig) {
+		t.Fatalf("--yes config differs from wizard defaults apart from Tracker:\n--yes: %#v\nwizard: %#v", got, wizardConfig)
+	}
+	if gotTree, wizardTree := projectTreeSnapshot(t, root), projectTreeSnapshot(t, wizardRoot); !reflect.DeepEqual(gotTree, wizardTree) {
+		t.Fatalf("--yes project tree differs from wizard defaults:\n--yes: %#v\nwizard: %#v", gotTree, wizardTree)
 	}
 }
 

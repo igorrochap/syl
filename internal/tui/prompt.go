@@ -25,6 +25,8 @@ type PromptSpec struct {
 	Label        string
 	Kind         PromptKind
 	Options      []string
+	OptionLabels map[string]string
+	OptionHints  map[string]string
 	DefaultValue string
 	OptionsFor   func(map[string]Answer) []string
 	DefaultFor   func(map[string]Answer) string
@@ -280,7 +282,7 @@ func (m *promptModel) moveCursor(delta, count int) {
 func (m *promptModel) advance(spec PromptSpec, answer Answer) {
 	m.answers[spec.Key] = answer
 	m.buffer = nil
-	m.message = ""
+	m.message = spec.OptionHints[answer.Value]
 	if m.index >= m.baseSpecCount {
 		m.done = true
 		return
@@ -457,8 +459,12 @@ func promptDefault(spec PromptSpec, answers map[string]Answer) string {
 func makePromptOptions(spec PromptSpec, available []string, cursor int, selected map[string]bool) []PromptOption {
 	options := make([]PromptOption, 0, len(available))
 	for index, option := range available {
+		label := spec.OptionLabels[option]
+		if label == "" {
+			label = option
+		}
 		options = append(options, PromptOption{
-			Label:    option,
+			Label:    label,
 			Cursor:   index == cursor,
 			Checkbox: spec.Kind == MultiPrompt,
 			Selected: selected[option],
