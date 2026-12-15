@@ -190,6 +190,12 @@ syl init --yes --issues github --reviews github --skills go-style
 accepts comma-separated optional Skill names; no optional skills are installed
 by default. Run `syl init` again to review or add optional skills.
 
+Use `syl init --config <file>` to seed initialization from an existing
+`config.toml`. The wizard presents seeded values as editable defaults, while
+`--yes` uses them directly. Explicit `--issues`, `--reviews`, and `--skills`
+flags override the seed; otherwise, seed values take precedence over built-in
+defaults. Settings outside the wizard are copied from the seed when present.
+
 `syl init` also writes `skills-lock.json`, recording the vendored content hash
 for each installed skill. Run `syl sync` to review drift against the current
 vendored Skill set. `syl sync --dry-run` only prints the report; `syl sync --all`
