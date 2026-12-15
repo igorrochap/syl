@@ -2,12 +2,14 @@ package initializer
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -15,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/igorrochap/syl/internal/config"
@@ -29,6 +32,14 @@ const (
 	qualityScriptPath  = "scripts/quality.sh"
 	configRelativePath = ".syl/config.toml"
 	minimalAgents      = "# Project instructions\n\nThis project is managed with syl.\n"
+	probeTimeout       = 5 * time.Second
+	noGitPlanHint      = "no git repo — use syl plan --no-remote until you add one"
+)
+
+var (
+	harnessChoices = []string{"claude", "codex", "opencode"}
+	remoteTrackers = []struct{ name, binary string }{{"github", "gh"}, {"gitlab", "glab"}}
+	trackerChoices = []string{"github", "local", "gitlab"}
 )
 
 // OtherModelOption is the final model choice that opens a free-text prompt.
@@ -70,6 +81,16 @@ type Options struct {
 	Issues  *string
 	Reviews *string
 	Skills  []string
+	Probe   func(string) ProbeResults
+}
+
+// ProbeResults records the environment checks made before init prompts.
+type ProbeResults struct {
+	HarnessUnavailable map[string]string
+	TrackerUnavailable map[string]string
+	RemoteChecked      bool
+	GitRepository      bool
+	OriginRemote       bool
 }
 
 type linkPlan struct {
@@ -80,7 +101,7 @@ type linkPlan struct {
 	needed   bool
 }
 
-func initPromptSpecs(manifest skillManifest) []tui.PromptSpec {
+func initPromptSpecs(manifest skillManifest, probes ProbeResults) []tui.PromptSpec {
 	optional := optionalSkillNames(manifest)
 	recommendedRolesConfig := config.RecommendedRoles()
 	roles := config.NamedRoles(&recommendedRolesConfig)
@@ -93,29 +114,44 @@ func initPromptSpecs(manifest skillManifest) []tui.PromptSpec {
 		specs = append(specs, tui.PromptSpec{Key: "optional", Label: "Optional skills", Kind: tui.MultiPrompt, Options: optional})
 	}
 	specs = append(specs,
-		tui.PromptSpec{Key: "tracker.issues", Label: "Issues tracker", Kind: tui.ChoicePrompt, Options: []string{"github", "local", "gitlab"}, DefaultValue: "github"},
-		tui.PromptSpec{Key: "tracker.reviews", Label: "Review log", Kind: tui.ChoicePrompt, Options: []string{"github", "local", "gitlab"}, DefaultValue: "local"},
+		trackerPromptSpec("tracker.issues", "Issues tracker", "github", probes),
+		trackerPromptSpec("tracker.reviews", "Review log", "local", probes),
 		tui.PromptSpec{Key: "roles", Label: "Which roles do you want to customize?", Kind: tui.MultiPrompt, Options: roleOptions},
 	)
-	return append(specs, rolePromptSpecs(roles)...)
+	return append(specs, rolePromptSpecs(roles, probes)...)
 }
 
-func rolePromptSpecs(roles []config.NamedRole) []tui.PromptSpec {
+func trackerPromptSpec(key, label string, defaultValue config.Tracker, probes ProbeResults) tui.PromptSpec {
+	unavailable := trackerUnavailableNotes(probes)
+	labels, hints := annotatedChoices(trackerChoices, unavailable)
+	return tui.PromptSpec{
+		Key: key, Label: label, Kind: tui.ChoicePrompt, Options: trackerChoices,
+		OptionLabels: labels, OptionHints: hints,
+		DefaultValue: passingDefault(string(defaultValue), trackerChoices, unavailable),
+	}
+}
+
+func rolePromptSpecs(roles []config.NamedRole, probes ProbeResults) []tui.PromptSpec {
 	specs := make([]tui.PromptSpec, 0, len(roles)*4)
 	for _, role := range roles {
-		specs = append(specs, rolePromptSpecsFor(role)...)
+		specs = append(specs, rolePromptSpecsFor(role, probes)...)
 	}
 	return specs
 }
 
-func rolePromptSpecsFor(role config.NamedRole) []tui.PromptSpec {
+func rolePromptSpecsFor(role config.NamedRole, probes ProbeResults) []tui.PromptSpec {
 	name := role.Name
 	recommended := role.Config
 	harnessKey := name + ".harness"
 	modelKey := name + ".model"
 	skip := func(answers map[string]tui.Answer) bool { return skipRolePrompt(answers, name) }
+	harnessLabels, harnessHints := annotatedChoices(harnessChoices, probes.HarnessUnavailable)
 	return []tui.PromptSpec{
-		{Key: harnessKey, Label: name + " harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: string(recommended.Harness), Skip: skip},
+		{
+			Key: harnessKey, Label: name + " harness", Kind: tui.ChoicePrompt,
+			Options: harnessChoices, OptionLabels: harnessLabels, OptionHints: harnessHints,
+			DefaultValue: passingDefault(string(recommended.Harness), harnessChoices, probes.HarnessUnavailable), Skip: skip,
+		},
 		{
 			Key: modelKey, Label: name + " model", Kind: tui.ChoicePrompt,
 			OptionsFor: func(answers map[string]tui.Answer) []string {
@@ -139,11 +175,153 @@ func rolePromptSpecsFor(role config.NamedRole) []tui.PromptSpec {
 	}
 }
 
+func annotatedChoices(choices []string, unavailable map[string]string) (map[string]string, map[string]string) {
+	labels := make(map[string]string)
+	hints := make(map[string]string)
+	for _, choice := range choices {
+		note := unavailable[choice]
+		if note == "" {
+			continue
+		}
+		labels[choice] = choice + "  (" + note + ")"
+		hints[choice] = note
+	}
+	return labels, hints
+}
+
+func passingDefault(defaultValue string, choices []string, unavailable map[string]string) string {
+	if unavailable[defaultValue] == "" {
+		return defaultValue
+	}
+	for _, choice := range choices {
+		if unavailable[choice] == "" {
+			return choice
+		}
+	}
+	return defaultValue
+}
+
+// ProbeEnvironment checks local Harness, Tracker, and remote availability.
+func ProbeEnvironment(projectRoot string) ProbeResults {
+	results := ProbeResults{
+		HarnessUnavailable: make(map[string]string),
+		TrackerUnavailable: make(map[string]string),
+	}
+	probeHarnesses(&results)
+	probeTrackers(&results)
+	probeProjectRemote(projectRoot, &results)
+	return results
+}
+
+func probeHarnesses(results *ProbeResults) {
+	for _, harness := range harnessChoices {
+		if _, err := exec.LookPath(harness); err != nil {
+			results.HarnessUnavailable[harness] = "not found on PATH"
+		}
+	}
+}
+
+func probeTrackers(results *ProbeResults) {
+	for _, tracker := range remoteTrackers {
+		if _, err := exec.LookPath(tracker.binary); err != nil {
+			results.TrackerUnavailable[tracker.name] = tracker.binary + " not found on PATH"
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+		err := exec.CommandContext(ctx, tracker.binary, "auth", "status").Run()
+		contextErr := ctx.Err()
+		cancel()
+		if err != nil {
+			results.TrackerUnavailable[tracker.name] = trackerAuthNote(contextErr)
+		}
+	}
+}
+
+func trackerAuthNote(contextErr error) string {
+	if errors.Is(contextErr, context.DeadlineExceeded) {
+		return "auth status timed out"
+	}
+	return "not authenticated"
+}
+
+func probeProjectRemote(projectRoot string, results *ProbeResults) {
+	results.RemoteChecked = true
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	rootErr := exec.CommandContext(ctx, "git", "-C", projectRoot, "rev-parse", "--is-inside-work-tree").Run()
+	cancel()
+	if rootErr != nil {
+		return
+	}
+	results.GitRepository = true
+	ctx, cancel = context.WithTimeout(context.Background(), probeTimeout)
+	err := exec.CommandContext(ctx, "git", "-C", projectRoot, "remote", "get-url", "origin").Run()
+	cancel()
+	if err == nil {
+		results.OriginRemote = true
+	}
+}
+
+func trackerUnavailableNotes(probes ProbeResults) map[string]string {
+	notes := make(map[string]string, len(remoteTrackers))
+	for _, tracker := range remoteTrackers {
+		note := probes.TrackerUnavailable[tracker.name]
+		if !probes.RemoteChecked {
+			if note != "" {
+				notes[tracker.name] = note
+			}
+			continue
+		}
+		if !probes.GitRepository {
+			note = joinProbeNotes(note, noGitPlanHint)
+		} else if !probes.OriginRemote {
+			note = joinProbeNotes(note, "no origin remote")
+		}
+		if note != "" {
+			notes[tracker.name] = note
+		}
+	}
+	return notes
+}
+
+func joinProbeNotes(notes ...string) string {
+	var joined []string
+	for _, note := range notes {
+		if note != "" {
+			joined = append(joined, note)
+		}
+	}
+	return strings.Join(joined, "; ")
+}
+
+func appendPreflightSummary(output io.Writer, probes ProbeResults) {
+	warnings := make([]string, 0)
+	for _, harness := range harnessChoices {
+		if note := probes.HarnessUnavailable[harness]; note != "" {
+			warnings = append(warnings, harness+": "+note)
+		}
+	}
+	for _, tracker := range remoteTrackers {
+		if note := probes.TrackerUnavailable[tracker.name]; note != "" {
+			warnings = append(warnings, tracker.name+": "+note)
+		}
+	}
+	if probes.RemoteChecked && probes.GitRepository && !probes.OriginRemote {
+		warnings = append(warnings, "origin: no origin remote")
+	}
+	if len(warnings) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(output, "Pre-flight warnings:")
+	for _, warning := range warnings {
+		_, _ = fmt.Fprintf(output, "- %s\n", warning)
+	}
+}
+
 func skipRolePrompt(answers map[string]tui.Answer, role string) bool {
 	return !slices.Contains(answers["roles"].Selected, role)
 }
 
-func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options) (initPlan, bool, error) {
+func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options, probes ProbeResults) (initPlan, bool, error) {
 	var plan initPlan
 	finalizer := func(answers map[string]tui.Answer) (tui.PromptSpec, bool, error) {
 		projectConfig, optional, err := configFromAnswers(answers)
@@ -157,7 +335,7 @@ func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manife
 		spec, askForConfirmation := initConfirmationPrompt(plan, options)
 		return spec, askForConfirmation, nil
 	}
-	answers, err := tui.RunWithRenderer(input, output, initPromptSpecs(manifest), finalizer, initPromptRenderer(output))
+	answers, err := tui.RunWithRenderer(input, output, initPromptSpecs(manifest, probes), finalizer, initPromptRenderer(output))
 	if err != nil {
 		return initPlan{}, false, err
 	}
@@ -260,14 +438,18 @@ func RunWithOptions(projectRoot string, input io.Reader, output io.Writer, optio
 	if err != nil {
 		return err
 	}
-	plan, confirmed, err := planInitialization(projectRoot, input, output, manifest, options)
+	var probes ProbeResults
+	if options.Probe != nil {
+		probes = options.Probe(projectRoot)
+	}
+	plan, confirmed, err := planInitialization(projectRoot, input, output, manifest, options, probes)
 	if err != nil {
 		return err
 	}
-	return finishInitPlan(output, plan, confirmed, options.DryRun)
+	return finishInitPlan(output, plan, confirmed, options.DryRun, probes)
 }
 
-func finishInitPlan(output io.Writer, plan initPlan, confirmed, dryRun bool) error {
+func finishInitPlan(output io.Writer, plan initPlan, confirmed, dryRun bool, probes ProbeResults) error {
 	if len(plan.changes) == 0 {
 		_, _ = fmt.Fprintln(output, "Project is already initialized; no changes needed.")
 		return nil
@@ -285,15 +467,16 @@ func finishInitPlan(output io.Writer, plan initPlan, confirmed, dryRun bool) err
 		return err
 	}
 	_, _ = fmt.Fprintf(output, "Initialized project in %s (config %s).\n", plan.root, filepath.ToSlash(configRelativePath))
+	appendPreflightSummary(output, probes)
 	return nil
 }
 
-func planInitialization(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options) (initPlan, bool, error) {
+func planInitialization(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options, probes ProbeResults) (initPlan, bool, error) {
 	if options.Yes {
 		plan, err := makeNonInteractiveInitPlan(projectRoot, manifest, options)
 		return plan, true, err
 	}
-	return runInitWizard(projectRoot, input, output, manifest, options)
+	return runInitWizard(projectRoot, input, output, manifest, options, probes)
 }
 
 func printInitDryRun(output io.Writer, plan initPlan) error {
