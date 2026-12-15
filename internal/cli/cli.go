@@ -579,11 +579,7 @@ func (a *App) reviewCommand() *cobra.Command {
 				return errors.New("remote review logging requires an issue reference (N or #N)")
 			}
 
-			ticket, ticketRef, err := a.resolveReviewTicket(cmd.Context(), args, projectConfig)
-			if err != nil {
-				return err
-			}
-			reviewTracker, err := a.newReviewTracker(projectConfig)
+			ticket, ticketRef, reviewTracker, err := a.resolveReviewTicket(cmd.Context(), args, projectConfig)
 			if err != nil {
 				return err
 			}
@@ -630,19 +626,23 @@ func canonicalIssueReference(reference string) string {
 	return "#" + reference
 }
 
-func (a *App) resolveReviewTicket(ctx context.Context, args []string, projectConfig config.Config) (*tracker.Ticket, string, error) {
+func (a *App) resolveReviewTicket(ctx context.Context, args []string, projectConfig config.Config) (*tracker.Ticket, string, tracker.Tracker, error) {
 	if len(args) == 0 {
-		return nil, "", nil
+		return nil, "", nil, nil
 	}
 	issueTracker, err := a.newIssueTracker(projectConfig)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	resolved, err := issueTracker.Resolve(ctx, args[0])
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	return &resolved, canonicalIssueReference(args[0]), nil
+	var reviewTracker tracker.Tracker
+	if projectConfig.Tracker.Reviews.IsRemote() {
+		reviewTracker = issueTracker
+	}
+	return &resolved, canonicalIssueReference(args[0]), reviewTracker, nil
 }
 
 func (a *App) planCommand() *cobra.Command {
@@ -856,25 +856,14 @@ func (a *App) notifier(enabled bool) orchestration.Notifier {
 }
 
 func (a *App) newIssueTracker(projectConfig config.Config) (tracker.Tracker, error) {
-	return a.newTracker(projectConfig.Tracker.Issues)
-}
-
-func (a *App) newReviewTracker(projectConfig config.Config) (tracker.Tracker, error) {
-	if !projectConfig.Tracker.Reviews.IsRemote() {
-		return nil, nil
-	}
-	return a.newTracker(projectConfig.Tracker.Reviews)
-}
-
-func (a *App) newTracker(name config.Tracker) (tracker.Tracker, error) {
-	if name == config.TrackerGitHub {
+	if projectConfig.Tracker.Issues == config.TrackerGitHub {
 		var ghRunner tracker.GHRunner
 		if a.deps.GH != nil {
 			ghRunner = a.deps.GH(a.originRoot)
 		}
 		return tracker.NewGitHub(ghRunner)
 	}
-	if name == config.TrackerGitLab {
+	if projectConfig.Tracker.Issues == config.TrackerGitLab {
 		var glabRunner tracker.GLabRunner
 		if a.deps.GLab != nil {
 			glabRunner = a.deps.GLab(a.originRoot)

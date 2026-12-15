@@ -183,7 +183,7 @@ overwriting `.syl/config.toml` or replacing a Claude symlink.
 The non-interactive flags are available only with `--yes`:
 
 ```sh
-syl init --yes --issues local --reviews github --skills go-style
+syl init --yes --issues github --reviews github --skills go-style
 ```
 
 `--issues` and `--reviews` accept `github`, `local`, or `gitlab`. `--skills`
