@@ -21,8 +21,12 @@ type SyncOptions struct {
 	Input  io.Reader
 	Output io.Writer
 	DryRun bool
+	Check  bool
 	All    bool
 }
+
+// ErrSyncDrift signals that check mode found at least one skill that needs action.
+var ErrSyncDrift = errors.New("skill drift detected")
 
 // SyncDiff prints Git diffs for the named skills, or every differing skill.
 func SyncDiff(projectRoot string, names []string, output io.Writer) error {
@@ -135,18 +139,27 @@ func Sync(projectRoot string, options SyncOptions) error {
 	if err := writeSyncReport(renderer, projectRoot, report); err != nil {
 		return err
 	}
+	if options.Check {
+		if !allSkillsUnchanged(report) {
+			return ErrSyncDrift
+		}
+		return nil
+	}
 	if options.DryRun {
 		return finishSyncDryRun(renderer, report)
 	}
+	return applySync(projectRoot, options, renderer, &report)
+}
 
-	changed, err := applySyncDecisions(projectRoot, options, renderer, &report)
+func applySync(projectRoot string, options SyncOptions, renderer *ui.Renderer, report *syncReport) error {
+	changed, err := applySyncDecisions(projectRoot, options, renderer, report)
 	if err != nil {
 		return err
 	}
-	if err := reconcileSyncLock(projectRoot, &report); err != nil {
+	if err := reconcileSyncLock(projectRoot, report); err != nil {
 		return err
 	}
-	if !changed && allSkillsUnchanged(report) {
+	if !changed && allSkillsUnchanged(*report) {
 		if err := renderer.Text("Skills are up to date."); err != nil {
 			return err
 		}
