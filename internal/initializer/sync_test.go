@@ -400,7 +400,7 @@ func TestPromptSyncDecisionHandlesInvalidAndDiffInputs(t *testing.T) {
 	if decision != syncKeep {
 		t.Fatalf("decision = %q, want %q", decision, syncKeep)
 	}
-	if !strings.Contains(output.String(), "Choose update") || !strings.Contains(output.String(), "content diff") {
+	if !strings.Contains(output.String(), "Choose update") || !strings.Contains(output.String(), "@@ -1 +1 @@") {
 		t.Fatalf("prompt output = %q, want invalid-choice message and diff", output.String())
 	}
 }
@@ -441,9 +441,8 @@ func TestReadSyncDecisionHandlesReadOutcomes(t *testing.T) {
 		wantErr    bool
 		wantOutput string
 	}{
-		{name: "diff", input: strings.NewReader("diff\n"), wantOutput: "content diff"},
-		{name: "diff eof", input: strings.NewReader("diff"), wantErr: true, wantOutput: "content diff"},
-		{name: "diff write error", input: strings.NewReader("diff\n"), output: &syncFailAtWriter{failAt: 1}, wantErr: true},
+		{name: "diff", input: strings.NewReader("diff\n"), wantOutput: "@@ -1 +1 @@"},
+		{name: "diff eof", input: strings.NewReader("diff"), wantErr: true, wantOutput: "@@ -1 +1 @@"},
 		{name: "update", input: strings.NewReader("update\n"), want: syncUpdate, handled: true},
 		{name: "keep", input: strings.NewReader("keep\n"), want: syncKeep, handled: true},
 		{name: "invalid", input: strings.NewReader("invalid\n")},
@@ -473,17 +472,128 @@ func TestReadSyncDecisionHandlesReadOutcomes(t *testing.T) {
 	}
 }
 
-func TestWriteSkillDiffPropagatesWriteErrors(t *testing.T) {
+func TestWriteGitSkillDiffUsesUnifiedHunksAndRelativePaths(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is unavailable")
+	}
 	skill := syncSkill{
 		manifest:  manifestSkill{Name: "local-skill"},
 		installed: skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("old\n")}},
 		vendored:  skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("new\n")}},
 	}
-	if err := writeSkillDiff(&syncFailAtWriter{failAt: 1}, skill); err == nil {
-		t.Fatal("writeSkillDiff() error = nil, want write error")
+	var output bytes.Buffer
+	if err := writeGitSkillDiff(git, &output, skill); err != nil {
+		t.Fatal(err)
 	}
-	if err := writeSkillDiff(syncShortWriter{}, skill); err == nil {
-		t.Fatal("writeSkillDiff() error = nil, want short write error")
+	plain := output.String()
+	for _, color := range []string{"\x1b[1m", "\x1b[m", "\x1b[36m", "\x1b[31m", "\x1b[32m"} {
+		plain = strings.ReplaceAll(plain, color, "")
+	}
+	for _, want := range []string{"diff --git a/local-skill/SKILL.md b/local-skill/SKILL.md", "@@ -1 +1 @@", "-old", "+new"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("git diff = %q, want %q", output.String(), want)
+		}
+	}
+	if strings.Contains(plain, "syl-sync-") {
+		t.Fatalf("git diff contains a temporary or project path: %q", output.String())
+	}
+}
+
+func TestSyncDiffFiltersSkillsAndReportsUnchangedNames(t *testing.T) {
+	root := fullySyncedProject(t)
+	implementPath := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
+	if err := os.WriteFile(implementPath, []byte("local implement change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := SyncDiff(root, []string{"implement"}, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "@@") || strings.Contains(output.String(), "grilling") {
+		t.Fatalf("named diff output = %q", output.String())
+	}
+	output.Reset()
+	if err := SyncDiff(root, []string{"close-issue"}, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "close-issue is unchanged") {
+		t.Fatalf("unchanged diff output = %q", output.String())
+	}
+	if err := SyncDiff(root, []string{"does-not-exist"}, &output); err == nil || !strings.Contains(err.Error(), "does-not-exist") {
+		t.Fatalf("unknown skill error = %v", err)
+	}
+	output.Reset()
+	if err := SyncDiff(root, nil, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "local implement change") || strings.Count(output.String(), "diff --git a/implement/") != 1 || strings.Contains(output.String(), "name: go-style") {
+		t.Fatalf("all diff output = %q", output.String())
+	}
+}
+
+func TestSyncDiffReportsMissingGit(t *testing.T) {
+	root, _ := locallyModifiedSyncProject(t)
+	t.Setenv("PATH", t.TempDir())
+	var output bytes.Buffer
+	err := SyncDiff(root, nil, &output)
+	if !errors.Is(err, errSyncDiffGitUnavailable) || output.Len() != 0 {
+		t.Fatalf("SyncDiff() error = %v, output = %q", err, output.String())
+	}
+}
+
+func TestSyncDiffPromptWithoutGitRePrompts(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	skill := syncSkill{manifest: manifestSkill{Name: "local-skill"}, status: syncLocallyModified}
+	var output bytes.Buffer
+	renderer := ui.New(&output, ui.Caps{Width: 120, Unicode: true})
+	decision, err := promptSyncDecision(bufio.NewReader(strings.NewReader("d\nkeep\n")), renderer, &output, skill)
+	if err != nil || decision != syncKeep {
+		t.Fatalf("promptSyncDecision() = (%q, %v), want keep with no error", decision, err)
+	}
+	if strings.Count(output.String(), "git not found; diffs unavailable") != 1 || strings.Count(output.String(), "Decision for local-skill") != 2 {
+		t.Fatalf("prompt output = %q, want one notice and a second prompt", output.String())
+	}
+}
+
+func TestWriteGitSkillDiffPreservesCRLFDifferences(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is unavailable")
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "true")
+	skill := syncSkill{
+		manifest:  manifestSkill{Name: "local-skill"},
+		installed: skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("line\r\n")}},
+		vendored:  skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("line\n")}},
+	}
+	var output bytes.Buffer
+	if err := writeGitSkillDiff(git, &output, skill); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "@@") {
+		t.Fatalf("CRLF-only diff has no hunk: %q", output.String())
+	}
+}
+
+func TestGitSyncDiffAcceptsPagerPipeCloseOnly(t *testing.T) {
+	for _, test := range []struct {
+		signal  string
+		wantErr bool
+	}{{signal: "PIPE"}, {signal: "TERM", wantErr: true}} {
+		t.Run(test.signal, func(t *testing.T) {
+			workspace := t.TempDir()
+			git := filepath.Join(t.TempDir(), "git")
+			if err := os.WriteFile(git, []byte("#!/bin/sh\nkill -"+test.signal+" $$\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := runGitSyncDiff(git, workspace, io.Discard, "local-skill")
+			if (err != nil) != test.wantErr {
+				t.Fatalf("runGitSyncDiff() error = %v, want error %t", err, test.wantErr)
+			}
+		})
 	}
 }
 
@@ -554,12 +664,6 @@ type syncReadError struct{}
 
 func (syncReadError) Read([]byte) (int, error) {
 	return 0, errors.New("read failed")
-}
-
-type syncShortWriter struct{}
-
-func (syncShortWriter) Write(value []byte) (int, error) {
-	return len(value) - 1, nil
 }
 
 func syncGoldenModes() []struct {

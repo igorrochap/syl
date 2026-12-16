@@ -120,6 +120,109 @@ func TestSyncDryRunChangesZeroBytes(t *testing.T) {
 	}
 }
 
+func TestSyncDiffPrintsUnifiedDiffWithoutChangingProject(t *testing.T) {
+	root := initProjectForSync(t)
+	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(contents, []byte("\nlocal change for diff\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	otherPath := filepath.Join(root, ".agents", "skills", "tdd", "SKILL.md")
+	otherContents, err := os.ReadFile(otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, append(otherContents, []byte("\nsecond local change\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotProject(t, root)
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--diff", "implement"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sync --diff code = %d, stderr = %q", code, stderr.String())
+	}
+	plain := strings.ReplaceAll(stdout.String(), "\x1b[1m", "")
+	plain = strings.ReplaceAll(plain, "\x1b[m", "")
+	plain = strings.ReplaceAll(plain, "\x1b[36m", "")
+	plain = strings.ReplaceAll(plain, "\x1b[31m", "")
+	plain = strings.ReplaceAll(plain, "\x1b[32m", "")
+	for _, want := range []string{"diff --git a/implement/SKILL.md b/implement/SKILL.md", "@@", "-local change for diff"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("sync --diff output = %q, want %q", stdout.String(), want)
+		}
+	}
+	if strings.Contains(stdout.String(), "syl-sync-") || strings.Contains(stdout.String(), root) {
+		t.Fatalf("sync --diff output contains a temporary or project path: %q", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "second local change") {
+		t.Fatalf("named sync --diff included another skill: %q", stdout.String())
+	}
+	stdout.Reset()
+	if code := app.Run(context.Background(), []string{"sync", "--diff"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sync --diff all code = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "diff --git a/implement/SKILL.md") || !strings.Contains(stdout.String(), "diff --git a/tdd/SKILL.md") || strings.Contains(stdout.String(), "go-style") || !strings.Contains(stdout.String(), "second local change") {
+		t.Fatalf("sync --diff all output omitted a differing skill: %q", stdout.String())
+	}
+	if after := snapshotProject(t, root); !bytes.Equal(before, after) {
+		t.Fatal("sync --diff changed project files")
+	}
+}
+
+func TestSyncDiffHandlesUnchangedUnknownAndMissingGit(t *testing.T) {
+	root := initProjectForSync(t)
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--diff", "implement"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sync --diff unchanged code = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "implement is unchanged") {
+		t.Fatalf("sync --diff unchanged output = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := app.Run(context.Background(), []string{"sync", "--diff", "does-not-exist"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "does-not-exist") {
+		t.Fatalf("unknown skill code = %d, stderr = %q", code, stderr.String())
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	stdout.Reset()
+	stderr.Reset()
+	if code := app.Run(context.Background(), []string{"sync", "--diff"}, &stdout, &stderr); code == 0 || strings.Count(stdout.String()+stderr.String(), "git not found; diffs unavailable") != 1 {
+		t.Fatalf("missing git code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("missing git stdout = %q, want no duplicate message", stdout.String())
+	}
+}
+
+func TestSyncDiffCannotCombineWithUpdateFlags(t *testing.T) {
+	app := New(t.TempDir(), t.TempDir(), testSylHome(t, t.TempDir()), Dependencies{})
+	for _, args := range [][]string{{"sync", "--diff", "--dry-run"}, {"sync", "--diff", "--all"}} {
+		var stdout, stderr strings.Builder
+		if code := app.Run(context.Background(), args, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "were all set") {
+			t.Errorf("args %v: code = %d, stderr = %q", args, code, stderr.String())
+		}
+	}
+}
+
+func TestSyncDryRunAndAllRemainCombinable(t *testing.T) {
+	root := initProjectForSync(t)
+	before := snapshotProject(t, root)
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--dry-run", "--all"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sync --dry-run --all code = %d, stderr = %q", code, stderr.String())
+	}
+	if after := snapshotProject(t, root); !bytes.Equal(before, after) {
+		t.Fatal("sync --dry-run --all changed project files")
+	}
+}
+
 func TestSyncOnUpToDateProjectSaysSo(t *testing.T) {
 	root := initProjectForSync(t)
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
@@ -219,7 +322,7 @@ func TestSyncAllStillConfirmsLocallyModifiedCoreSkill(t *testing.T) {
 	if got := readTestSkillsLock(t, root).Skills["implement"]; got != beforeLock.Skills["implement"] {
 		t.Fatalf("locally modified lock hash = %q, want %q", got, beforeLock.Skills["implement"])
 	}
-	if strings.Count(stdout.String(), "content diff for implement") != 1 {
+	if strings.Count(stdout.String(), "diff --git a/implement/SKILL.md b/implement/SKILL.md") != 1 {
 		t.Fatalf("sync --all output = %q, want show-diff output only after requested", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "choose explicitly") {
