@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/igorrochap/syl/internal/ui"
@@ -35,6 +37,14 @@ type syncReport struct {
 	lock   skillsLock
 }
 
+type syncReportCounts struct {
+	unchanged       int
+	safeUpdates     int
+	locallyModified int
+	missingOptional int
+	extra           int
+}
+
 const (
 	syncUnchanged            = "unchanged"
 	syncMissingCore          = "missing core"
@@ -54,11 +64,11 @@ func Sync(projectRoot string, options SyncOptions) error {
 		return err
 	}
 	renderer := ui.New(options.Output, ui.DetectCaps(options.Output))
-	if err := writeSyncReport(renderer, options.Output, report); err != nil {
+	if err := writeSyncReport(renderer, projectRoot, report); err != nil {
 		return err
 	}
 	if options.DryRun {
-		return nil
+		return finishSyncDryRun(renderer, report)
 	}
 
 	changed, err := applySyncDecisions(projectRoot, options, renderer, &report)
@@ -74,6 +84,13 @@ func Sync(projectRoot string, options SyncOptions) error {
 		}
 	}
 	return nil
+}
+
+func finishSyncDryRun(renderer *ui.Renderer, report syncReport) error {
+	if !allSkillsUnchanged(report) {
+		return nil
+	}
+	return renderer.Text("Skills are up to date.")
 }
 
 func applySyncDecisions(projectRoot string, options SyncOptions, renderer *ui.Renderer, report *syncReport) (bool, error) {
@@ -223,32 +240,62 @@ func makeSyncReport(projectRoot string) (syncReport, error) {
 	return report, nil
 }
 
-func writeSyncReport(renderer *ui.Renderer, output io.Writer, report syncReport) error {
-	if err := renderer.Text("Skill sync report:"); err != nil {
+func writeSyncReport(renderer *ui.Renderer, projectRoot string, report syncReport) error {
+	counts, safeUpdates, locallyModified := summarizeSyncReport(report)
+	if err := renderer.Text(formatSyncCounts(counts)); err != nil {
 		return err
 	}
-	if err := writeSyncSkillReport(renderer, output, report.skills); err != nil {
+	if err := writeSafeSyncUpdates(renderer, safeUpdates); err != nil {
 		return err
 	}
-	if err := writeSyncExtraSkills(renderer, report.extra); err != nil {
-		return err
-	}
-	if len(report.skills) == 0 && len(report.extra) == 0 {
-		return renderer.Text("- no installed skills")
-	}
-	return nil
+	return writeLocallyModifiedSyncSkills(renderer, projectRoot, locallyModified)
 }
 
-func writeSyncSkillReport(renderer *ui.Renderer, output io.Writer, skills []syncSkill) error {
+func summarizeSyncReport(report syncReport) (syncReportCounts, []syncSkill, []syncSkill) {
+	var counts syncReportCounts
+	var safeUpdates, locallyModified []syncSkill
+	for _, skill := range report.skills {
+		switch skill.status {
+		case syncUnchanged:
+			counts.unchanged++
+		case syncMissingCore, syncVendoredMovedForward:
+			counts.safeUpdates++
+			safeUpdates = append(safeUpdates, skill)
+		case syncLocallyModified:
+			counts.locallyModified++
+			locallyModified = append(locallyModified, skill)
+		case syncMissingOptional:
+			counts.missingOptional++
+		}
+	}
+	counts.extra = len(report.extra)
+	return counts, safeUpdates, locallyModified
+}
+
+func writeSafeSyncUpdates(renderer *ui.Renderer, skills []syncSkill) error {
+	if len(skills) == 0 {
+		return nil
+	}
+	if err := renderer.Text("  Safe updates (vendored moved forward)"); err != nil {
+		return err
+	}
+	return renderer.Text("    " + syncSkillNames(skills))
+}
+
+func writeLocallyModifiedSyncSkills(renderer *ui.Renderer, projectRoot string, skills []syncSkill) error {
+	if len(skills) == 0 {
+		return nil
+	}
+	if err := renderer.Text("  Locally modified (your edits would be overwritten)"); err != nil {
+		return err
+	}
 	for _, skill := range skills {
-		if err := renderer.Text(fmt.Sprintf("- %s: %s", skill.manifest.Name, skill.status)); err != nil {
+		files, err := syncChangedFiles(projectRoot, skill)
+		if err != nil {
 			return err
 		}
-		if skill.status == syncLocallyModified {
-			if err := writeSkillDiff(output, skill); err != nil {
-				return err
-			}
-			if err := renderer.Text(fmt.Sprintf("WARNING: %s is locally-modified; explicit confirmation is required before overwrite.", skill.manifest.Name)); err != nil {
+		for _, file := range files {
+			if err := renderer.Text("    " + skill.manifest.Name + "  " + file); err != nil {
 				return err
 			}
 		}
@@ -256,13 +303,177 @@ func writeSyncSkillReport(renderer *ui.Renderer, output io.Writer, skills []sync
 	return nil
 }
 
-func writeSyncExtraSkills(renderer *ui.Renderer, names []string) error {
-	for _, name := range names {
-		if err := renderer.Text(fmt.Sprintf("- %s: extra (project skill; untouched)", name)); err != nil {
-			return err
+func formatSyncCounts(counts syncReportCounts) string {
+	var values []string
+	if counts.unchanged > 0 {
+		values = append(values, fmt.Sprintf("%d unchanged", counts.unchanged))
+	}
+	if counts.safeUpdates > 0 {
+		values = append(values, fmt.Sprintf("%d safe updates", counts.safeUpdates))
+	}
+	if counts.locallyModified > 0 {
+		values = append(values, fmt.Sprintf("%d locally modified", counts.locallyModified))
+	}
+	if counts.missingOptional > 0 {
+		values = append(values, fmt.Sprintf("%d missing optional (not installed)", counts.missingOptional))
+	}
+	if counts.extra > 0 {
+		values = append(values, fmt.Sprintf("%d extra (untouched)", counts.extra))
+	}
+	if len(values) == 0 {
+		return "Skills: no skills"
+	}
+	return "Skills: " + strings.Join(values, " · ")
+}
+
+func syncSkillNames(skills []syncSkill) string {
+	names := make([]string, 0, len(skills))
+	for _, skill := range skills {
+		names = append(names, skill.manifest.Name)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
+
+func syncChangedFiles(projectRoot string, skill syncSkill) (files []string, err error) {
+	paths := changedSyncPaths(skill)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return paths, nil
+	}
+	temporary, err := writeVendoredSyncTemp(skill)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if cleanupErr := os.RemoveAll(temporary); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove temporary vendored skill: %w", cleanupErr))
+		}
+	}()
+	installed := filepath.Join(projectRoot, ".agents", "skills", skill.manifest.Name)
+	output, err := runSyncNumstat(git, installed, temporary, skill.manifest.Name)
+	if err != nil {
+		return nil, err
+	}
+	lineCounts := parseSyncNumstat(output, installed, temporary)
+	files = make([]string, 0, len(paths))
+	for _, path := range paths {
+		counts, hasLineCounts := lineCounts[path]
+		if !hasLineCounts {
+			files = append(files, path)
+			continue
+		}
+		files = append(files, fmt.Sprintf("%s (+%d −%d)", path, counts.added, counts.removed))
+	}
+	return files, nil
+}
+
+func changedSyncPaths(skill syncSkill) []string {
+	paths := make(map[string]bool, len(skill.installed.Files)+len(skill.vendored.Files))
+	for path := range skill.installed.Files {
+		paths[path] = true
+	}
+	for path := range skill.vendored.Files {
+		paths[path] = true
+	}
+	orderedPaths := make([]string, 0, len(paths))
+	for path := range paths {
+		installed, installedOK := skill.installed.Files[path]
+		vendored, vendoredOK := skill.vendored.Files[path]
+		if installedOK != vendoredOK || !bytes.Equal(installed, vendored) {
+			orderedPaths = append(orderedPaths, path)
+		}
+	}
+	sort.Strings(orderedPaths)
+	return orderedPaths
+}
+
+func writeVendoredSyncTemp(skill syncSkill) (string, error) {
+	directory, err := os.MkdirTemp("", "syl-sync-report-")
+	if err != nil {
+		return "", fmt.Errorf("create temporary vendored skill: %w", err)
+	}
+	if err := writeSkillSnapshotFiles(directory, skill.vendored.Files); err != nil {
+		cleanupErr := os.RemoveAll(directory)
+		if cleanupErr != nil {
+			return "", errors.Join(fmt.Errorf("write temporary vendored skill: %w", err), fmt.Errorf("remove incomplete temporary vendored skill: %w", cleanupErr))
+		}
+		return "", fmt.Errorf("write temporary vendored skill: %w", err)
+	}
+	return directory, nil
+}
+
+func writeSkillSnapshotFiles(directory string, files map[string][]byte) error {
+	for relative, contents := range files {
+		path := filepath.Join(directory, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return fmt.Errorf("create snapshot directory for %s: %w", relative, err)
+		}
+		if err := os.WriteFile(path, contents, 0o644); err != nil {
+			return fmt.Errorf("write snapshot file %s: %w", relative, err)
 		}
 	}
 	return nil
+}
+
+func runSyncNumstat(git, installed, temporary, skillName string) ([]byte, error) {
+	command := exec.Command(git, "-c", "core.autocrlf=false", "diff", "--no-index", "--numstat", "-z", "--no-renames", installed, temporary)
+	output, err := command.Output()
+	if err != nil {
+		var exitError *exec.ExitError
+		if !errors.As(err, &exitError) || exitError.ExitCode() != 1 {
+			return nil, fmt.Errorf("count changed lines for skill %s: %w", skillName, err)
+		}
+	}
+	return output, nil
+}
+
+type syncLineCounts struct {
+	added   int
+	removed int
+}
+
+func parseSyncNumstat(output []byte, installed, vendored string) map[string]syncLineCounts {
+	parts := bytes.Split(output, []byte{0})
+	lineCounts := make(map[string]syncLineCounts)
+	for index := 0; index+2 < len(parts); index += 3 {
+		counts, valid := parseNumstatCounts(string(parts[index]))
+		if !valid {
+			continue
+		}
+		path := syncNumstatRelativePath(parts[index+1], installed)
+		if path == "" {
+			path = syncNumstatRelativePath(parts[index+2], vendored)
+		}
+		if path != "" {
+			lineCounts[path] = counts
+		}
+	}
+	return lineCounts
+}
+
+func parseNumstatCounts(header string) (syncLineCounts, bool) {
+	fields := strings.SplitN(strings.TrimSuffix(header, "\t"), "\t", 3)
+	if len(fields) != 2 {
+		return syncLineCounts{}, false
+	}
+	added, addedErr := strconv.Atoi(fields[0])
+	removed, removedErr := strconv.Atoi(fields[1])
+	if addedErr != nil || removedErr != nil {
+		return syncLineCounts{}, false
+	}
+	return syncLineCounts{added: added, removed: removed}, true
+}
+
+func syncNumstatRelativePath(path []byte, root string) string {
+	if string(path) == os.DevNull || string(path) == "/dev/null" {
+		return ""
+	}
+	relative, err := filepath.Rel(root, filepath.FromSlash(string(path)))
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(relative)
 }
 
 func allSkillsUnchanged(report syncReport) bool {
@@ -360,35 +571,17 @@ func syncDecisionFor(line string) (syncDecision, bool) {
 }
 
 func updateSkill(projectRoot string, skill syncSkill) error {
-	if err := validateSkillsRoot(projectRoot); err != nil {
+	destination, err := prepareSkillDestination(projectRoot, skill.manifest.Name)
+	if err != nil {
 		return err
 	}
-	skillsRoot := filepath.Join(projectRoot, ".agents", "skills")
-	if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
-		return fmt.Errorf("create .agents/skills: %w", err)
-	}
-	destination := filepath.Join(skillsRoot, skill.manifest.Name)
-	if info, err := os.Lstat(destination); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("installed skill %s is not a directory; resolve it manually", skill.manifest.Name)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect installed skill %s: %w", skill.manifest.Name, err)
-	}
-
-	staging, err := os.MkdirTemp(skillsRoot, ".sync-")
+	staging, err := os.MkdirTemp(filepath.Dir(destination), ".sync-")
 	if err != nil {
 		return fmt.Errorf("stage skill %s: %w", skill.manifest.Name, err)
 	}
 	defer os.RemoveAll(staging)
-	for relative, contents := range skill.vendored.Files {
-		path := filepath.Join(staging, filepath.FromSlash(relative))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return fmt.Errorf("stage skill %s: %w", skill.manifest.Name, err)
-		}
-		if err := os.WriteFile(path, contents, 0o644); err != nil {
-			return fmt.Errorf("stage skill %s: %w", skill.manifest.Name, err)
-		}
+	if err := writeSkillSnapshotFiles(staging, skill.vendored.Files); err != nil {
+		return fmt.Errorf("stage skill %s: %w", skill.manifest.Name, err)
 	}
 	if err := os.RemoveAll(destination); err != nil {
 		return fmt.Errorf("replace skill %s: %w", skill.manifest.Name, err)
@@ -399,28 +592,31 @@ func updateSkill(projectRoot string, skill syncSkill) error {
 	return nil
 }
 
-func renderSkillDiff(skill syncSkill) string {
-	paths := make(map[string]bool, len(skill.installed.Files)+len(skill.vendored.Files))
-	for path := range skill.installed.Files {
-		paths[path] = true
+func prepareSkillDestination(projectRoot, skillName string) (string, error) {
+	if err := validateSkillsRoot(projectRoot); err != nil {
+		return "", err
 	}
-	for path := range skill.vendored.Files {
-		paths[path] = true
+	skillsRoot := filepath.Join(projectRoot, ".agents", "skills")
+	if err := os.MkdirAll(skillsRoot, 0o755); err != nil {
+		return "", fmt.Errorf("create .agents/skills: %w", err)
 	}
-	orderedPaths := make([]string, 0, len(paths))
-	for path := range paths {
-		orderedPaths = append(orderedPaths, path)
+	destination := filepath.Join(skillsRoot, skillName)
+	if info, err := os.Lstat(destination); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", fmt.Errorf("installed skill %s is not a directory; resolve it manually", skillName)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("inspect installed skill %s: %w", skillName, err)
 	}
-	sort.Strings(orderedPaths)
+	return destination, nil
+}
 
+func renderSkillDiff(skill syncSkill) string {
 	var diff strings.Builder
 	fmt.Fprintf(&diff, "content diff for %s:\n", skill.manifest.Name)
-	for _, path := range orderedPaths {
+	for _, path := range changedSyncPaths(skill) {
 		installed, installedOK := skill.installed.Files[path]
 		vendored, vendoredOK := skill.vendored.Files[path]
-		if installedOK && vendoredOK && bytes.Equal(installed, vendored) {
-			continue
-		}
 		fmt.Fprintf(&diff, "--- installed/.agents/skills/%s/%s\n", skill.manifest.Name, path)
 		fmt.Fprintf(&diff, "+++ vendored/%s/%s\n", skill.manifest.Name, path)
 		writeDiffLines(&diff, installed, installedOK, vendored, vendoredOK)

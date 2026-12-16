@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 )
 
 func TestSyncReportHasPlainAndStyledGoldens(t *testing.T) {
+	root := t.TempDir()
+	writeLocalSyncSkillFiles(t, root, map[string][]byte{"SKILL.md": []byte("old\n")})
 	report := syncReport{
 		skills: []syncSkill{
 			{manifest: manifestSkill{Name: "core-skill", Classification: "core"}, status: syncMissingCore},
@@ -39,7 +42,7 @@ func TestSyncReportHasPlainAndStyledGoldens(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var output bytes.Buffer
 			renderer := ui.New(&output, ui.Caps{Color: test.color, Width: 120, Unicode: true})
-			if err := writeSyncReport(renderer, &output, report); err != nil {
+			if err := writeSyncReport(renderer, root, report); err != nil {
 				t.Fatal(err)
 			}
 			assertInitializerGolden(t, "sync-"+test.name+".golden", output.Bytes())
@@ -76,7 +79,7 @@ func TestSyncReportForNoInstalledSkillsHasPlainAndStyledGoldens(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var output bytes.Buffer
 			renderer := ui.New(&output, ui.Caps{Color: test.color, Width: 120, Unicode: true})
-			if err := writeSyncReport(renderer, &output, syncReport{}); err != nil {
+			if err := writeSyncReport(renderer, t.TempDir(), syncReport{}); err != nil {
 				t.Fatal(err)
 			}
 			assertInitializerGolden(t, "sync-empty-"+test.name+".golden", output.Bytes())
@@ -127,6 +130,13 @@ func TestSyncRunsReportAndAppliesCoreSkills(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "Skills are up to date.") {
 		t.Fatalf("sync output = %q, want up-to-date message", output.String())
+	}
+	output.Reset()
+	if err := Sync(root, SyncOptions{Output: &output, DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Skills: ") || !strings.Contains(output.String(), "Skills are up to date.") {
+		t.Fatalf("sync --dry-run output = %q, want report and up-to-date message", output.String())
 	}
 }
 
@@ -242,6 +252,8 @@ func TestApplySkillUpdatePropagatesErrors(t *testing.T) {
 }
 
 func TestWriteSyncReportPropagatesErrors(t *testing.T) {
+	root := t.TempDir()
+	writeLocalSyncSkillFiles(t, root, map[string][]byte{"SKILL.md": []byte("old\n")})
 	localSkill := syncSkill{
 		manifest:  manifestSkill{Name: "local-skill"},
 		status:    syncLocallyModified,
@@ -253,21 +265,122 @@ func TestWriteSyncReportPropagatesErrors(t *testing.T) {
 		report syncReport
 		failAt int
 	}{
-		{name: "title", failAt: 1},
-		{name: "skill", report: syncReport{skills: []syncSkill{{manifest: manifestSkill{Name: "skill"}, status: syncMissingCore}}}, failAt: 2},
-		{name: "diff", report: syncReport{skills: []syncSkill{localSkill}}, failAt: 3},
-		{name: "warning", report: syncReport{skills: []syncSkill{localSkill}}, failAt: 4},
-		{name: "extra", report: syncReport{extra: []string{"project-skill"}}, failAt: 2},
+		{name: "counts", failAt: 1},
+		{name: "safe updates", report: syncReport{skills: []syncSkill{{manifest: manifestSkill{Name: "skill"}, status: syncMissingCore}}}, failAt: 2},
+		{name: "local group", report: syncReport{skills: []syncSkill{localSkill}}, failAt: 2},
+		{name: "local skill", report: syncReport{skills: []syncSkill{localSkill}}, failAt: 3},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			writer := &syncFailAtWriter{failAt: test.failAt}
 			renderer := ui.New(writer, ui.Caps{Width: 120, Unicode: true})
-			if err := writeSyncReport(renderer, writer, test.report); err == nil {
+			if err := writeSyncReport(renderer, root, test.report); err == nil {
 				t.Fatalf("writeSyncReport() error = nil, want write failure at call %d", test.failAt)
 			}
 		})
+	}
+}
+
+func TestSyncReportUsesNumstatAndRemovesTemporaryDirectory(t *testing.T) {
+	root := t.TempDir()
+	tempRoot := t.TempDir()
+	t.Setenv("TMPDIR", tempRoot)
+	writeLocalSyncSkillFiles(t, root, map[string][]byte{"SKILL.md": []byte("old\n")})
+	skill := syncSkill{
+		manifest:  manifestSkill{Name: "local-skill"},
+		status:    syncLocallyModified,
+		installed: skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("old\n")}},
+		vendored:  skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("new\nadded\n")}},
+	}
+	var output bytes.Buffer
+	renderer := ui.New(&output, ui.Caps{Width: 120, Unicode: true})
+	if err := writeSyncReport(renderer, root, syncReport{skills: []syncSkill{skill}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "SKILL.md (+2 −1)") {
+		t.Fatalf("sync report = %q, want git numstat line counts", output.String())
+	}
+	entries, err := os.ReadDir(tempRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("temporary directory entries = %v, want none", entries)
+	}
+}
+
+func TestSyncReportWithoutGitListsChangedFilesWithoutCounts(t *testing.T) {
+	root, skillName := locallyModifiedSyncProject(t)
+	t.Setenv("PATH", t.TempDir())
+	var output bytes.Buffer
+	if err := Sync(root, SyncOptions{Output: &output, DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), skillName) || !strings.Contains(output.String(), "SKILL.md") || strings.Contains(output.String(), "+1") || strings.Contains(output.String(), "−1") {
+		t.Fatalf("sync report = %q, want filename without line counts", output.String())
+	}
+}
+
+func TestSyncReportUsesGitNumstatForAddedDeletedAndRenamedFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is unavailable")
+	}
+	root := t.TempDir()
+	installed := map[string][]byte{
+		"SKILL.md":        []byte("before\n"),
+		"refs/removed.md": []byte("removed\n"),
+		"refs/old.md":     []byte("identical\n"),
+		"refs/changed.md": []byte("old line\n"),
+		"refs/crlf.md":    []byte("line\r\n"),
+		"refs/não.md":     []byte("local file\n"),
+	}
+	vendored := map[string][]byte{
+		"SKILL.md":        []byte("after\nadded\n"),
+		"refs/added.md":   []byte("line one\nline two\n"),
+		"refs/renamed.md": []byte("identical\n"),
+		"refs/changed.md": []byte("new line\nextra line\n"),
+		"refs/crlf.md":    []byte("line\n"),
+	}
+	writeLocalSyncSkillFiles(t, root, installed)
+	skill := syncSkill{
+		manifest:  manifestSkill{Name: "local-skill"},
+		status:    syncLocallyModified,
+		installed: makeSkillSnapshot(installed),
+		vendored:  makeSkillSnapshot(vendored),
+	}
+	var output bytes.Buffer
+	renderer := ui.New(&output, ui.Caps{Width: 160, Unicode: true})
+	if err := writeSyncReport(renderer, root, syncReport{skills: []syncSkill{skill}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"SKILL.md (+2 −1)",
+		"refs/added.md (+2 −0)",
+		"refs/removed.md (+0 −1)",
+		"refs/old.md (+0 −1)",
+		"refs/renamed.md (+1 −0)",
+		"refs/changed.md (+2 −1)",
+		"refs/crlf.md (+1 −1)",
+		"refs/não.md (+0 −1)",
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("sync report = %q, want %q", output.String(), want)
+		}
+	}
+}
+
+func writeLocalSyncSkillFiles(t *testing.T, projectRoot string, files map[string][]byte) {
+	t.Helper()
+	root := filepath.Join(projectRoot, ".agents", "skills", "local-skill")
+	for relative, contents := range files {
+		path := filepath.Join(root, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, contents, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
