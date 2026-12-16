@@ -328,30 +328,6 @@ func joinProbeNotes(notes ...string) string {
 	return strings.Join(joined, "; ")
 }
 
-func appendPreflightSummary(output io.Writer, probes ProbeResults) {
-	warnings := make([]string, 0)
-	for _, harness := range harnessChoices {
-		if note := probes.HarnessUnavailable[harness]; note != "" {
-			warnings = append(warnings, harness+": "+note)
-		}
-	}
-	for _, tracker := range remoteTrackers {
-		if note := probes.TrackerUnavailable[tracker.name]; note != "" {
-			warnings = append(warnings, tracker.name+": "+note)
-		}
-	}
-	if probes.RemoteChecked && probes.GitRepository && !probes.OriginRemote {
-		warnings = append(warnings, "origin: no origin remote")
-	}
-	if len(warnings) == 0 {
-		return
-	}
-	_, _ = fmt.Fprintln(output, "Pre-flight warnings:")
-	for _, warning := range warnings {
-		_, _ = fmt.Fprintf(output, "- %s\n", warning)
-	}
-}
-
 func skipRolePrompt(answers map[string]tui.Answer, role string) bool {
 	return !slices.Contains(answers["roles"].Selected, role)
 }
@@ -520,9 +496,202 @@ func finishInitPlan(output io.Writer, plan initPlan, confirmed, dryRun bool, pro
 	if err := applyInitPlan(plan); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(output, "Initialized project in %s (config %s).\n", plan.root, filepath.ToSlash(configRelativePath))
-	appendPreflightSummary(output, probes)
+	caps := ui.DetectCaps(output)
+	_ = ui.New(output, caps).InitSummary(buildInitSummary(plan, probes, caps))
 	return nil
+}
+
+func buildInitSummary(plan initPlan, probes ProbeResults, caps ui.Caps) ui.InitSummary {
+	checks, remediationSteps := checkSelectedEnvironment(plan, probes)
+	nextSteps := remediationSteps
+	nextSteps = append(nextSteps, initSummaryNextSteps(plan, probes)...)
+	return ui.InitSummary{
+		Title:       "Initialized syl in " + displayInitRoot(plan.root),
+		Wrote:       initSummaryWrites(plan, caps),
+		Environment: checks,
+		NextSteps:   nextSteps,
+	}
+}
+
+func initSummaryWrites(plan initPlan, caps ui.Caps) []string {
+	var writes []string
+	if plan.writeConfig {
+		roles := config.NamedRoles(&plan.config.Roles)
+		roleDescriptions := make([]string, 0, len(roles))
+		for _, role := range roles {
+			roleDescriptions = append(roleDescriptions, fmt.Sprintf("%s %s/%s (%s)", role.Name, role.Config.Harness, role.Config.Model, role.Config.Effort))
+		}
+		writes = append(writes, fmt.Sprintf("%-22s %s", configRelativePath, strings.Join(roleDescriptions, roleSeparator(caps))))
+	}
+	if len(plan.installedSkills) > 0 {
+		optional := optionalSkillsWritten(plan)
+		description := fmt.Sprintf("%d skills", len(plan.installedSkills))
+		if len(optional) > 0 {
+			description += fmt.Sprintf(" (%d optional: %s)", len(optional), strings.Join(optional, ", "))
+		}
+		writes = append(writes, fmt.Sprintf("%-22s %s", ".agents/skills/", description))
+	}
+	changedPaths := initSummaryChangedPaths(plan, caps)
+	if len(changedPaths) > 0 {
+		writes = append(writes, strings.Join(changedPaths, ", "))
+	}
+	return writes
+}
+
+func initSummaryChangedPaths(plan initPlan, caps ui.Caps) []string {
+	var changedPaths []string
+	if plan.createAgents {
+		changedPaths = append(changedPaths, "AGENTS.md")
+	}
+	if plan.claudeFileLink.needed {
+		changedPaths = append(changedPaths, "CLAUDE.md"+linkArrow(caps)+"AGENTS.md")
+	}
+	if plan.claudeLink.needed {
+		changedPaths = append(changedPaths, ".claude"+linkArrow(caps)+".agents")
+	}
+	if plan.writeQualityScript {
+		changedPaths = append(changedPaths, qualityScriptPath)
+	}
+	if plan.updateGitignore {
+		changedPaths = append(changedPaths, ".gitignore")
+	}
+	if plan.writeSkillsLock {
+		changedPaths = append(changedPaths, skillsLockRelativePath)
+	}
+	return changedPaths
+}
+
+func roleSeparator(caps ui.Caps) string {
+	if caps.Unicode {
+		return " · "
+	}
+	return " | "
+}
+
+func linkArrow(caps ui.Caps) string {
+	if caps.Unicode {
+		return " → "
+	}
+	return " -> "
+}
+
+func checkSelectedEnvironment(plan initPlan, probes ProbeResults) ([]ui.InitEnvironmentCheck, []string) {
+	checks, remediationSteps := checkSelectedHarnesses(plan.config, probes)
+	trackerChecks, trackerSteps := checkSelectedTrackers(plan.config, probes)
+	checks = append(checks, trackerChecks...)
+	return checks, append(remediationSteps, trackerSteps...)
+}
+
+func checkSelectedHarnesses(projectConfig config.Config, probes ProbeResults) ([]ui.InitEnvironmentCheck, []string) {
+	roles := config.NamedRoles(&projectConfig.Roles)
+	rolesByHarness := make(map[string][]string)
+	harnessOrder := make([]string, 0, len(roles))
+	for _, role := range roles {
+		harness := string(role.Config.Harness)
+		if _, seen := rolesByHarness[harness]; !seen {
+			harnessOrder = append(harnessOrder, harness)
+		}
+		rolesByHarness[harness] = append(rolesByHarness[harness], role.Name)
+	}
+	var checks []ui.InitEnvironmentCheck
+	var remediationSteps []string
+	for _, harness := range harnessOrder {
+		detail := probes.HarnessUnavailable[harness]
+		checks = append(checks, ui.InitEnvironmentCheck{Name: harness, Detail: detail, Available: detail == ""})
+		if detail != "" {
+			roles := joinRoleNames(rolesByHarness[harness])
+			remediationSteps = append(remediationSteps, fmt.Sprintf("Install %s or switch %s harness in %s", harness, roles, configRelativePath))
+		}
+	}
+	return checks, remediationSteps
+}
+
+func joinRoleNames(roles []string) string {
+	if len(roles) < 3 {
+		return strings.Join(roles, " and ")
+	}
+	return strings.Join(roles[:len(roles)-1], ", ") + ", and " + roles[len(roles)-1]
+}
+
+func checkSelectedTrackers(projectConfig config.Config, probes ProbeResults) ([]ui.InitEnvironmentCheck, []string) {
+	seenTrackers := make(map[config.Tracker]bool)
+	var checks []ui.InitEnvironmentCheck
+	var remediationSteps []string
+	for _, tracker := range []config.Tracker{projectConfig.Tracker.Issues, projectConfig.Tracker.Reviews} {
+		if tracker == config.TrackerLocal {
+			continue
+		}
+		if seenTrackers[tracker] {
+			continue
+		}
+		seenTrackers[tracker] = true
+		name := trackerEnvironmentName(tracker)
+		unavailable := probes.TrackerUnavailable[string(tracker)]
+		detail := unavailable
+		if detail == "" {
+			detail = "authenticated"
+		}
+		checks = append(checks, ui.InitEnvironmentCheck{Name: name, Detail: detail, Available: unavailable == ""})
+		if unavailable != "" {
+			remediationSteps = append(remediationSteps, fmt.Sprintf("Install or authenticate %s, or choose another tracker in %s", name, configRelativePath))
+		}
+	}
+	return checks, remediationSteps
+}
+
+func initSummaryNextSteps(plan initPlan, probes ProbeResults) []string {
+	var nextSteps []string
+	if plan.writeQualityScript {
+		nextSteps = append(nextSteps, fmt.Sprintf("Fill in %s with your project's checks", qualityScriptPath))
+	}
+	if probes.RemoteChecked && !probes.OriginRemote {
+		nextSteps = append(nextSteps, "syl plan --no-remote")
+	}
+	return append(nextSteps, `syl plan "<topic>"`)
+}
+
+func optionalSkillsWritten(plan initPlan) []string {
+	optional := make(map[string]bool)
+	for _, skill := range plan.manifest.Skills {
+		if skill.Classification == "optional" {
+			optional[skill.Name] = true
+		}
+	}
+	var names []string
+	for _, name := range plan.installedSkills {
+		if optional[name] {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func trackerEnvironmentName(tracker config.Tracker) string {
+	for _, remoteTracker := range remoteTrackers {
+		if string(tracker) == remoteTracker.name {
+			return remoteTracker.binary
+		}
+	}
+	return string(tracker)
+}
+
+func displayInitRoot(root string) string {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return root
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return absRoot
+	}
+	if absRoot == filepath.Clean(home) {
+		return "~"
+	}
+	relative, err := filepath.Rel(home, absRoot)
+	if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "~" + string(filepath.Separator) + relative
+	}
+	return absRoot
 }
 
 func planInitialization(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options, probes ProbeResults) (initPlan, bool, error) {
