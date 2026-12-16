@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/igorrochap/syl/internal/ui"
 )
@@ -733,9 +734,17 @@ func runGitSyncDiff(git, workspace string, output io.Writer, skillName string) e
 	}
 	var exitError *exec.ExitError
 	if errors.As(err, &exitError) {
-		if exitError.ExitCode() == 1 || exitError.ExitCode() == -1 && strings.Contains(exitError.Error(), "broken pipe") {
+		if exitError.ExitCode() == 1 || isGitDiffPagerPipeClose(exitError) {
 			return nil
 		}
 	}
 	return fmt.Errorf("diff skill %s: %w", skillName, err)
+}
+
+func isGitDiffPagerPipeClose(exitError *exec.ExitError) bool {
+	status, ok := exitError.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() {
+		return false
+	}
+	return status.Signal() == syscall.SIGPIPE
 }
