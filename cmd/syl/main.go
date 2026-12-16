@@ -16,6 +16,7 @@ import (
 	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/harness/claude"
 	"github.com/igorrochap/syl/internal/harness/codex"
+	"github.com/igorrochap/syl/internal/initializer"
 	"github.com/igorrochap/syl/internal/orchestration"
 	"github.com/igorrochap/syl/internal/sylhome"
 	"github.com/igorrochap/syl/internal/tracker"
@@ -37,7 +38,8 @@ func main() {
 		userHomeDir = ""
 	}
 	app := cli.New(originRoot, originRoot, sylHome, cli.Dependencies{
-		Input: os.Stdin,
+		Input:     os.Stdin,
+		InitProbe: initializer.ProbeEnvironment,
 		GH: func(root string) tracker.GHRunner {
 			return gh.Runner{Dir: root}
 		},

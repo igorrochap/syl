@@ -851,7 +851,8 @@ cleanup_concurrent_gates() {
       kill -TERM "$pid" 2>/dev/null || true
     fi
   done
-  sleep 0.1
+  # Give workers time to handle TERM before force-killing their process groups.
+  sleep 1
   for pid in "${concurrent_gate_pids[@]-}"; do
     if [[ -z "$pid" ]]; then
       continue

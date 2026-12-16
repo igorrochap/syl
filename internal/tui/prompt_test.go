@@ -35,6 +35,52 @@ func TestPromptBackRestoresChoiceAndTextAnswers(t *testing.T) {
 	}
 }
 
+func TestPromptChoiceUsesOptionsAndDefaultFromPriorAnswers(t *testing.T) {
+	model := newPromptModel([]PromptSpec{
+		{Key: "harness", Kind: ChoicePrompt, Options: []string{"claude", "codex"}, DefaultValue: "claude"},
+		{
+			Key: "model", Kind: ChoicePrompt,
+			OptionsFor: func(answers map[string]Answer) []string {
+				if answers["harness"].Value == "codex" {
+					return []string{"gpt-6-luna", "custom"}
+				}
+				return []string{"claude-opus-5-5", "custom"}
+			},
+			DefaultFor: func(answers map[string]Answer) string {
+				if answers["harness"].Value == "codex" {
+					return "gpt-6-luna"
+				}
+				return "claude-opus-5-5"
+			},
+		},
+		{Key: "next", Kind: TextPrompt},
+	})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyDown})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyEnter})
+	if got := model.View(); !strings.Contains(got, "> gpt-6-luna") || !strings.Contains(got, "custom") {
+		t.Fatalf("model prompt = %q, want codex catalog and first model highlighted", got)
+	}
+	sendKey(model, tea.KeyMsg{Type: tea.KeyEnter})
+	if model.answers["model"].Value != "gpt-6-luna" {
+		t.Fatalf("model answer = %#v, want default codex model", model.answers["model"])
+	}
+	sendKey(model, tea.KeyMsg{Type: tea.KeyEsc})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyEsc})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyUp})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyEnter})
+	if got := model.View(); !strings.Contains(got, "> claude-opus-5-5") {
+		t.Fatalf("model prompt after changing Harness = %q, want Claude recommendation highlighted", got)
+	}
+}
+
+func TestRequiredTextPromptRejectsEmptyInput(t *testing.T) {
+	model := newPromptModel([]PromptSpec{{Key: "model", Kind: TextPrompt, Required: true}})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyEnter})
+	if model.done || model.message == "" {
+		t.Fatalf("empty required prompt state = done %t, message %q; want prompt to remain active", model.done, model.message)
+	}
+}
+
 func TestPromptBackRestoresMultiSelectAnswer(t *testing.T) {
 	model := newPromptModel([]PromptSpec{
 		{Key: "skills", Label: "Skills", Kind: MultiPrompt, Options: []string{"one", "two"}},
@@ -47,6 +93,19 @@ func TestPromptBackRestoresMultiSelectAnswer(t *testing.T) {
 
 	if model.index != 0 || !model.selected["one"] {
 		t.Fatalf("multi-select state after going back = index %d, selected %#v; want one selected", model.index, model.selected)
+	}
+}
+
+func TestMultiSelectUsesGenericInvalidSelectionMessage(t *testing.T) {
+	model := newPromptModel([]PromptSpec{{
+		Key: "roles", Label: "Roles", Kind: MultiPrompt, Options: []string{"plan", "implement", "review"},
+	}})
+
+	sendKey(model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("planner")})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyEnter})
+
+	if !strings.Contains(model.View(), `Unknown selection "planner"`) {
+		t.Fatalf("view = %q, want a generic invalid selection message", model.View())
 	}
 }
 

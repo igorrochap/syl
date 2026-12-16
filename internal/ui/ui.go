@@ -83,6 +83,21 @@ type Row struct {
 	Value string
 }
 
+// InitEnvironmentCheck is one selected Harness or Tracker environment result.
+type InitEnvironmentCheck struct {
+	Name      string
+	Detail    string
+	Available bool
+}
+
+// InitSummary is the closing report for a successful project initialization.
+type InitSummary struct {
+	Title       string
+	Wrote       []string
+	Environment []InitEnvironmentCheck
+	NextSteps   []string
+}
+
 // KeyValue is an alternate name for Row.
 type KeyValue = Row
 
@@ -308,6 +323,65 @@ func (r *Renderer) Table(rows []Row) error {
 		})
 	}
 	return r.writeLines(lines)
+}
+
+// InitSummary writes what initialization changed, selected environment checks,
+// and the commands that follow from this run.
+func (r *Renderer) InitSummary(summary InitSummary) error {
+	if err := r.writeLines([]outputLine{{text: r.glyph("✓ ", "[ok] ") + summary.Title, style: r.style.title}}); err != nil {
+		return err
+	}
+	if err := r.writeInitSummarySection("Wrote", summary.Wrote); err != nil {
+		return err
+	}
+	if err := r.writeInitEnvironment(summary.Environment); err != nil {
+		return err
+	}
+	return r.writeInitSummarySection("Next steps", numberInitSummarySteps(summary.NextSteps))
+}
+
+func (r *Renderer) writeInitSummarySection(title string, lines []string) error {
+	if err := r.Section(title); err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if err := r.Text("  " + line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func numberInitSummarySteps(steps []string) []string {
+	numbered := make([]string, len(steps))
+	for index, step := range steps {
+		numbered[index] = fmt.Sprintf("%d. %s", index+1, step)
+	}
+	return numbered
+}
+
+func (r *Renderer) writeInitEnvironment(checks []InitEnvironmentCheck) error {
+	if err := r.Section("Environment"); err != nil {
+		return err
+	}
+	for _, check := range checks {
+		if err := r.writeInitEnvironmentCheck(check); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Renderer) writeInitEnvironmentCheck(check InitEnvironmentCheck) error {
+	glyph, style := r.glyph("✗", "[error]"), r.style.negative
+	if check.Available {
+		glyph, style = r.glyph("✓", "[ok]"), r.style.positive
+	}
+	line := "  " + glyph + " " + check.Name
+	if check.Detail != "" {
+		line += " (" + check.Detail + ")"
+	}
+	return r.writeLines([]outputLine{{text: line, style: style}})
 }
 
 // Error writes an error message with the renderer's error glyph and style.

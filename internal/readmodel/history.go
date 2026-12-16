@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/sylhome"
 	"github.com/igorrochap/syl/internal/usage"
@@ -45,30 +46,42 @@ func (osFileSystem) EvalSymlinks(path string) (string, error) {
 
 // Reader builds UI read models and retains immutable Run history in memory.
 type Reader struct {
-	sylHome sylhome.Dir
-	files   FileSystem
-	runs    *runrecord.Reader
+	sylHome     sylhome.Dir
+	files       FileSystem
+	runs        *runrecord.Reader
+	warningSink config.ModelWarningSink
 
 	mu      sync.Mutex
 	history map[string]projectHistory
 }
+
+// ModelWarningSink receives one config warning and its config path.
+type ModelWarningSink = config.ModelWarningSink
 
 // NewReader constructs a reader backed by the operating system filesystem.
 func NewReader(sylHome sylhome.Dir) *Reader {
 	return NewReaderWithFileSystem(sylHome, osFileSystem{})
 }
 
+// NewReaderWithModelWarningSink constructs a reader that reports config model warnings.
+func NewReaderWithModelWarningSink(sylHome sylhome.Dir, sink ModelWarningSink) *Reader {
+	reader := NewReader(sylHome)
+	reader.warningSink = sink
+	return reader
+}
+
 // NewReaderWithFileSystem constructs a reader with an injected history filesystem.
 func NewReaderWithFileSystem(sylHome sylhome.Dir, files FileSystem) *Reader {
-	return NewReaderWithFileSystemAndProcessLiveness(sylHome, files, nil)
+	return NewReaderWithFileSystemAndProcessLiveness(sylHome, files, nil, nil)
 }
 
 // NewReaderWithProcessLiveness constructs a reader with an injected process check.
 func NewReaderWithProcessLiveness(
 	sylHome sylhome.Dir,
 	processAlive func(int) bool,
+	sink ModelWarningSink,
 ) *Reader {
-	return NewReaderWithFileSystemAndProcessLiveness(sylHome, osFileSystem{}, processAlive)
+	return NewReaderWithFileSystemAndProcessLiveness(sylHome, osFileSystem{}, processAlive, sink)
 }
 
 // NewReaderWithFileSystemAndProcessLiveness constructs a reader with injected dependencies.
@@ -76,15 +89,17 @@ func NewReaderWithFileSystemAndProcessLiveness(
 	sylHome sylhome.Dir,
 	files FileSystem,
 	processAlive func(int) bool,
+	sink ModelWarningSink,
 ) *Reader {
 	if files == nil {
 		files = osFileSystem{}
 	}
 	return &Reader{
-		sylHome: sylHome,
-		files:   files,
-		runs:    runrecord.NewReaderWithProcessLiveness(files, processAlive),
-		history: make(map[string]projectHistory),
+		sylHome:     sylHome,
+		files:       files,
+		warningSink: sink,
+		runs:        runrecord.NewReaderWithProcessLiveness(files, processAlive),
+		history:     make(map[string]projectHistory),
 	}
 }
 
@@ -199,7 +214,7 @@ func (reader *Reader) ReadProject(projectPath string) (ProjectPage, error) {
 		return ProjectPage{}, fmt.Errorf("%w: %s", ErrProjectNotFound, path)
 	}
 
-	project, _, _ := inspectProject(path, entry)
+	project, _, _ := inspectProject(path, entry, reader.warningSink)
 	page := ProjectPage{Project: project}
 	if project.Health != HealthMissing {
 		page.Runs, err = reader.readProjectHistory(path)

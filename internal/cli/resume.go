@@ -69,7 +69,7 @@ func resumeArgs(_ *cobra.Command, args []string) error {
 }
 
 func (a *App) runResumeCommand(cmd *cobra.Command, roleName string, selection resumeSelection) error {
-	projectConfig, err := a.loadProjectConfig(cmd.ErrOrStderr())
+	projectConfig, err := a.loadProjectConfig(cmd.Context(), cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}

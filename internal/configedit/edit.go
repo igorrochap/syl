@@ -89,15 +89,16 @@ func (errors FieldErrors) Error() string {
 }
 
 // Load reads and versions the current config for a form.
-func Load(projectRoot string) (Snapshot, error) {
+func Load(projectRoot string, sink config.ModelWarningSink) (Snapshot, error) {
 	contents, err := os.ReadFile(config.Path(projectRoot))
 	if err != nil {
 		return Snapshot{}, LoadError{Err: fmt.Errorf("read config for edit: %w", err)}
 	}
-	loaded, err := config.Load(projectRoot)
+	loaded, warnings, err := config.LoadWithWarnings(projectRoot)
 	if err != nil {
 		return Snapshot{}, loadError(err)
 	}
+	config.ReportModelWarnings(sink, config.Path(projectRoot), warnings)
 	return Snapshot{Values: valuesFromConfig(loaded), Version: version(contents)}, nil
 }
 

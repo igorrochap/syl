@@ -22,7 +22,7 @@ func TestBuildFormViewAndLiveRunBanner(t *testing.T) {
 	page := projectPage(project, readmodel.HealthInvalid)
 	page.Project.LiveRunCount = 1
 
-	view, err := configview.Build(page)
+	view, err := configview.Build(page, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestBuildFormViewAndLiveRunBanner(t *testing.T) {
 	}
 
 	page.Project.LiveRunCount = 0
-	view, err = configview.Build(page)
+	view, err = configview.Build(page, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestBuildFormViewIncludesPublishLanguage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view, err := configview.Build(projectPage(project, readmodel.HealthOK))
+	view, err := configview.Build(projectPage(project, readmodel.HealthOK), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestBuildInvalidViewMarksTheFailingKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view, err := configview.Build(projectPage(project, readmodel.HealthInvalid))
+	view, err := configview.Build(projectPage(project, readmodel.HealthInvalid), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestBuildInvalidViewKeepsRawSourceAndReturnsFormAfterFix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view, err := configview.Build(projectPage(project, readmodel.HealthInvalid))
+	view, err := configview.Build(projectPage(project, readmodel.HealthInvalid), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestBuildInvalidViewKeepsRawSourceAndReturnsFormAfterFix(t *testing.T) {
 	if err := os.WriteFile(path, valid, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	view, err = configview.Build(projectPage(project, readmodel.HealthInvalid))
+	view, err = configview.Build(projectPage(project, readmodel.HealthInvalid), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestBuildInvalidViewWithoutKeyDoesNotMarkASourceLine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view, err := configview.Build(projectPage(project, readmodel.HealthInvalid))
+	view, err := configview.Build(projectPage(project, readmodel.HealthInvalid), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestBuildEmptyInvalidViewKeepsOneSourceLine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	view, err := configview.Build(projectPage(project, readmodel.HealthInvalid))
+	view, err := configview.Build(projectPage(project, readmodel.HealthInvalid), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestBuildEmptyInvalidViewKeepsOneSourceLine(t *testing.T) {
 
 func TestBuildUninitializedView(t *testing.T) {
 	project := t.TempDir()
-	view, err := configview.Build(projectPage(project, readmodel.HealthUninitialized))
+	view, err := configview.Build(projectPage(project, readmodel.HealthUninitialized), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestBuildUninitializedView(t *testing.T) {
 
 func TestBuildMapsMissingConfigToUninitializedState(t *testing.T) {
 	project := t.TempDir()
-	view, err := configview.Build(projectPage(project, readmodel.HealthOK))
+	view, err := configview.Build(projectPage(project, readmodel.HealthOK), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestBuildMapsMissingConfigToUninitializedState(t *testing.T) {
 
 func TestBuildReturnsErrorForMissingProject(t *testing.T) {
 	project := filepath.Join(t.TempDir(), "missing-project")
-	view, err := configview.Build(projectPage(project, readmodel.HealthMissing))
+	view, err := configview.Build(projectPage(project, readmodel.HealthMissing), nil)
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Build() error = %v, want missing-file error; view = %+v", err, view)
 	}
@@ -244,7 +244,7 @@ func TestSaveReturnsSavedView(t *testing.T) {
 	values := view.Values
 	values.MaxIterations = 6
 
-	result := configview.Save(view.Page, view.Version, values, nil)
+	result := configview.Save(view.Page, view.Version, values, nil, nil)
 	if result.Outcome != configview.SaveSaved {
 		t.Fatalf("outcome = %v, error = %v, want saved", result.Outcome, result.Err)
 	}
@@ -271,7 +271,7 @@ func TestSaveReturnsFieldErrorsView(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := configview.Save(view.Page, view.Version, values, fieldErrors)
+	result := configview.Save(view.Page, view.Version, values, fieldErrors, nil)
 	if result.Outcome != configview.SaveFieldErrors {
 		t.Fatalf("outcome = %v, want field errors", result.Outcome)
 	}
@@ -292,7 +292,7 @@ func TestSaveReturnsSubmittedFieldErrorsBeforeLoadingConfig(t *testing.T) {
 	page := projectPage(project, readmodel.HealthOK)
 	fieldErrors := configedit.FieldErrors{"loop.max_iterations": "loop.max_iterations: invalid value \"nope\"; want an integer"}
 
-	result := configview.Save(page, "", configedit.Values{}, fieldErrors)
+	result := configview.Save(page, "", configedit.Values{}, fieldErrors, nil)
 	if result.Outcome != configview.SaveFieldErrors {
 		t.Fatalf("outcome = %v, error = %v, want submitted field errors", result.Outcome, result.Err)
 	}
@@ -309,7 +309,7 @@ func TestSaveReturnsConflictView(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := configview.Save(view.Page, view.Version, values, nil)
+	result := configview.Save(view.Page, view.Version, values, nil, nil)
 	if result.Outcome != configview.SaveConflict {
 		t.Fatalf("outcome = %v, error = %v, want conflict", result.Outcome, result.Err)
 	}
@@ -332,7 +332,7 @@ func TestSaveReturnsUnexpectedError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := configview.Save(view.Page, view.Version, view.Values, nil)
+	result := configview.Save(view.Page, view.Version, view.Values, nil, nil)
 	if result.Outcome != configview.SaveUnexpectedError || !errors.Is(result.Err, os.ErrNotExist) {
 		t.Fatalf("save result = %+v, want unexpected missing-file error", result)
 	}
@@ -349,7 +349,7 @@ func initializedProject(t *testing.T) string {
 
 func buildFormView(t *testing.T, project string) configview.View {
 	t.Helper()
-	view, err := configview.Build(projectPage(project, readmodel.HealthOK))
+	view, err := configview.Build(projectPage(project, readmodel.HealthOK), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

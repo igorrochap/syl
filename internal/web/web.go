@@ -24,6 +24,7 @@ var assets embed.FS
 type Server struct {
 	port         int
 	sylHome      sylhome.Dir
+	warningSink  readmodel.ModelWarningSink
 	token        string
 	model        func() (readmodel.Overview, error)
 	projectModel func(string) (readmodel.ProjectPage, error)
@@ -35,8 +36,8 @@ type Server struct {
 }
 
 // New constructs a server that reads live state from sylHome for every page request.
-func New(sylHome sylhome.Dir, port int) (*Server, error) {
-	return newServer(sylHome, port, nil)
+func New(sylHome sylhome.Dir, port int, sink readmodel.ModelWarningSink) (*Server, error) {
+	return newServer(sylHome, port, nil, sink)
 }
 
 // NewWithProcessLiveness constructs a server with an injected process check.
@@ -44,14 +45,16 @@ func NewWithProcessLiveness(
 	sylHome sylhome.Dir,
 	port int,
 	processAlive func(int) bool,
+	sink readmodel.ModelWarningSink,
 ) (*Server, error) {
-	return newServer(sylHome, port, processAlive)
+	return newServer(sylHome, port, processAlive, sink)
 }
 
 func newServer(
 	sylHome sylhome.Dir,
 	port int,
 	processAlive func(int) bool,
+	sink readmodel.ModelWarningSink,
 ) (*Server, error) {
 	token, err := newToken(rand.Reader)
 	if err != nil {
@@ -65,12 +68,11 @@ func newServer(
 	if err != nil {
 		return nil, fmt.Errorf("prepare web assets: %w", err)
 	}
-	reader := readmodel.NewReader(sylHome)
+	reader := readmodel.NewReaderWithProcessLiveness(sylHome, processAlive, sink)
 	dismissRun := func(runDir string) error {
 		return readmodel.Dismiss(sylHome, runDir)
 	}
 	if processAlive != nil {
-		reader = readmodel.NewReaderWithProcessLiveness(sylHome, processAlive)
 		dismissRun = func(runDir string) error {
 			return readmodel.DismissWithProcessLiveness(sylHome, runDir, processAlive)
 		}
@@ -78,6 +80,7 @@ func newServer(
 	return &Server{
 		port:         port,
 		sylHome:      sylHome,
+		warningSink:  sink,
 		token:        token,
 		model:        reader.ReadOverview,
 		projectModel: reader.ReadProject,

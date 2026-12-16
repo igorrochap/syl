@@ -2,17 +2,24 @@ package initializer
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/tui"
 	"github.com/igorrochap/syl/internal/ui"
@@ -21,12 +28,22 @@ import (
 )
 
 const (
-	gitignoreEntry    = ".syl/runs/"
-	qualityScriptPath = "scripts/quality.sh"
-	minimalAgents     = "# Project instructions\n\nThis project is managed with syl.\n"
-	recommendedRoles  = "recommended"
-	configuredRoles   = "configure"
+	gitignoreEntry     = ".syl/runs/"
+	qualityScriptPath  = "scripts/quality.sh"
+	configRelativePath = ".syl/config.toml"
+	minimalAgents      = "# Project instructions\n\nThis project is managed with syl.\n"
+	probeTimeout       = 5 * time.Second
+	noGitPlanHint      = "no git repo — use syl plan --no-remote until you add one"
 )
+
+var (
+	harnessChoices = []string{"claude", "codex", "opencode"}
+	remoteTrackers = []struct{ name, binary string }{{"github", "gh"}, {"gitlab", "glab"}}
+	trackerChoices = []string{"github", "local", "gitlab"}
+)
+
+// OtherModelOption is the final model choice that opens a free-text prompt.
+const OtherModelOption = "other…"
 
 type skillManifest struct {
 	Version int             `json:"version"`
@@ -47,12 +64,35 @@ type initPlan struct {
 	claudeLink           linkPlan
 	claudeFileLink       linkPlan
 	writeConfig          bool
+	configExists         bool
+	configChange         string
 	writeSkillsLock      bool
 	writeQualityScript   bool
 	updateGitignore      bool
 	changes              []string
 	initialized          bool
 	requiresConfirmation bool
+}
+
+// Options controls project initialization.
+type Options struct {
+	Yes        bool
+	DryRun     bool
+	ConfigPath string
+	Issues     *string
+	Reviews    *string
+	Skills     []string
+	Probe      func(string) ProbeResults
+	seed       *config.Config
+}
+
+// ProbeResults records the environment checks made before init prompts.
+type ProbeResults struct {
+	HarnessUnavailable map[string]string
+	TrackerUnavailable map[string]string
+	RemoteChecked      bool
+	GitRepository      bool
+	OriginRemote       bool
 }
 
 type linkPlan struct {
@@ -63,64 +103,264 @@ type linkPlan struct {
 	needed   bool
 }
 
-func initPromptSpecs(manifest skillManifest) []tui.PromptSpec {
+func initPromptSpecs(manifest skillManifest, probes ProbeResults, seed *config.Config) []tui.PromptSpec {
 	optional := optionalSkillNames(manifest)
+	defaults := configForSeed(seed)
+	if seed == nil {
+		defaults = applyAvailableInitDefaults(defaults, probes)
+	}
+	roles := config.NamedRoles(&defaults.Roles)
+	recommendedRolesConfig := config.RecommendedRoles()
+	recommendedRoles := config.NamedRoles(&recommendedRolesConfig)
+	roleOptions := make([]string, 0, len(roles))
+	selectedRoles := make([]string, 0, len(roles))
+	for index, role := range roles {
+		roleOptions = append(roleOptions, role.Name)
+		if seed != nil && *role.Config != *recommendedRoles[index].Config {
+			selectedRoles = append(selectedRoles, role.Name)
+		}
+	}
+	issuesPrompt := trackerPromptSpec("tracker.issues", "Issues tracker", defaults.Tracker.Issues, probes)
+	reviewsPrompt := trackerPromptSpec("tracker.reviews", "Review log", defaults.Tracker.Reviews, probes)
 	specs := make([]tui.PromptSpec, 0, 13)
 	if len(optional) > 0 {
 		specs = append(specs, tui.PromptSpec{Key: "optional", Label: "Optional skills", Kind: tui.MultiPrompt, Options: optional})
 	}
 	specs = append(specs,
-		tui.PromptSpec{Key: "tracker.issues", Label: "Issues tracker", Kind: tui.ChoicePrompt, Options: []string{"github", "local", "gitlab"}, DefaultValue: "github"},
-		tui.PromptSpec{Key: "tracker.reviews", Label: "Review log", Kind: tui.ChoicePrompt, Options: []string{"github", "local", "gitlab"}, DefaultValue: "local"},
-		tui.PromptSpec{Key: "roles", Label: "Role defaults", Kind: tui.ChoicePrompt, Options: []string{recommendedRoles, configuredRoles}, DefaultValue: recommendedRoles},
+		issuesPrompt,
+		reviewsPrompt,
+		tui.PromptSpec{Key: "roles", Label: "Which roles do you want to customize?", Kind: tui.MultiPrompt, Options: roleOptions, DefaultSelected: selectedRoles},
 	)
-	for _, spec := range rolePromptSpecs() {
-		spec.Skip = skipRolePrompt
-		specs = append(specs, spec)
+	return append(specs, rolePromptSpecs(roles, probes)...)
+}
+
+func applyAvailableInitDefaults(defaults config.Config, probes ProbeResults) config.Config {
+	unavailableTrackers := trackerUnavailableNotes(probes)
+	defaults.Tracker.Issues = config.Tracker(passingDefault(string(defaults.Tracker.Issues), trackerChoices, unavailableTrackers))
+	defaults.Tracker.Reviews = config.Tracker(passingDefault(string(defaults.Tracker.Reviews), trackerChoices, unavailableTrackers))
+	for _, role := range config.NamedRoles(&defaults.Roles) {
+		harness := config.Harness(passingDefault(string(role.Config.Harness), harnessChoices, probes.HarnessUnavailable))
+		if harness != role.Config.Harness {
+			role.Config.Harness = harness
+			role.Config.Model = config.Models(harness)[0]
+		}
+	}
+	return defaults
+}
+
+func trackerPromptSpec(key, label string, defaultValue config.Tracker, probes ProbeResults) tui.PromptSpec {
+	unavailable := trackerUnavailableNotes(probes)
+	labels, hints := annotatedChoices(trackerChoices, unavailable)
+	return tui.PromptSpec{
+		Key: key, Label: label, Kind: tui.ChoicePrompt, Options: trackerChoices,
+		OptionLabels: labels, OptionHints: hints,
+		DefaultValue: string(defaultValue),
+	}
+}
+
+func rolePromptSpecs(roles []config.NamedRole, probes ProbeResults) []tui.PromptSpec {
+	specs := make([]tui.PromptSpec, 0, len(roles)*4)
+	for _, role := range roles {
+		specs = append(specs, rolePromptSpecsFor(role, probes)...)
 	}
 	return specs
 }
 
-func rolePromptSpecs() []tui.PromptSpec {
+func rolePromptSpecsFor(role config.NamedRole, probes ProbeResults) []tui.PromptSpec {
+	name := role.Name
+	roleDefaults := role.Config
+	harnessKey := name + ".harness"
+	modelKey := name + ".model"
+	skip := func(answers map[string]tui.Answer) bool { return skipRolePrompt(answers, name) }
+	harnessLabels, harnessHints := annotatedChoices(harnessChoices, probes.HarnessUnavailable)
 	return []tui.PromptSpec{
-		{Key: "plan.harness", Label: "plan harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: "claude"},
-		{Key: "plan.model", Label: "plan model", Kind: tui.TextPrompt, DefaultValue: "claude-opus-5"},
-		{Key: "plan.effort", Label: "plan effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: "high"},
-		{Key: "implement.harness", Label: "implement harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: "codex"},
-		{Key: "implement.model", Label: "implement model", Kind: tui.TextPrompt, DefaultValue: "gpt-5.6-luna"},
-		{Key: "implement.effort", Label: "implement effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: "xhigh"},
-		{Key: "review.harness", Label: "review harness", Kind: tui.ChoicePrompt, Options: []string{"claude", "codex", "opencode"}, DefaultValue: "claude"},
-		{Key: "review.model", Label: "review model", Kind: tui.TextPrompt, DefaultValue: "claude-sonnet-5"},
-		{Key: "review.effort", Label: "review effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: "medium"},
+		{
+			Key: harnessKey, Label: name + " harness", Kind: tui.ChoicePrompt,
+			Options: harnessChoices, OptionLabels: harnessLabels, OptionHints: harnessHints,
+			DefaultValue: string(roleDefaults.Harness), Skip: skip,
+		},
+		{
+			Key: modelKey, Label: name + " model", Kind: tui.ChoicePrompt,
+			OptionsFor: func(answers map[string]tui.Answer) []string {
+				models := config.Models(config.Harness(answers[harnessKey].Value))
+				return append(models, OtherModelOption)
+			},
+			DefaultFor: func(answers map[string]tui.Answer) string {
+				harness := config.Harness(answers[harnessKey].Value)
+				if harness == roleDefaults.Harness {
+					if !config.IsKnownModel(harness, roleDefaults.Model) {
+						return OtherModelOption
+					}
+					return roleDefaults.Model
+				}
+				models := config.Models(harness)
+				return models[0]
+			},
+			Skip: skip,
+		},
+		{Key: modelKey + ".other", Label: name + " model", Kind: tui.TextPrompt, Required: true, DefaultFor: func(answers map[string]tui.Answer) string {
+			if config.Harness(answers[harnessKey].Value) != roleDefaults.Harness || config.IsKnownModel(roleDefaults.Harness, roleDefaults.Model) {
+				return ""
+			}
+			return roleDefaults.Model
+		}, Skip: func(answers map[string]tui.Answer) bool {
+			return skip(answers) || answers[modelKey].Value != OtherModelOption
+		}},
+		{Key: name + ".effort", Label: name + " effort", Kind: tui.ChoicePrompt, Options: []string{"low", "medium", "high", "xhigh"}, DefaultValue: string(roleDefaults.Effort), Skip: skip},
 	}
 }
 
-func skipRolePrompt(answers map[string]tui.Answer) bool {
-	return answers["roles"].Value == recommendedRoles
+func annotatedChoices(choices []string, unavailable map[string]string) (map[string]string, map[string]string) {
+	labels := make(map[string]string)
+	hints := make(map[string]string)
+	for _, choice := range choices {
+		note := unavailable[choice]
+		if note == "" {
+			continue
+		}
+		labels[choice] = choice + "  (" + note + ")"
+		hints[choice] = note
+	}
+	return labels, hints
 }
 
-func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest) (initPlan, bool, error) {
+func passingDefault(defaultValue string, choices []string, unavailable map[string]string) string {
+	if unavailable[defaultValue] == "" {
+		return defaultValue
+	}
+	for _, choice := range choices {
+		if unavailable[choice] == "" {
+			return choice
+		}
+	}
+	return defaultValue
+}
+
+// ProbeEnvironment checks local Harness, Tracker, and remote availability.
+func ProbeEnvironment(projectRoot string) ProbeResults {
+	results := ProbeResults{
+		HarnessUnavailable: make(map[string]string),
+		TrackerUnavailable: make(map[string]string),
+	}
+	probeHarnesses(&results)
+	probeTrackers(&results)
+	probeProjectRemote(projectRoot, &results)
+	return results
+}
+
+func probeHarnesses(results *ProbeResults) {
+	for _, harness := range harnessChoices {
+		if _, err := exec.LookPath(harness); err != nil {
+			results.HarnessUnavailable[harness] = "not found on PATH"
+		}
+	}
+}
+
+func probeTrackers(results *ProbeResults) {
+	for _, tracker := range remoteTrackers {
+		if _, err := exec.LookPath(tracker.binary); err != nil {
+			results.TrackerUnavailable[tracker.name] = tracker.binary + " not found on PATH"
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+		err := exec.CommandContext(ctx, tracker.binary, "auth", "status").Run()
+		contextErr := ctx.Err()
+		cancel()
+		if err != nil {
+			results.TrackerUnavailable[tracker.name] = trackerAuthNote(contextErr)
+		}
+	}
+}
+
+func trackerAuthNote(contextErr error) string {
+	if errors.Is(contextErr, context.DeadlineExceeded) {
+		return "auth status timed out"
+	}
+	return "not authenticated"
+}
+
+func probeProjectRemote(projectRoot string, results *ProbeResults) {
+	results.RemoteChecked = true
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	rootErr := exec.CommandContext(ctx, "git", "-C", projectRoot, "rev-parse", "--is-inside-work-tree").Run()
+	cancel()
+	if rootErr != nil {
+		return
+	}
+	results.GitRepository = true
+	ctx, cancel = context.WithTimeout(context.Background(), probeTimeout)
+	err := exec.CommandContext(ctx, "git", "-C", projectRoot, "remote", "get-url", "origin").Run()
+	cancel()
+	if err == nil {
+		results.OriginRemote = true
+	}
+}
+
+func trackerUnavailableNotes(probes ProbeResults) map[string]string {
+	notes := make(map[string]string, len(remoteTrackers))
+	for _, tracker := range remoteTrackers {
+		note := probes.TrackerUnavailable[tracker.name]
+		if !probes.RemoteChecked {
+			if note != "" {
+				notes[tracker.name] = note
+			}
+			continue
+		}
+		if !probes.GitRepository {
+			note = joinProbeNotes(note, noGitPlanHint)
+		} else if !probes.OriginRemote {
+			note = joinProbeNotes(note, "no origin remote")
+		}
+		if note != "" {
+			notes[tracker.name] = note
+		}
+	}
+	return notes
+}
+
+func joinProbeNotes(notes ...string) string {
+	var joined []string
+	for _, note := range notes {
+		if note != "" {
+			joined = append(joined, note)
+		}
+	}
+	return strings.Join(joined, "; ")
+}
+
+func skipRolePrompt(answers map[string]tui.Answer, role string) bool {
+	return !slices.Contains(answers["roles"].Selected, role)
+}
+
+func runInitWizard(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options, probes ProbeResults) (initPlan, bool, error) {
 	var plan initPlan
 	finalizer := func(answers map[string]tui.Answer) (tui.PromptSpec, bool, error) {
-		projectConfig, optional, err := configFromAnswers(answers)
-		if err != nil {
-			return tui.PromptSpec{}, false, err
-		}
+		projectConfig, optional := configFromAnswers(answers, options.seed)
+		var err error
 		plan, err = makeInitPlan(projectRoot, projectConfig, manifest, optional)
 		if err != nil {
 			return tui.PromptSpec{}, false, err
 		}
-		if len(plan.changes) == 0 || !plan.requiresConfirmation {
-			return tui.PromptSpec{}, false, nil
-		}
-		return tui.PromptSpec{Key: "confirmation", Label: changesPrompt(plan), Kind: tui.ChoicePrompt, Options: []string{"yes", "no"}, DefaultValue: "no"}, true, nil
+		spec, askForConfirmation := initConfirmationPrompt(plan, options)
+		return spec, askForConfirmation, nil
 	}
-	answers, err := tui.RunWithRenderer(input, output, initPromptSpecs(manifest), finalizer, initPromptRenderer(output))
+	specs := initPromptSpecs(manifest, probes, options.seed)
+	answers, err := tui.RunWithRenderer(input, output, specs, finalizer, initPromptRenderer(output))
 	if err != nil {
 		return initPlan{}, false, err
 	}
 	confirmed := !plan.requiresConfirmation || answers["confirmation"].Value == "yes"
 	return plan, confirmed, nil
+}
+
+func initConfirmationPrompt(plan initPlan, options Options) (tui.PromptSpec, bool) {
+	if options.DryRun || len(plan.changes) == 0 || !plan.requiresConfirmation {
+		return tui.PromptSpec{}, false
+	}
+	return tui.PromptSpec{
+		Key: "confirmation", Label: changesPrompt(plan), Kind: tui.ChoicePrompt,
+		Options: []string{"yes", "no"}, DefaultValue: "no",
+	}, true
 }
 
 func initPromptRenderer(output io.Writer) tui.ViewRenderer {
@@ -153,33 +393,41 @@ func promptRenderer(caps ui.Caps) tui.ViewRenderer {
 	}
 }
 
-func configFromAnswers(answers map[string]tui.Answer) (config.Config, []string, error) {
-	defaults := roleDefaults()
-	value := func(key string) string {
-		if answer := answers[key].Value; answer != "" {
-			return answer
+func configFromAnswers(answers map[string]tui.Answer, seed *config.Config) (config.Config, []string) {
+	projectConfig := configForSeed(seed)
+	rolesConfig := projectConfig.Roles
+	recommendedRoles := config.RecommendedRoles()
+	roles := config.NamedRoles(&rolesConfig)
+	recommended := config.NamedRoles(&recommendedRoles)
+	for index := range roles {
+		role := &roles[index]
+		if !slices.Contains(answers["roles"].Selected, role.Name) {
+			*role.Config = *recommended[index].Config
+			continue
 		}
-		return defaults[key]
+		if answer, exists := answers[role.Name+".harness"]; exists {
+			role.Config.Harness = config.Harness(answer.Value)
+		}
+		if answer, exists := answers[role.Name+".model"]; exists {
+			role.Config.Model = answer.Value
+			if answer.Value == OtherModelOption {
+				role.Config.Model = answers[role.Name+".model.other"].Value
+			}
+		}
+		if answer, exists := answers[role.Name+".effort"]; exists {
+			role.Config.Effort = config.Effort(answer.Value)
+		}
 	}
-	roles := config.RolesConfig{
-		Plan:      config.RoleConfig{Harness: config.Harness(value("plan.harness")), Model: value("plan.model"), Effort: config.Effort(value("plan.effort")), MCP: true, SandboxMode: config.SandboxModeFullAccess},
-		Implement: config.RoleConfig{Harness: config.Harness(value("implement.harness")), Model: value("implement.model"), Effort: config.Effort(value("implement.effort")), MCP: true, SandboxMode: config.SandboxModeFullAccess},
-		Review:    config.RoleConfig{Harness: config.Harness(value("review.harness")), Model: value("review.model"), Effort: config.Effort(value("review.effort")), SandboxMode: config.SandboxModeFullAccess},
-	}
-	return config.Config{
-		Tracker: config.TrackerConfig{Issues: config.Tracker(value("tracker.issues")), Reviews: config.Tracker(value("tracker.reviews"))},
-		Roles:   roles, Loop: config.LoopConfig{MaxIterations: 3, MaxGateAttempts: 3, NitBudget: 5},
-		Notifications: config.NotificationsConfig{Enabled: true},
-		Worktree:      config.WorktreeConfig{Root: config.DefaultWorktreeRoot},
-	}, answers["optional"].Selected, nil
+	projectConfig.Tracker = config.TrackerConfig{Issues: config.Tracker(answers["tracker.issues"].Value), Reviews: config.Tracker(answers["tracker.reviews"].Value)}
+	projectConfig.Roles = rolesConfig
+	return projectConfig, answers["optional"].Selected
 }
 
-func roleDefaults() map[string]string {
-	defaults := make(map[string]string, len(rolePromptSpecs()))
-	for _, spec := range rolePromptSpecs() {
-		defaults[spec.Key] = spec.DefaultValue
+func configForSeed(seed *config.Config) config.Config {
+	if seed != nil {
+		return *seed
 	}
-	return defaults
+	return config.DefaultConfig()
 }
 
 func optionalSkillNames(manifest skillManifest) []string {
@@ -203,8 +451,15 @@ func changesPrompt(plan initPlan) string {
 	return builder.String()
 }
 
-// Run initializes a project using the vendored skill set and interactive prompt engine.
-func Run(projectRoot string, input io.Reader, output io.Writer) error {
+// RunWithOptions initializes a project interactively or with explicit defaults.
+func RunWithOptions(projectRoot string, input io.Reader, output io.Writer, options Options) error {
+	if options.ConfigPath != "" {
+		seed, err := config.LoadFile(options.ConfigPath)
+		if err != nil {
+			return err
+		}
+		options.seed = &seed
+	}
 	if err := rejectRealClaudePath(projectRoot); err != nil {
 		return err
 	}
@@ -213,31 +468,410 @@ func Run(projectRoot string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	plan, confirmed, err := runInitWizard(projectRoot, input, output, manifest)
+	var probes ProbeResults
+	if options.Probe != nil {
+		probes = options.Probe(projectRoot)
+	}
+	plan, confirmed, err := planInitialization(projectRoot, input, output, manifest, options, probes)
 	if err != nil {
 		return err
 	}
+	return finishInitPlan(output, plan, confirmed, options.DryRun, probes)
+}
+
+func finishInitPlan(output io.Writer, plan initPlan, confirmed, dryRun bool, probes ProbeResults) error {
 	if len(plan.changes) == 0 {
-		fmt.Fprintln(output, "Project is already initialized; no changes needed.")
+		_, _ = fmt.Fprintln(output, "Project is already initialized; no changes needed.")
 		return nil
 	}
-
-	if len(plan.changes) > 0 {
-		fmt.Fprintln(output, "Changes:")
-		for _, change := range plan.changes {
-			fmt.Fprintf(output, "- %s\n", change)
-		}
+	if dryRun {
+		return printInitDryRun(output, plan)
 	}
+	_ = writeChangeList(output, plan.changes)
 	if plan.requiresConfirmation && !confirmed {
-		fmt.Fprintln(output, "No changes made.")
+		_, _ = fmt.Fprintln(output, "No changes made.")
 		return nil
 	}
 
 	if err := applyInitPlan(plan); err != nil {
 		return err
 	}
-	fmt.Fprintf(output, "Initialized project in %s (config %s).\n", projectRoot, filepath.ToSlash(filepath.Join(".syl", "config.toml")))
+	caps := ui.DetectCaps(output)
+	_ = ui.New(output, caps).InitSummary(buildInitSummary(plan, probes, caps))
 	return nil
+}
+
+func buildInitSummary(plan initPlan, probes ProbeResults, caps ui.Caps) ui.InitSummary {
+	checks, remediationSteps := checkSelectedEnvironment(plan, probes)
+	nextSteps := remediationSteps
+	nextSteps = append(nextSteps, initSummaryNextSteps(plan, probes)...)
+	return ui.InitSummary{
+		Title:       "Initialized syl in " + displayInitRoot(plan.root),
+		Wrote:       initSummaryWrites(plan, caps),
+		Environment: checks,
+		NextSteps:   nextSteps,
+	}
+}
+
+func initSummaryWrites(plan initPlan, caps ui.Caps) []string {
+	var writes []string
+	if plan.writeConfig {
+		roles := config.NamedRoles(&plan.config.Roles)
+		roleDescriptions := make([]string, 0, len(roles))
+		for _, role := range roles {
+			roleDescriptions = append(roleDescriptions, fmt.Sprintf("%s %s/%s (%s)", role.Name, role.Config.Harness, role.Config.Model, role.Config.Effort))
+		}
+		writes = append(writes, fmt.Sprintf("%-22s %s", configRelativePath, strings.Join(roleDescriptions, roleSeparator(caps))))
+	}
+	if len(plan.installedSkills) > 0 {
+		optional := optionalSkillsWritten(plan)
+		description := fmt.Sprintf("%d skills", len(plan.installedSkills))
+		if len(optional) > 0 {
+			description += fmt.Sprintf(" (%d optional: %s)", len(optional), strings.Join(optional, ", "))
+		}
+		writes = append(writes, fmt.Sprintf("%-22s %s", ".agents/skills/", description))
+	}
+	changedPaths := initSummaryChangedPaths(plan, caps)
+	if len(changedPaths) > 0 {
+		writes = append(writes, strings.Join(changedPaths, ", "))
+	}
+	return writes
+}
+
+func initSummaryChangedPaths(plan initPlan, caps ui.Caps) []string {
+	var changedPaths []string
+	if plan.createAgents {
+		changedPaths = append(changedPaths, "AGENTS.md")
+	}
+	if plan.claudeFileLink.needed {
+		changedPaths = append(changedPaths, "CLAUDE.md"+linkArrow(caps)+"AGENTS.md")
+	}
+	if plan.claudeLink.needed {
+		changedPaths = append(changedPaths, ".claude"+linkArrow(caps)+".agents")
+	}
+	if plan.writeQualityScript {
+		changedPaths = append(changedPaths, qualityScriptPath)
+	}
+	if plan.updateGitignore {
+		changedPaths = append(changedPaths, ".gitignore")
+	}
+	if plan.writeSkillsLock {
+		changedPaths = append(changedPaths, skillsLockRelativePath)
+	}
+	return changedPaths
+}
+
+func roleSeparator(caps ui.Caps) string {
+	if caps.Unicode {
+		return " · "
+	}
+	return " | "
+}
+
+func linkArrow(caps ui.Caps) string {
+	if caps.Unicode {
+		return " → "
+	}
+	return " -> "
+}
+
+func checkSelectedEnvironment(plan initPlan, probes ProbeResults) ([]ui.InitEnvironmentCheck, []string) {
+	checks, remediationSteps := checkSelectedHarnesses(plan.config, probes)
+	trackerChecks, trackerSteps := checkSelectedTrackers(plan.config, probes)
+	checks = append(checks, trackerChecks...)
+	return checks, append(remediationSteps, trackerSteps...)
+}
+
+func checkSelectedHarnesses(projectConfig config.Config, probes ProbeResults) ([]ui.InitEnvironmentCheck, []string) {
+	roles := config.NamedRoles(&projectConfig.Roles)
+	rolesByHarness := make(map[string][]string)
+	harnessOrder := make([]string, 0, len(roles))
+	for _, role := range roles {
+		harness := string(role.Config.Harness)
+		if _, seen := rolesByHarness[harness]; !seen {
+			harnessOrder = append(harnessOrder, harness)
+		}
+		rolesByHarness[harness] = append(rolesByHarness[harness], role.Name)
+	}
+	var checks []ui.InitEnvironmentCheck
+	var remediationSteps []string
+	for _, harness := range harnessOrder {
+		detail := probes.HarnessUnavailable[harness]
+		checks = append(checks, ui.InitEnvironmentCheck{Name: harness, Detail: detail, Available: detail == ""})
+		if detail != "" {
+			roles := joinRoleNames(rolesByHarness[harness])
+			remediationSteps = append(remediationSteps, fmt.Sprintf("Install %s or switch %s harness in %s", harness, roles, configRelativePath))
+		}
+	}
+	return checks, remediationSteps
+}
+
+func joinRoleNames(roles []string) string {
+	if len(roles) < 3 {
+		return strings.Join(roles, " and ")
+	}
+	return strings.Join(roles[:len(roles)-1], ", ") + ", and " + roles[len(roles)-1]
+}
+
+func checkSelectedTrackers(projectConfig config.Config, probes ProbeResults) ([]ui.InitEnvironmentCheck, []string) {
+	seenTrackers := make(map[config.Tracker]bool)
+	var checks []ui.InitEnvironmentCheck
+	var remediationSteps []string
+	for _, tracker := range []config.Tracker{projectConfig.Tracker.Issues, projectConfig.Tracker.Reviews} {
+		if tracker == config.TrackerLocal {
+			continue
+		}
+		if seenTrackers[tracker] {
+			continue
+		}
+		seenTrackers[tracker] = true
+		name := trackerEnvironmentName(tracker)
+		unavailable := probes.TrackerUnavailable[string(tracker)]
+		detail := unavailable
+		if detail == "" {
+			detail = "authenticated"
+		}
+		checks = append(checks, ui.InitEnvironmentCheck{Name: name, Detail: detail, Available: unavailable == ""})
+		if unavailable != "" {
+			remediationSteps = append(remediationSteps, fmt.Sprintf("Install or authenticate %s, or choose another tracker in %s", name, configRelativePath))
+		}
+	}
+	return checks, remediationSteps
+}
+
+func initSummaryNextSteps(plan initPlan, probes ProbeResults) []string {
+	var nextSteps []string
+	if plan.writeQualityScript {
+		nextSteps = append(nextSteps, fmt.Sprintf("Fill in %s with your project's checks", qualityScriptPath))
+	}
+	if probes.RemoteChecked && !probes.OriginRemote {
+		nextSteps = append(nextSteps, "syl plan --no-remote")
+	}
+	return append(nextSteps, `syl plan "<topic>"`)
+}
+
+func optionalSkillsWritten(plan initPlan) []string {
+	optional := make(map[string]bool)
+	for _, skill := range plan.manifest.Skills {
+		if skill.Classification == "optional" {
+			optional[skill.Name] = true
+		}
+	}
+	var names []string
+	for _, name := range plan.installedSkills {
+		if optional[name] {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func trackerEnvironmentName(tracker config.Tracker) string {
+	for _, remoteTracker := range remoteTrackers {
+		if string(tracker) == remoteTracker.name {
+			return remoteTracker.binary
+		}
+	}
+	return string(tracker)
+}
+
+func displayInitRoot(root string) string {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return root
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return absRoot
+	}
+	if absRoot == filepath.Clean(home) {
+		return "~"
+	}
+	relative, err := filepath.Rel(home, absRoot)
+	if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "~" + string(filepath.Separator) + relative
+	}
+	return absRoot
+}
+
+func planInitialization(projectRoot string, input io.Reader, output io.Writer, manifest skillManifest, options Options, probes ProbeResults) (initPlan, bool, error) {
+	if options.Yes {
+		plan, err := makeNonInteractiveInitPlan(projectRoot, manifest, options)
+		return plan, true, err
+	}
+	return runInitWizard(projectRoot, input, output, manifest, options, probes)
+}
+
+func printInitDryRun(output io.Writer, plan initPlan) error {
+	if err := writeChangeList(output, initDryRunChanges(plan)); err != nil {
+		return err
+	}
+	if plan.configExists {
+		return nil
+	}
+	return writeRenderedConfig(output, plan.config)
+}
+
+func initDryRunChanges(plan initPlan) []string {
+	changes := make([]string, 0, len(plan.changes)+1)
+	for _, change := range plan.changes {
+		if plan.configExists && plan.writeConfig && change == plan.configChange {
+			continue
+		}
+		changes = append(changes, change)
+	}
+	if !plan.configExists || !plan.writeConfig {
+		return changes
+	}
+	keyChanges, err := configKeyChanges(config.Path(plan.root), config.Render(plan.config))
+	if err != nil || len(keyChanges) == 0 {
+		return append(changes, plan.configChange)
+	}
+	return append(changes, keyChanges...)
+}
+
+func writeRenderedConfig(output io.Writer, projectConfig config.Config) error {
+	_, err := fmt.Fprintf(output, "\nConfig (%s):\n%s", filepath.ToSlash(configRelativePath), config.Render(projectConfig))
+	return err
+}
+
+func writeChangeList(output io.Writer, changes []string) error {
+	if _, err := fmt.Fprintln(output, "Changes:"); err != nil {
+		return err
+	}
+	for _, change := range changes {
+		if _, err := fmt.Fprintf(output, "- %s\n", change); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func configKeyChanges(configPath, rendered string) ([]string, error) {
+	contents, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", configPath, err)
+	}
+	currentValues, err := decodeConfigValues(configPath, string(contents))
+	if err != nil {
+		return nil, err
+	}
+	plannedValues, err := decodeConfigValues("planned config", rendered)
+	if err != nil {
+		return nil, err
+	}
+	return diffConfigValues(currentValues, plannedValues), nil
+}
+
+func decodeConfigValues(name, contents string) (map[string]any, error) {
+	var decoded map[string]any
+	if _, err := toml.Decode(contents, &decoded); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", name, err)
+	}
+	values := make(map[string]any)
+	flattenConfig(decoded, "", values)
+	return values, nil
+}
+
+func diffConfigValues(currentValues, plannedValues map[string]any) []string {
+	keys := make(map[string]struct{}, len(currentValues)+len(plannedValues))
+	for key := range currentValues {
+		keys[key] = struct{}{}
+	}
+	for key := range plannedValues {
+		keys[key] = struct{}{}
+	}
+
+	sortedKeys := make([]string, 0, len(keys))
+	for key := range keys {
+		sortedKeys = append(sortedKeys, key)
+	}
+	sort.Strings(sortedKeys)
+	var changes []string
+	for _, key := range sortedKeys {
+		oldValue, existed := currentValues[key]
+		newValue, plannedExists := plannedValues[key]
+		if existed && plannedExists && reflect.DeepEqual(oldValue, newValue) {
+			continue
+		}
+		oldText, newText := "<missing>", "<missing>"
+		if existed {
+			oldText = formatConfigValue(oldValue)
+		}
+		if plannedExists {
+			newText = formatConfigValue(newValue)
+		}
+		changes = append(changes, fmt.Sprintf("%s: %s → %s", key, oldText, newText))
+	}
+	return changes
+}
+
+func formatConfigValue(value any) string {
+	text, isString := value.(string)
+	if !isString {
+		return fmt.Sprint(value)
+	}
+	if text == "" || text == "true" || text == "false" {
+		return strconv.Quote(text)
+	}
+	if _, err := strconv.ParseFloat(text, 64); err == nil {
+		return strconv.Quote(text)
+	}
+	return text
+}
+
+func flattenConfig(values map[string]any, prefix string, flattened map[string]any) {
+	for key, value := range values {
+		path := key
+		if prefix != "" {
+			path = prefix + "." + key
+		}
+		if nested, ok := value.(map[string]any); ok {
+			flattenConfig(nested, path, flattened)
+			continue
+		}
+		flattened[path] = value
+	}
+}
+
+func makeNonInteractiveInitPlan(projectRoot string, manifest skillManifest, options Options) (initPlan, error) {
+	projectConfig := configForSeed(options.seed)
+	issues, err := trackerOrDefault("issues tracker", projectConfig.Tracker.Issues, options.Issues)
+	if err != nil {
+		return initPlan{}, err
+	}
+	reviews, err := trackerOrDefault("review log", projectConfig.Tracker.Reviews, options.Reviews)
+	if err != nil {
+		return initPlan{}, err
+	}
+	acceptedSkills := optionalSkillNames(manifest)
+	for _, skill := range options.Skills {
+		if !slices.Contains(acceptedSkills, skill) {
+			return initPlan{}, fmt.Errorf("unknown optional skill %q; accepted values: %s", skill, strings.Join(acceptedSkills, ", "))
+		}
+	}
+	projectConfig.Tracker = config.TrackerConfig{Issues: issues, Reviews: reviews}
+	return makeInitPlan(projectRoot, projectConfig, manifest, options.Skills)
+}
+
+func trackerOrDefault(label string, defaultValue config.Tracker, override *string) (config.Tracker, error) {
+	if override == nil {
+		return defaultValue, nil
+	}
+	trackerValue := config.Tracker(*override)
+	acceptedTrackers := config.Trackers()
+	if !slices.Contains(acceptedTrackers, trackerValue) {
+		return "", fmt.Errorf("unknown %s %q; accepted values: %s", label, *override, trackerValues(acceptedTrackers))
+	}
+	return trackerValue, nil
+}
+
+func trackerValues(trackers []config.Tracker) string {
+	values := make([]string, len(trackers))
+	for index, tracker := range trackers {
+		values[index] = string(tracker)
+	}
+	return strings.Join(values, ", ")
 }
 
 func readSkillManifest() (skillManifest, error) {
@@ -268,29 +902,51 @@ func readSkillManifest() (skillManifest, error) {
 func makeInitPlan(projectRoot string, projectConfig config.Config, manifest skillManifest, optional []string) (initPlan, error) {
 	plan := initPlan{root: projectRoot, config: projectConfig, manifest: manifest}
 	plan.initialized = hasInitMarker(projectRoot)
+	if err := planSkillAssets(&plan, manifest, optional); err != nil {
+		return initPlan{}, err
+	}
+	if err := planProjectAssets(&plan, projectConfig); err != nil {
+		return initPlan{}, err
+	}
+	if err := planGitignore(&plan); err != nil {
+		return initPlan{}, err
+	}
+	if plan.initialized && len(plan.changes) > 0 {
+		plan.requiresConfirmation = true
+	}
+	return plan, nil
+}
+
+func planSkillAssets(plan *initPlan, manifest skillManifest, optional []string) error {
+	projectRoot := plan.root
 	installedSkills, skillChanges, err := planSkills(projectRoot, manifest, optional)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	plan.installedSkills = installedSkills
 	plan.changes = append(plan.changes, skillChanges...)
 	plan.writeSkillsLock, err = needsSkillsLockUpdate(projectRoot, manifest, installedSkills)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	if plan.writeSkillsLock {
 		if _, exists, err := readSkillsLock(projectRoot); err != nil {
-			return initPlan{}, err
+			return err
 		} else if exists {
 			plan.changes = append(plan.changes, "update "+skillsLockRelativePath)
 		} else {
 			plan.changes = append(plan.changes, "write "+skillsLockRelativePath)
 		}
 	}
+	return nil
+}
 
+func planProjectAssets(plan *initPlan, projectConfig config.Config) error {
+	projectRoot := plan.root
+	var err error
 	plan.createAgents, err = needsAgentsFile(projectRoot)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	if plan.createAgents {
 		plan.changes = append(plan.changes, "create AGENTS.md")
@@ -298,7 +954,7 @@ func makeInitPlan(projectRoot string, projectConfig config.Config, manifest skil
 
 	plan.writeQualityScript, err = needsQualityScript(projectRoot)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	if plan.writeQualityScript {
 		plan.changes = append(plan.changes, "write "+qualityScriptPath)
@@ -306,36 +962,37 @@ func makeInitPlan(projectRoot string, projectConfig config.Config, manifest skil
 
 	claudeLink, claudeFileLink, linkChanges, err := planLayout(projectRoot)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	plan.claudeLink = claudeLink
 	plan.claudeFileLink = claudeFileLink
 	plan.changes = append(plan.changes, linkChanges...)
 	plan.requiresConfirmation = claudeLink.replace || claudeFileLink.replace
 
-	var configChange string
-	var configRequiresConfirmation bool
-	plan.writeConfig, configChange, configRequiresConfirmation, err = planConfig(projectRoot, projectConfig)
+	plannedConfig, err := planConfig(projectRoot, projectConfig)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
-	if configChange != "" {
-		plan.changes = append(plan.changes, configChange)
-		plan.requiresConfirmation = plan.requiresConfirmation || configRequiresConfirmation
+	plan.writeConfig = plannedConfig.write
+	plan.configExists = plannedConfig.exists
+	plan.configChange = plannedConfig.change
+	if plannedConfig.change != "" {
+		plan.changes = append(plan.changes, plannedConfig.change)
+		plan.requiresConfirmation = plan.requiresConfirmation || plannedConfig.requiresConfirmation
 	}
+	return nil
+}
 
-	plan.updateGitignore, err = gitignoreNeedsUpdate(projectRoot)
+func planGitignore(plan *initPlan) error {
+	var err error
+	plan.updateGitignore, err = gitignoreNeedsUpdate(plan.root)
 	if err != nil {
-		return initPlan{}, err
+		return err
 	}
 	if plan.updateGitignore {
 		plan.changes = append(plan.changes, "ensure .syl/runs/ is gitignored")
 	}
-	if plan.initialized && len(plan.changes) > 0 {
-		plan.requiresConfirmation = true
-	}
-
-	return plan, nil
+	return nil
 }
 
 func planSkills(projectRoot string, manifest skillManifest, optional []string) ([]string, []string, error) {
@@ -409,25 +1066,34 @@ func planLayout(projectRoot string) (linkPlan, linkPlan, []string, error) {
 	return claudeLink, claudeFileLink, changes, nil
 }
 
-func planConfig(projectRoot string, projectConfig config.Config) (bool, string, bool, error) {
+type plannedConfig struct {
+	write                bool
+	exists               bool
+	change               string
+	requiresConfirmation bool
+}
+
+func planConfig(projectRoot string, projectConfig config.Config) (plannedConfig, error) {
 	configPath := config.Path(projectRoot)
 	configInfo, err := os.Lstat(configPath)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return true, "write " + filepath.ToSlash(filepath.Join(".syl", "config.toml")), false, nil
+		return plannedConfig{write: true, change: "write " + filepath.ToSlash(configRelativePath)}, nil
 	case err != nil:
-		return false, "", false, fmt.Errorf("inspect config %s: %w", configPath, err)
+		return plannedConfig{}, fmt.Errorf("inspect config %s: %w", configPath, err)
 	case configInfo.IsDir():
-		return false, "", false, fmt.Errorf("config path %s is a directory", configPath)
+		return plannedConfig{}, fmt.Errorf("config path %s is a directory", configPath)
 	}
 	contents, err := os.ReadFile(configPath)
 	if err != nil {
-		return false, "", false, fmt.Errorf("read config %s: %w", configPath, err)
+		return plannedConfig{exists: true}, fmt.Errorf("read config %s: %w", configPath, err)
 	}
 	if bytes.Equal(contents, []byte(config.Render(projectConfig))) {
-		return false, "", false, nil
+		return plannedConfig{exists: true}, nil
 	}
-	return true, "update " + filepath.ToSlash(filepath.Join(".syl", "config.toml")), true, nil
+	return plannedConfig{
+		write: true, exists: true, change: "update " + filepath.ToSlash(configRelativePath), requiresConfirmation: true,
+	}, nil
 }
 
 func applyInitPlan(plan initPlan) error {

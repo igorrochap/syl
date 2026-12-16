@@ -52,7 +52,7 @@ func (a *App) recoverCommand() *cobra.Command {
 			if err := validateRecoveryFlags(cmd, args); err != nil {
 				return err
 			}
-			projectConfig, err := a.loadProjectConfig(cmd.ErrOrStderr())
+			projectConfig, err := a.loadProjectConfig(cmd.Context(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}

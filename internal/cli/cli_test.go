@@ -40,6 +40,52 @@ func TestRunHelpListsAllCommands(t *testing.T) {
 	}
 }
 
+func TestUsageWarnsAndSucceedsForUncataloguedRoleModel(t *testing.T) {
+	root := t.TempDir()
+	if _, err := config.Init(root); err != nil {
+		t.Fatal(err)
+	}
+	path := config.Path(root)
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = []byte(strings.Replace(string(contents), `model = "gpt-6-luna"`, `model = "gpt-6-lunar"`, 1))
+	if err := os.WriteFile(path, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".syl", "runs", "test-run"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"usage", "test-run"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("usage exit = %d, stderr = %q; want success", code, stderr.String())
+	}
+	want := "syl: warning: roles.implement.model \"gpt-6-lunar\" is not a known codex model\n"
+	if strings.Count(stderr.String(), want) != 1 || !strings.Contains(stdout.String(), "recomputed from transcripts") {
+		t.Fatalf("usage stdout/stderr = %q / %q, want one warning and successful usage output", stdout.String(), stderr.String())
+	}
+}
+
+func TestUsageDoesNotWarnForCatalogModels(t *testing.T) {
+	root := t.TempDir()
+	if _, err := config.Init(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".syl", "runs", "test-run"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"usage", "test-run"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("usage exit = %d, stderr = %q; want success", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want no model warning", stderr.String())
+	}
+}
+
 func TestImplementHelpExplainsWorktreeDependencySetup(t *testing.T) {
 	fixture := newTopSeamFixture(t)
 

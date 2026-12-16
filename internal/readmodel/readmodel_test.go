@@ -1185,19 +1185,19 @@ func openSylHome(t *testing.T, path string) sylhome.Dir {
 
 func newReader(t *testing.T, path string) *readmodel.Reader {
 	t.Helper()
-	return readmodel.NewReaderWithProcessLiveness(openSylHome(t, path), testProcessAlive)
+	return readmodel.NewReaderWithProcessLiveness(openSylHome(t, path), testProcessAlive, nil)
 }
 
 func newReaderWithFileSystem(t *testing.T, path string, files readmodel.FileSystem) *readmodel.Reader {
 	t.Helper()
 	return readmodel.NewReaderWithFileSystemAndProcessLiveness(
-		openSylHome(t, path), files, testProcessAlive,
+		openSylHome(t, path), files, testProcessAlive, nil,
 	)
 }
 
 func readOverview(t *testing.T, path string) (readmodel.Overview, error) {
 	t.Helper()
-	return readmodel.NewReaderWithProcessLiveness(openSylHome(t, path), testProcessAlive).ReadOverview()
+	return readmodel.NewReaderWithProcessLiveness(openSylHome(t, path), testProcessAlive, nil).ReadOverview()
 }
 
 func dismiss(t *testing.T, path, runDir string) error {

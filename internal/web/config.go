@@ -35,7 +35,7 @@ func (s *Server) configPage(writer http.ResponseWriter, request *http.Request) {
 		writeConfigPageError(writer, err)
 		return
 	}
-	view, err := configview.Build(page)
+	view, err := configview.Build(page, s.warningSink)
 	if err != nil {
 		writeConfigPageError(writer, err)
 		return
@@ -68,14 +68,14 @@ func (s *Server) saveConfig(writer http.ResponseWriter, request *http.Request) {
 	if !ok {
 		return
 	}
-	snapshot, err := configedit.Load(page.Project.Path)
+	snapshot, err := configedit.Load(page.Project.Path, s.warningSink)
 	if err != nil {
 		writeServerError(writer, err)
 		return
 	}
 	values, fieldErrors := configedit.Parse(request.Form, snapshot.Values)
 	version := request.Form.Get("version")
-	result := configview.Save(page, version, values, fieldErrors)
+	result := configview.Save(page, version, values, fieldErrors, s.warningSink)
 	s.renderConfigSaveResult(writer, request, projectPath, result)
 }
 

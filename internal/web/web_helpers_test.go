@@ -16,7 +16,7 @@ import (
 )
 
 func TestHandlerRoutesContentAndNotFound(t *testing.T) {
-	server, err := New(testSylHome(t), 7777)
+	server, err := New(testSylHome(t), 7777, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestHandlerRoutesContentAndNotFound(t *testing.T) {
 }
 
 func TestHandlerRendersReadModelErrors(t *testing.T) {
-	server, err := New(testSylHome(t), 7777)
+	server, err := New(testSylHome(t), 7777, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestHandlerRendersReadModelErrors(t *testing.T) {
 }
 
 func TestServeRejectsMissingListenerAndReturnsServeError(t *testing.T) {
-	server, err := New(testSylHome(t), 7777)
+	server, err := New(testSylHome(t), 7777, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestServeRejectsMissingListenerAndReturnsServeError(t *testing.T) {
 }
 
 func TestServeReportsShutdownError(t *testing.T) {
-	server, err := New(testSylHome(t), 7777)
+	server, err := New(testSylHome(t), 7777, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

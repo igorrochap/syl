@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/sylhome"
 )
@@ -89,6 +90,38 @@ func TestUIBannerCountsProjectsLiveRunsAndAwaitingAnswers(t *testing.T) {
 		if !strings.Contains(stdout.String(), expected) {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), expected)
 		}
+	}
+}
+
+func TestUIReportsModelWarningsFromReadModelConfigLoads(t *testing.T) {
+	project := t.TempDir()
+	if _, err := config.Init(project); err != nil {
+		t.Fatal(err)
+	}
+	configPath := config.Path(project)
+	contents, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = []byte(strings.Replace(string(contents), `model = "gpt-6-luna"`, `model = "gpt-6-lunar"`, 1))
+	if err := os.WriteFile(configPath, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sylHome := t.TempDir()
+	writeUIRegistry(t, sylHome, project)
+	contextToCancel, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	listener := &uiTestListener{closed: make(chan struct{}), onAccept: cancel}
+	app := New("/", "/", testSylHome(t, sylHome), Dependencies{
+		Listen: func(string, string) (net.Listener, error) { return listener, nil },
+	})
+	var stdout, stderr strings.Builder
+	if code := app.Run(contextToCancel, []string{"ui", "--no-open"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("ui exit = %d, stderr = %q; want server startup to succeed", code, stderr.String())
+	}
+	want := "syl: warning: roles.implement.model \"gpt-6-lunar\" is not a known codex model\n"
+	if strings.Count(stderr.String(), want) != 1 {
+		t.Fatalf("stderr = %q, want one warning from overview loading", stderr.String())
 	}
 }
 

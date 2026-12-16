@@ -45,8 +45,71 @@ func TestAcceptedValuesAndFieldError(t *testing.T) {
 	}
 }
 
+func TestRecommendedRoleModelsBelongToTheirHarnessCatalogs(t *testing.T) {
+	roles := RecommendedRoles()
+	for _, role := range NamedRoles(&roles) {
+		if !IsKnownModel(role.Config.Harness, role.Config.Model) {
+			t.Errorf("recommended %s model %q is missing from its catalog", role.Config.Harness, role.Config.Model)
+		}
+	}
+	if roles.Plan.Model != "claude-opus-5-5" || roles.Implement.Model != "gpt-6-luna" || roles.Review.Model != "claude-sonnet-5-5" {
+		t.Fatalf("recommended model defaults = %#v, want current role models", roles)
+	}
+}
+
+func TestModelsReturnsHarnessCatalogInOrderAndAsCopy(t *testing.T) {
+	got := Models(HarnessClaude)
+	want := []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Models(claude) = %#v, want %#v", got, want)
+	}
+	got[0] = "changed"
+	if Models(HarnessClaude)[0] != want[0] {
+		t.Fatal("Models() returned a mutable catalog slice")
+	}
+	if !reflect.DeepEqual(Models(HarnessCodex), []string{"gpt-6-luna", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"}) {
+		t.Fatalf("Models(codex) = %#v, want current Codex models", Models(HarnessCodex))
+	}
+}
+
+func TestUnknownModelWarningsNameOnlyUncataloguedRoles(t *testing.T) {
+	roles := RecommendedRoles()
+	roles.Implement.Model = "gpt-6-lunar"
+	warnings := UnknownModelWarnings(roles)
+	want := []ModelWarning{{Field: "roles.implement.model", Model: "gpt-6-lunar", Harness: HarnessCodex}}
+	if !reflect.DeepEqual(warnings, want) {
+		t.Fatalf("UnknownModelWarnings() = %#v, want %#v", warnings, want)
+	}
+}
+
+func TestLoadReturnsUnknownModelWarning(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Init(root); err != nil {
+		t.Fatal(err)
+	}
+	path := Path(root)
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = []byte(strings.Replace(string(contents), `model = "gpt-6-luna"`, `model = "gpt-6-lunar"`, 1))
+	if err := os.WriteFile(path, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := []ModelWarning{{Field: "roles.implement.model", Model: "gpt-6-lunar", Harness: HarnessCodex}}
+	for range 2 {
+		_, found, err := LoadWithWarnings(root)
+		if err != nil {
+			t.Fatalf("Load() error = %v, want valid config", err)
+		}
+		if !reflect.DeepEqual(found, want) {
+			t.Fatalf("LoadWithWarnings() warnings = %#v, want %#v", found, want)
+		}
+	}
+}
+
 func TestValidationErrorsMatchesLoadRules(t *testing.T) {
-	valid := defaultConfigValue()
+	valid := DefaultConfig()
 	if got := ValidationErrors(valid); len(got) != 0 {
 		t.Fatalf("ValidationErrors(valid) = %#v, want no errors", got)
 	}
@@ -88,12 +151,12 @@ func TestValidationErrorsMatchesLoadRules(t *testing.T) {
 		t.Fatalf("ValidationErrors() omitted fields: %#v", want)
 	}
 
-	remoteMismatch := valid
-	remoteMismatch.Tracker.Issues = TrackerLocal
-	remoteMismatch.Tracker.Reviews = TrackerGitHub
-	got = ValidationErrors(remoteMismatch)
-	if len(got) != 1 || got[0].Field != "tracker.reviews" || !strings.Contains(got[0].Message, "incompatible") {
-		t.Fatalf("ValidationErrors(remote mismatch) = %#v, want tracker.reviews incompatibility", got)
+	independentTrackers := valid
+	independentTrackers.Tracker.Issues = TrackerLocal
+	independentTrackers.Tracker.Reviews = TrackerGitHub
+	got = ValidationErrors(independentTrackers)
+	if len(got) != 0 {
+		t.Fatalf("ValidationErrors(independent trackers) = %#v, want no errors", got)
 	}
 }
 
@@ -127,7 +190,7 @@ func TestLoadAcceptsGitLabForIssuesAndRemoteReviews(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsMismatchedGitHubAndGitLabTrackers(t *testing.T) {
+func TestLoadAcceptsIndependentIssueAndReviewTrackers(t *testing.T) {
 	root := t.TempDir()
 	contents := strings.Replace(
 		configWithRoleValue("plan", "model", "claude-planner"),
@@ -136,9 +199,12 @@ func TestLoadRejectsMismatchedGitHubAndGitLabTrackers(t *testing.T) {
 	contents = strings.Replace(contents, `reviews = "local"`, `reviews = "github"`, 1)
 	writeConfig(t, root, contents)
 
-	_, err := Load(root)
-	if err == nil || !strings.Contains(err.Error(), `tracker.reviews = "github" and tracker.issues = "gitlab" are incompatible`) {
-		t.Fatalf("Load() error = %v, want mismatched remote tracker error", err)
+	got, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load() error = %v, want independent trackers to load", err)
+	}
+	if got.Tracker.Issues != TrackerGitLab || got.Tracker.Reviews != TrackerGitHub {
+		t.Fatalf("Tracker = %#v, want gitlab/github", got.Tracker)
 	}
 }
 
@@ -401,15 +467,18 @@ func TestLoadRejectsClaudeModelWithoutProviderPrefix(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsLocalIssuesWithGitHubReviewLog(t *testing.T) {
+func TestLoadAcceptsLocalIssuesWithGitHubReviewLog(t *testing.T) {
 	root := t.TempDir()
-	contents := strings.Replace(configWithRoleValue("plan", "model", "planner"), `issues = "github"`, `issues = "local"`, 1)
+	contents := strings.Replace(configWithRoleValue("plan", "model", "claude-planner"), `issues = "github"`, `issues = "local"`, 1)
 	contents = strings.Replace(contents, `reviews = "local"`, `reviews = "github"`, 1)
 	writeConfig(t, root, contents)
 
-	_, err := Load(root)
-	if err == nil || !strings.Contains(err.Error(), `tracker.reviews = "github" and tracker.issues = "local" are incompatible; a remote review log needs a matching remote issue tracker`) {
-		t.Fatalf("Load() error = %v, want clear incompatible tracker error", err)
+	got, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load() error = %v, want independent trackers to load", err)
+	}
+	if got.Tracker.Issues != TrackerLocal || got.Tracker.Reviews != TrackerGitHub {
+		t.Fatalf("Tracker = %#v, want local/github", got.Tracker)
 	}
 }
 
@@ -542,7 +611,7 @@ func TestLoadRejectsMissingRoleValuesAndInvalidLoop(t *testing.T) {
 		after   string
 		wantKey string
 	}{
-		{name: "missing model", before: `model = "gpt-5.6-luna"`, after: `model = ""`, wantKey: "roles.implement.model"},
+		{name: "missing model", before: `model = "gpt-6-luna"`, after: `model = ""`, wantKey: "roles.implement.model"},
 		{name: "missing effort", before: `effort = "xhigh"`, after: `effort = ""`, wantKey: "roles.implement.effort"},
 		{name: "invalid loop", before: "max_iterations = 3", after: "max_iterations = 0", wantKey: "loop.max_iterations"},
 		{name: "invalid Nit budget", before: "nit_budget = 5", after: "nit_budget = -1", wantKey: "loop.nit_budget"},
@@ -721,7 +790,7 @@ func TestWriteRejectsExistingConfigWithoutOverwrite(t *testing.T) {
 	if _, err := Init(root); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Write(root, defaultConfigValue(), NoOverwrite); err == nil || !strings.Contains(err.Error(), "config already exists") {
+	if _, err := Write(root, DefaultConfig(), NoOverwrite); err == nil || !strings.Contains(err.Error(), "config already exists") {
 		t.Fatalf("Write(NoOverwrite) error = %v, want existing-config error", err)
 	}
 }
@@ -735,7 +804,7 @@ func TestOverwriteWriteReportsReplacementError(t *testing.T) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Write(root, defaultConfigValue(), OverwriteExisting); err == nil || !strings.Contains(err.Error(), "replace config") {
+	if _, err := Write(root, DefaultConfig(), OverwriteExisting); err == nil || !strings.Contains(err.Error(), "replace config") {
 		t.Fatalf("Write(OverwriteExisting) error = %v, want replacement error", err)
 	}
 }
@@ -849,7 +918,7 @@ func TestLoadRejectsInvalidSandboxMode(t *testing.T) {
 }
 
 func TestValidationErrorsRejectsInvalidSandboxMode(t *testing.T) {
-	cfg := defaultConfigValue()
+	cfg := DefaultConfig()
 	cfg.Roles.Implement.SandboxMode = "none"
 	got := ValidationErrors(cfg)
 	want := []FieldError{{Field: "roles.implement.sandbox", Message: `roles.implement.sandbox: invalid value "none"; want full-access, workspace-write, or read-only`}}
@@ -859,7 +928,7 @@ func TestValidationErrorsRejectsInvalidSandboxMode(t *testing.T) {
 }
 
 func TestRenderRoundTripsSandboxModesForEveryRole(t *testing.T) {
-	cfg := defaultConfigValue()
+	cfg := DefaultConfig()
 	cfg.Roles.Plan.SandboxMode = SandboxModeFullAccess
 	cfg.Roles.Implement.SandboxMode = SandboxModeWorkspaceWrite
 	cfg.Roles.Review.SandboxMode = SandboxModeReadOnly

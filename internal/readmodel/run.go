@@ -734,7 +734,7 @@ func (reader *Reader) buildIterationResults(
 		}
 		roleNames := sortedRoleNames(roles)
 		for _, role := range roleNames {
-			item.Roles = append(item.Roles, buildRoleRun(number, role, roles[role], artifact, metadata, detail.ProjectPath))
+			item.Roles = append(item.Roles, buildRoleRun(number, role, roles[role], artifact, metadata, detail.ProjectPath, reader.warningSink))
 		}
 		if index.verdictPresent[number] {
 			if parsed, ok := index.verdicts[number]; ok {
@@ -747,7 +747,7 @@ func (reader *Reader) buildIterationResults(
 	return result
 }
 
-func buildRoleRun(number int, role string, names map[runrecord.ArtifactKind]string, artifact usage.Artifact, metadata runrecord.Metadata, projectPath string) RoleRun {
+func buildRoleRun(number int, role string, names map[runrecord.ArtifactKind]string, artifact usage.Artifact, metadata runrecord.Metadata, projectPath string, sink config.ModelWarningSink) RoleRun {
 	roleRun := RoleRun{Role: role, Harness: harnessForRole(metadata, role)}
 	for _, entry := range artifact.Entries {
 		if normalizeIteration(entry.Iteration) != number || entry.Role != role {
@@ -761,7 +761,7 @@ func buildRoleRun(number int, role string, names map[runrecord.ArtifactKind]stri
 		}
 	}
 	if roleRun.Model == "" {
-		roleRun.Model = roleModel(projectPath, role)
+		roleRun.Model = roleModel(projectPath, role, sink)
 	}
 	for _, name := range artifactNamesForRole(role, names) {
 		if name != "" {
@@ -778,11 +778,12 @@ func artifactNamesForRole(role string, names map[runrecord.ArtifactKind]string) 
 	return []string{names[runrecord.ImplementFeed], names[runrecord.ImplementTranscript]}
 }
 
-func roleModel(projectPath, role string) string {
-	project, err := config.Load(projectPath)
+func roleModel(projectPath, role string, sink config.ModelWarningSink) string {
+	project, warnings, err := config.LoadWithWarnings(projectPath)
 	if err != nil {
 		return ""
 	}
+	config.ReportModelWarnings(sink, config.Path(projectPath), warnings)
 	if role == "review" {
 		return project.Roles.Review.Model
 	}

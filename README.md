@@ -175,9 +175,26 @@ Use `Esc` or the left arrow to return to the previous question while editing;
 - Adds `.syl/runs/` to `.gitignore`.
 - Writes `scripts/quality.sh` with the seven language-neutral quality gates.
 
-`syl init` shows every planned change and asks for confirmation before it
-writes anything. Run `syl init` again to review or add optional skills; it
-never overwrites a file that already holds your changes.
+Interactive `syl init` shows every planned change and asks for confirmation
+before it writes anything. Run `syl init --yes` to accept all defaults and
+apply planned changes without prompts. This also applies replacements, such as
+overwriting `.syl/config.toml` or replacing a Claude symlink.
+
+The non-interactive flags are available only with `--yes`:
+
+```sh
+syl init --yes --issues github --reviews github --skills go-style
+```
+
+`--issues` and `--reviews` accept `github`, `local`, or `gitlab`. `--skills`
+accepts comma-separated optional Skill names; no optional skills are installed
+by default. Run `syl init` again to review or add optional skills.
+
+Use `syl init --config <file>` to seed initialization from an existing
+`config.toml`. The wizard presents seeded values as editable defaults, while
+`--yes` uses them directly. Explicit `--issues`, `--reviews`, and `--skills`
+flags override the seed; otherwise, seed values take precedence over built-in
+defaults. Settings outside the wizard are copied from the seed when present.
 
 `syl init` also writes `skills-lock.json`, recording the vendored content hash
 for each installed skill. Run `syl sync` to review drift against the current
@@ -357,8 +374,11 @@ syl review 42
 ```
 
 When the Review log uses a remote Tracker, an issue reference is required;
-`syl` cannot log a review with no issue to attach it to. A remote Review log
-must use the same Tracker as the Issues Tracker.
+`syl` resolves that reference with the Issues Tracker and posts the Verdict
+through the Review log's Tracker. Because issue references are resolved by the
+Issues Tracker, a remote Review log must match it when running `syl review`.
+The configuration may be saved with different settings, but `syl review`
+rejects that combination before starting the reviewer.
 
 Pass `--context <text>` to give the reviewer Role additional context for one
 invocation. The value is an inline string appended to the review prompt:
