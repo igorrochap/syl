@@ -20,6 +20,123 @@ type testSkillsLock struct {
 	Skills  map[string]string `json:"skills"`
 }
 
+type unreadableInput struct{}
+
+func (unreadableInput) Read([]byte) (int, error) {
+	return 0, fmt.Errorf("stdin must not be read")
+}
+
+func TestSyncCheckExitStatusAndReadOnlyBehavior(t *testing.T) {
+	tests := []struct {
+		name       string
+		wantCode   int
+		prepare    func(*testing.T, string)
+		wantReport string
+	}{
+		{name: "unchanged", wantReport: "unchanged"},
+		{
+			name:     "missing optional and extra",
+			wantCode: 0,
+			prepare: func(t *testing.T, root string) {
+				if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "go-style")); err != nil {
+					t.Fatal(err)
+				}
+				extraPath := filepath.Join(root, ".agents", "skills", "project-only", "SKILL.md")
+				if err := os.MkdirAll(filepath.Dir(extraPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(extraPath, []byte("project skill\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantReport: "missing optional",
+		},
+		{
+			name:     "missing core",
+			wantCode: 1,
+			prepare: func(t *testing.T, root string) {
+				if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "implement")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantReport: "safe updates",
+		},
+		{
+			name:     "vendored moved forward",
+			wantCode: 1,
+			prepare: func(t *testing.T, root string) {
+				path := filepath.Join(root, ".agents", "skills", "tdd", "SKILL.md")
+				contents, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, append(contents, []byte("\nprevious vendored content\n")...), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				lock := readTestSkillsLock(t, root)
+				lock.Skills["tdd"] = hashTestSkill(t, root, "tdd")
+				writeTestSkillsLock(t, root, lock)
+			},
+			wantReport: "safe updates",
+		},
+		{
+			name:     "locally modified",
+			wantCode: 1,
+			prepare: func(t *testing.T, root string) {
+				if err := os.WriteFile(filepath.Join(root, ".agents", "skills", "implement", "SKILL.md"), []byte("local edit\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantReport: "locally modified",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := initProjectForSync(t)
+			if test.prepare != nil {
+				test.prepare(t, root)
+			}
+			before := snapshotProject(t, root)
+			app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+			var stdout, stderr strings.Builder
+			code := app.Run(context.Background(), []string{"sync", "--check"}, &stdout, &stderr)
+			if code != test.wantCode {
+				t.Fatalf("sync --check code = %d, want %d; stdout = %q; stderr = %q", code, test.wantCode, stdout.String(), stderr.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("sync --check stderr = %q, want empty", stderr.String())
+			}
+			if !strings.Contains(stdout.String(), test.wantReport) {
+				t.Fatalf("sync --check report = %q, want %q", stdout.String(), test.wantReport)
+			}
+			if after := snapshotProject(t, root); !bytes.Equal(before, after) {
+				t.Fatal("sync --check changed project files")
+			}
+		})
+	}
+}
+
+func TestSyncCheckPreservesLockErrorsAndRejectsAll(t *testing.T) {
+	root := initProjectForSync(t)
+	if err := os.Remove(filepath.Join(root, "skills-lock.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "skills-lock.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--check"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "skills-lock.json") {
+		t.Fatalf("unreadable lock check code = %d, stderr = %q", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := app.Run(context.Background(), []string{"sync", "--check", "--all"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "were all set") {
+		t.Fatalf("sync --check --all code = %d, stderr = %q", code, stderr.String())
+	}
+}
+
 func TestSyncReportsEveryDriftClassAtTheTopSeam(t *testing.T) {
 	root := initProjectForSync(t)
 
@@ -202,7 +319,11 @@ func TestSyncDiffHandlesUnchangedUnknownAndMissingGit(t *testing.T) {
 
 func TestSyncDiffCannotCombineWithUpdateFlags(t *testing.T) {
 	app := New(t.TempDir(), t.TempDir(), testSylHome(t, t.TempDir()), Dependencies{})
-	for _, args := range [][]string{{"sync", "--diff", "--dry-run"}, {"sync", "--diff", "--all"}} {
+	for _, args := range [][]string{
+		{"sync", "--diff", "--dry-run"},
+		{"sync", "--diff", "--all"},
+		{"sync", "--check", "--diff"},
+	} {
 		var stdout, stderr strings.Builder
 		if code := app.Run(context.Background(), args, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "were all set") {
 			t.Errorf("args %v: code = %d, stderr = %q", args, code, stderr.String())

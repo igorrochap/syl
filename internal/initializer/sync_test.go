@@ -140,6 +140,25 @@ func TestSyncRunsReportAndAppliesCoreSkills(t *testing.T) {
 	}
 }
 
+func TestSyncCheckReturnsDriftAfterSkillChanges(t *testing.T) {
+	root := fullySyncedProject(t)
+	var output bytes.Buffer
+	if err := Sync(root, SyncOptions{Output: &output, Check: true}); err != nil {
+		t.Fatalf("Sync(check) on unchanged skills = %v, want nil", err)
+	}
+	if !strings.Contains(output.String(), "Skills: ") {
+		t.Fatalf("Sync(check) output = %q, want sync report", output.String())
+	}
+
+	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
+	if err := os.WriteFile(path, []byte("local edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Sync(root, SyncOptions{Output: io.Discard, Check: true}); !errors.Is(err, ErrSyncDrift) {
+		t.Fatalf("Sync(check) on changed skill = %v, want %v", err, ErrSyncDrift)
+	}
+}
+
 func TestSyncPreservesProjectVerifyRecipe(t *testing.T) {
 	root := t.TempDir()
 	recipePath := writeProjectVerifyRecipe(t, root)

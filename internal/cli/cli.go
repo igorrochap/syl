@@ -133,6 +133,9 @@ func (a *App) Run(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		command.SetIn(a.deps.Input)
 	}
 	if err := command.ExecuteContext(ctx); err != nil {
+		if errors.Is(err, initializer.ErrSyncDrift) {
+			return 1
+		}
 		message := "syl: " + err.Error()
 		if renderErr := ui.New(stderr, ui.DetectCaps(stderr)).Text(message); renderErr != nil {
 			_, _ = fmt.Fprintln(stderr, message)
@@ -304,6 +307,7 @@ func (a *App) openBrowser(url string) error {
 
 func (a *App) syncCommand() *cobra.Command {
 	var dryRun bool
+	var check bool
 	var all bool
 	var showDiff bool
 	command := &cobra.Command{
@@ -320,15 +324,18 @@ func (a *App) syncCommand() *cobra.Command {
 				return initializer.SyncDiff(a.originRoot, args, cmd.OutOrStdout())
 			}
 			return initializer.Sync(a.originRoot, initializer.SyncOptions{
-				Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), DryRun: dryRun, All: all,
+				Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), DryRun: dryRun, Check: check, All: all,
 			})
 		},
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "show the skill drift report without changing files")
+	command.Flags().BoolVar(&check, "check", false, "exit non-zero when installed skills have drift")
 	command.Flags().BoolVar(&all, "all", false, "update every safe differing skill without prompting")
 	command.Flags().BoolVar(&showDiff, "diff", false, "show unified diffs without changing files")
 	command.MarkFlagsMutuallyExclusive("diff", "dry-run")
 	command.MarkFlagsMutuallyExclusive("diff", "all")
+	command.MarkFlagsMutuallyExclusive("check", "all")
+	command.MarkFlagsMutuallyExclusive("check", "diff")
 	return command
 }
 
