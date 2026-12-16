@@ -200,8 +200,9 @@ defaults. Settings outside the wizard are copied from the seed when present.
 for each installed skill. Run `syl sync` to review drift against the current
 vendored Skill set. `syl sync --dry-run` only prints the report; `syl sync --all`
 applies safe updates automatically while still requiring explicit
-confirmation for locally modified skills. Optional skills are never installed
-by `sync`.
+confirmation for locally modified skills. Use `syl sync --diff [skill ...]` to
+print unified diffs without changing installed skills or the lockfile. Optional
+skills are never installed by `sync`.
 
 The generated `scripts/quality.sh` is the project's quality-gate entry point.
 Run it with no argument to run every gate, or pass a gate name to run one; use

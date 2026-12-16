@@ -305,11 +305,20 @@ func (a *App) openBrowser(url string) error {
 func (a *App) syncCommand() *cobra.Command {
 	var dryRun bool
 	var all bool
+	var showDiff bool
 	command := &cobra.Command{
-		Use:   "sync",
+		Use:   "sync [--diff] [skill ...]",
 		Short: "synchronize installed skills",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Args: func(cmd *cobra.Command, args []string) error {
+			if showDiff {
+				return nil
+			}
+			return cobra.NoArgs(cmd, args)
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if showDiff {
+				return initializer.SyncDiff(a.originRoot, args, cmd.OutOrStdout())
+			}
 			return initializer.Sync(a.originRoot, initializer.SyncOptions{
 				Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), DryRun: dryRun, All: all,
 			})
@@ -317,6 +326,9 @@ func (a *App) syncCommand() *cobra.Command {
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "show the skill drift report without changing files")
 	command.Flags().BoolVar(&all, "all", false, "update every safe differing skill without prompting")
+	command.Flags().BoolVar(&showDiff, "diff", false, "show unified diffs without changing files")
+	command.MarkFlagsMutuallyExclusive("diff", "dry-run")
+	command.MarkFlagsMutuallyExclusive("diff", "all")
 	return command
 }
 

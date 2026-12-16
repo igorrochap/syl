@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/igorrochap/syl/internal/ui"
 )
@@ -21,6 +22,71 @@ type SyncOptions struct {
 	Output io.Writer
 	DryRun bool
 	All    bool
+}
+
+// SyncDiff prints Git diffs for the named skills, or every differing skill.
+func SyncDiff(projectRoot string, names []string, output io.Writer) error {
+	report, err := makeSyncReport(projectRoot)
+	if err != nil {
+		return err
+	}
+	selected, err := selectSyncDiffSkills(report, names)
+	if err != nil {
+		return err
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return errSyncDiffGitUnavailable
+	}
+	return writeSyncDiffs(defaultSyncDiffOutput(output), git, report, selected)
+}
+
+func selectSyncDiffSkills(report syncReport, names []string) (map[string]bool, error) {
+	known := make(map[string]bool, len(report.skills))
+	for _, skill := range report.skills {
+		known[skill.manifest.Name] = true
+	}
+	selected := make(map[string]bool, len(names))
+	for _, name := range names {
+		if !known[name] {
+			return nil, fmt.Errorf("unknown skill %s", name)
+		}
+		selected[name] = true
+	}
+	return selected, nil
+}
+
+func defaultSyncDiffOutput(output io.Writer) io.Writer {
+	if output == nil {
+		return io.Discard
+	}
+	return output
+}
+
+func writeSyncDiffs(output io.Writer, git string, report syncReport, selected map[string]bool) error {
+	for _, skill := range report.skills {
+		if len(selected) > 0 && !selected[skill.manifest.Name] {
+			continue
+		}
+		if err := writeSyncDiff(output, git, skill, len(selected) > 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeSyncDiff(output io.Writer, git string, skill syncSkill, named bool) error {
+	if skill.status == syncMissingOptional && !named {
+		return nil
+	}
+	if skill.status == syncUnchanged {
+		if !named {
+			return nil
+		}
+		_, err := fmt.Fprintf(output, "%s is unchanged.\n", skill.manifest.Name)
+		return err
+	}
+	return writeGitSkillDiff(git, output, skill)
 }
 
 type syncSkill struct {
@@ -52,6 +118,8 @@ const (
 	syncVendoredMovedForward = "differing (vendored-moved-forward)"
 	syncLocallyModified      = "differing (locally-modified)"
 )
+
+var errSyncDiffGitUnavailable = errors.New("git not found; diffs unavailable")
 
 // Sync compares the project's installed skills with the embedded canonical set
 // and applies only the decisions made for differing skills.
@@ -529,7 +597,17 @@ func readSyncDecision(reader *bufio.Reader, output io.Writer, skill syncSkill) (
 	line, readErr := reader.ReadString('\n')
 	line = strings.ToLower(strings.TrimSpace(line))
 	if isSyncDiffCommand(line) {
-		if err := writeSkillDiff(output, skill); err != nil {
+		git, err := exec.LookPath("git")
+		if err != nil {
+			if _, writeErr := fmt.Fprintln(output, errSyncDiffGitUnavailable); writeErr != nil {
+				return "", false, writeErr
+			}
+			if readErr == nil {
+				return "", false, nil
+			}
+			return "", false, fmt.Errorf("sync decision for %s: %w", skill.manifest.Name, readErr)
+		}
+		if err := writeGitSkillDiff(git, output, skill); err != nil {
 			return "", false, err
 		}
 		if readErr != nil {
@@ -611,40 +689,62 @@ func prepareSkillDestination(projectRoot, skillName string) (string, error) {
 	return destination, nil
 }
 
-func renderSkillDiff(skill syncSkill) string {
-	var diff strings.Builder
-	fmt.Fprintf(&diff, "content diff for %s:\n", skill.manifest.Name)
-	for _, path := range changedSyncPaths(skill) {
-		installed, installedOK := skill.installed.Files[path]
-		vendored, vendoredOK := skill.vendored.Files[path]
-		fmt.Fprintf(&diff, "--- installed/.agents/skills/%s/%s\n", skill.manifest.Name, path)
-		fmt.Fprintf(&diff, "+++ vendored/%s/%s\n", skill.manifest.Name, path)
-		writeDiffLines(&diff, installed, installedOK, vendored, vendoredOK)
-	}
-	return strings.TrimRight(diff.String(), "\n")
-}
-
-func writeSkillDiff(output io.Writer, skill syncSkill) error {
-	value := renderSkillDiff(skill) + "\n"
-	written, err := io.WriteString(output, value)
+func writeGitSkillDiff(git string, output io.Writer, skill syncSkill) (err error) {
+	workspace, err := os.MkdirTemp("", "syl-sync-diff-")
 	if err != nil {
+		return fmt.Errorf("create temporary diff workspace: %w", err)
+	}
+	defer func() {
+		if cleanupErr := os.RemoveAll(workspace); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove temporary diff workspace: %w", cleanupErr))
+		}
+	}()
+	if err := prepareSyncDiffSides(workspace, skill); err != nil {
 		return err
 	}
-	if written != len(value) {
-		return io.ErrShortWrite
+	return runGitSyncDiff(git, workspace, output, skill.manifest.Name)
+}
+
+func prepareSyncDiffSides(workspace string, skill syncSkill) error {
+	installed := filepath.Join(workspace, "a", skill.manifest.Name)
+	if err := os.MkdirAll(installed, 0o755); err != nil {
+		return fmt.Errorf("create temporary installed skill: %w", err)
+	}
+	if err := writeSkillSnapshotFiles(installed, skill.installed.Files); err != nil {
+		return fmt.Errorf("write temporary installed skill: %w", err)
+	}
+	vendored := filepath.Join(workspace, "b", skill.manifest.Name)
+	if err := os.MkdirAll(vendored, 0o755); err != nil {
+		return fmt.Errorf("create temporary vendored skill: %w", err)
+	}
+	if err := writeSkillSnapshotFiles(vendored, skill.vendored.Files); err != nil {
+		return fmt.Errorf("write temporary vendored skill: %w", err)
 	}
 	return nil
 }
 
-func writeDiffLines(output *strings.Builder, installed []byte, installedOK bool, vendored []byte, vendoredOK bool) {
-	if installedOK {
-		for _, line := range strings.Split(strings.TrimSuffix(string(installed), "\n"), "\n") {
-			fmt.Fprintf(output, "-%s\n", line)
+func runGitSyncDiff(git, workspace string, output io.Writer, skillName string) error {
+	command := exec.Command(git, "--paginate", "-c", "core.autocrlf=false", "diff", "--no-index", "--unified=3", "--no-ext-diff", "--src-prefix=", "--dst-prefix=", "--", "a/"+skillName, "b/"+skillName)
+	command.Dir = workspace
+	command.Stdout = output
+	command.Stderr = output
+	err := command.Run()
+	if err == nil {
+		return nil
+	}
+	var exitError *exec.ExitError
+	if errors.As(err, &exitError) {
+		if exitError.ExitCode() == 1 || isGitDiffPagerPipeClose(exitError) {
+			return nil
 		}
 	}
-	if vendoredOK {
-		for _, line := range strings.Split(strings.TrimSuffix(string(vendored), "\n"), "\n") {
-			fmt.Fprintf(output, "+%s\n", line)
-		}
+	return fmt.Errorf("diff skill %s: %w", skillName, err)
+}
+
+func isGitDiffPagerPipeClose(exitError *exec.ExitError) bool {
+	status, ok := exitError.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() {
+		return false
 	}
+	return status.Signal() == syscall.SIGPIPE
 }
