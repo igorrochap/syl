@@ -49,11 +49,119 @@ func TestInitUsesInjectedProbeResultsOnce(t *testing.T) {
 	if probeCalls != 1 {
 		t.Fatalf("probe calls = %d, want one", probeCalls)
 	}
-	if !strings.Contains(stdout.String(), "Pre-flight warnings:") || !strings.Contains(stdout.String(), "github: not authenticated") {
-		t.Fatalf("stdout = %q, want injected warning summary", stdout.String())
+	if !strings.Contains(stdout.String(), "Environment") || !strings.Contains(stdout.String(), "Next steps") || strings.Contains(stdout.String(), "✓ local") {
+		t.Fatalf("stdout = %q, want probed environment summary without an unprobed local tracker", stdout.String())
 	}
 	if _, err := config.Load(root); err != nil {
 		t.Fatalf("config.Load() error = %v", err)
+	}
+}
+
+func TestInitSummaryReportsWrittenFilesEnvironmentAndNextSteps(t *testing.T) {
+	root := t.TempDir()
+	probe := initializer.ProbeResults{
+		HarnessUnavailable: map[string]string{"claude": "not on PATH", "codex": "not on PATH"},
+		TrackerUnavailable: map[string]string{"github": "not authenticated"},
+		RemoteChecked:      true,
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{
+		InitProbe: func(string) initializer.ProbeResults { return probe },
+	})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"init", "--yes", "--skills", "go-style"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("init code = %d, stderr = %q", code, stderr.String())
+	}
+	got := stdout.String()
+	for _, want := range []string{
+		"✓ Initialized syl in ",
+		"Wrote",
+		".syl/config.toml",
+		"plan claude/claude-opus-5-5 (high)",
+		"implement codex/gpt-6-luna (xhigh)",
+		"review claude/claude-sonnet-5-5 (medium)",
+		"19 skills (1 optional: go-style)",
+		"Environment",
+		"✗ claude (not on PATH)",
+		"✗ codex (not on PATH)",
+		"✗ gh (not authenticated)",
+		"1. Install claude or switch plan and review harness",
+		"2. Install codex or switch implement harness",
+		"3. Install or authenticate gh",
+		"4. Fill in scripts/quality.sh",
+		"5. syl plan --no-remote",
+		"6. syl plan \"<topic>\"",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("init output missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "glab (") || strings.Contains(got, "✓ local") {
+		t.Errorf("environment includes unselected probes: %q", got)
+	}
+}
+
+func TestInitSummaryWithOriginOmitsNoRemoteStep(t *testing.T) {
+	root := t.TempDir()
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{
+		InitProbe: func(string) initializer.ProbeResults {
+			return initializer.ProbeResults{RemoteChecked: true, GitRepository: true, OriginRemote: true}
+		},
+	})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"init", "--yes"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("init code = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Next steps") || strings.Contains(stdout.String(), "syl plan --no-remote") {
+		t.Fatalf("init output = %q, want summary without no-remote step", stdout.String())
+	}
+}
+
+func TestInitSummaryOmitsQualityStepWhenScriptExists(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "scripts", "quality.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"init", "--yes"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("init code = %d, stderr = %q", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "Fill in scripts/quality.sh") {
+		t.Fatalf("init output includes quality step for existing script:\n%s", stdout.String())
+	}
+	wrote := initSummaryText(stdout.String())
+	if strings.Contains(wrote, "scripts/quality.sh") {
+		t.Fatalf("Wrote section lists unchanged quality script:\n%s", wrote)
+	}
+}
+
+func TestInitSummaryWroteListsOnlyFilesChangedByPartialRerun(t *testing.T) {
+	root := t.TempDir()
+	first := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+	var firstOutput, firstError strings.Builder
+	if code := first.Run(context.Background(), []string{"init", "--yes"}, &firstOutput, &firstError); code != 0 {
+		t.Fatalf("initial init code = %d, stderr = %q", code, firstError.String())
+	}
+	if err := os.Remove(filepath.Join(root, "scripts", "quality.sh")); err != nil {
+		t.Fatal(err)
+	}
+
+	rerun := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+	var stdout, stderr strings.Builder
+	if code := rerun.Run(context.Background(), []string{"init", "--yes"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("rerun code = %d, stderr = %q", code, stderr.String())
+	}
+	wrote := initSummaryText(stdout.String())
+	if !strings.Contains(wrote, "scripts/quality.sh") {
+		t.Fatalf("Wrote section = %q, want recreated quality script", wrote)
+	}
+	for _, unchanged := range []string{".syl/config.toml", ".agents/skills/", "AGENTS.md", ".gitignore", "skills-lock.json"} {
+		if strings.Contains(wrote, unchanged) {
+			t.Errorf("Wrote section = %q, includes unchanged path %q", wrote, unchanged)
+		}
 	}
 }
 
@@ -190,8 +298,8 @@ func TestInitYesUsesDefaultsWithoutReadingInput(t *testing.T) {
 	if got.Tracker.Issues != config.TrackerGitHub || got.Tracker.Reviews != config.TrackerLocal || got.Roles != config.RecommendedRoles() {
 		t.Fatalf("config defaults = %#v, want recommended roles and github/local trackers", got)
 	}
-	if !strings.Contains(stdout.String(), "Initialized project") {
-		t.Fatalf("stdout = %q, want initialized message", stdout.String())
+	if !strings.Contains(stdout.String(), "✓ Initialized syl") || !strings.Contains(stdout.String(), "Next steps") {
+		t.Fatalf("stdout = %q, want initialization summary", stdout.String())
 	}
 
 	wizardRoot := t.TempDir()
@@ -328,6 +436,9 @@ func TestInitDryRunYesPrintsPlanWithoutChangingDirectoryOrRegistry(t *testing.T)
 	}
 	if !strings.Contains(stdout.String(), "Config (.syl/config.toml):\n") || !strings.Contains(stdout.String(), config.Render(config.DefaultConfig())) {
 		t.Fatalf("stdout = %q, want rendered config", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "Next steps") {
+		t.Fatalf("stdout = %q, dry-run must not print the closing summary", stdout.String())
 	}
 	if _, err := os.Stat(filepath.Join(sylHome, "projects.json")); !os.IsNotExist(err) {
 		t.Fatalf("registry stat error = %v, want no project registry", err)
@@ -505,6 +616,38 @@ func TestInitDryRunFullyInitializedProjectReportsNoChanges(t *testing.T) {
 	if strings.Contains(stdout.String(), "roles.") || strings.Contains(stdout.String(), "update .syl/config.toml") {
 		t.Fatalf("stdout = %q, want no planned changes", stdout.String())
 	}
+}
+
+func TestInitRerunWithNoChangesPrintsNoSummary(t *testing.T) {
+	root := t.TempDir()
+	for iteration := 0; iteration < 2; iteration++ {
+		app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+		var stdout, stderr strings.Builder
+		if code := app.Run(context.Background(), []string{"init", "--yes"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("init code = %d, stderr = %q", code, stderr.String())
+		}
+		if iteration == 0 {
+			if !strings.Contains(stdout.String(), "✓ Initialized syl") || !strings.Contains(stdout.String(), "Next steps") {
+				t.Fatalf("initial init output = %q, want summary", stdout.String())
+			}
+			continue
+		}
+		if !strings.Contains(stdout.String(), "Project is already initialized; no changes needed.") || strings.Contains(stdout.String(), "Next steps") {
+			t.Fatalf("rerun output = %q, want already-initialized message", stdout.String())
+		}
+	}
+}
+
+func initSummaryText(output string) string {
+	start := strings.Index(output, "Wrote\n")
+	if start == -1 {
+		return ""
+	}
+	section := output[start+len("Wrote\n"):]
+	if end := strings.Index(section, "Environment\n"); end >= 0 {
+		return section[:end]
+	}
+	return section
 }
 
 func TestInitDryRunShowsOnlyChangedConfigKeys(t *testing.T) {
@@ -1351,6 +1494,9 @@ func TestInitRerunConfirmsSkillOverwriteBeforeChangingIt(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "overwrite skill close-issue") {
 		t.Fatalf("stdout = %q, want skill overwrite in change summary", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "Next steps") {
+		t.Fatalf("stdout = %q, declined changes must not print the closing summary", stdout.String())
 	}
 	contents, err := os.ReadFile(skillPath)
 	if err != nil {

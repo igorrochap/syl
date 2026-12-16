@@ -101,8 +101,8 @@ func TestRunWithOptionsDryRunShowsConfigRewriteWhenKeysMatch(t *testing.T) {
 	if strings.Contains(output.String(), "roles.") {
 		t.Fatalf("output = %q, want no config key differences", output.String())
 	}
-	if strings.Contains(output.String(), "Pre-flight warnings:") {
-		t.Fatalf("dry-run output = %q, want no pre-flight summary", output.String())
+	if strings.Contains(output.String(), "Next steps") {
+		t.Fatalf("dry-run output = %q, want no init summary", output.String())
 	}
 }
 
@@ -165,8 +165,8 @@ func TestRunWithOptionsDryRunFullyInitializedProject(t *testing.T) {
 	if !strings.Contains(output.String(), "Project is already initialized; no changes needed.") {
 		t.Fatalf("output = %q, want already-initialized message", output.String())
 	}
-	if strings.Contains(output.String(), "Pre-flight warnings:") {
-		t.Fatalf("already-initialized output = %q, want no pre-flight summary", output.String())
+	if strings.Contains(output.String(), "Next steps") {
+		t.Fatalf("already-initialized output = %q, want no init summary", output.String())
 	}
 }
 
@@ -176,7 +176,7 @@ func TestRunWithOptionsIgnoresInitOutputWriteErrors(t *testing.T) {
 		output io.Writer
 	}{
 		{name: "change list", output: &syncFailAtWriter{failAt: 1}},
-		{name: "completion message", output: &syncFailOnWriter{needle: "Initialized project"}},
+		{name: "completion summary", output: &syncFailOnWriter{needle: "Initialized syl"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -456,8 +456,8 @@ func TestRunWithOptionsProbesOnceAndInitializesWizardWhenEveryProbeFails(t *test
 	if _, err := os.Stat(config.Path(root)); err != nil {
 		t.Fatalf("config was not written: %v", err)
 	}
-	if !strings.Contains(output.String(), "Pre-flight warnings:") || !strings.Contains(output.String(), "codex: not found on PATH") {
-		t.Fatalf("output = %q, want pre-flight warning summary", output.String())
+	if !strings.Contains(output.String(), "Environment") || !strings.Contains(output.String(), "✗ codex (not found on PATH)") {
+		t.Fatalf("output = %q, want selected environment summary", output.String())
 	}
 	got, err := config.Load(root)
 	if err != nil {
@@ -497,10 +497,11 @@ func TestProbeEnvironmentMapsAuthAndMissingOriginFailures(t *testing.T) {
 	if !strings.Contains(notes["github"], "not authenticated") || !strings.Contains(notes["github"], "no origin remote") || !strings.Contains(notes["gitlab"], "no origin remote") {
 		t.Fatalf("tracker notes = %#v, want auth and missing-origin notes", notes)
 	}
-	var summary strings.Builder
-	appendPreflightSummary(&summary, probes)
-	if !strings.Contains(summary.String(), "origin: no origin remote") {
-		t.Fatalf("summary = %q, want missing-origin warning", summary.String())
+	plan := initPlan{config: config.DefaultConfig()}
+	caps := ui.Caps{Unicode: true}
+	summary := buildInitSummary(plan, probes, caps)
+	if !slices.Contains(summary.NextSteps, "syl plan --no-remote") {
+		t.Fatalf("next steps = %#v, want missing-origin planning step", summary.NextSteps)
 	}
 	if err := exec.Command(gitPath, "-C", root, "remote", "add", "origin", "https://example.invalid/project.git").Run(); err != nil {
 		t.Fatalf("git remote add: %v", err)
@@ -509,10 +510,9 @@ func TestProbeEnvironmentMapsAuthAndMissingOriginFailures(t *testing.T) {
 	if !probes.OriginRemote || strings.Contains(trackerUnavailableNotes(probes)["gitlab"], "no origin remote") {
 		t.Fatalf("origin probe = %#v, want origin available", probes)
 	}
-	summary.Reset()
-	appendPreflightSummary(&summary, probes)
-	if strings.Contains(summary.String(), "origin: no origin remote") {
-		t.Fatalf("summary with origin = %q, want no missing-origin warning", summary.String())
+	summary = buildInitSummary(plan, probes, caps)
+	if slices.Contains(summary.NextSteps, "syl plan --no-remote") {
+		t.Fatalf("next steps with origin = %#v, want no missing-origin planning step", summary.NextSteps)
 	}
 }
 
@@ -528,10 +528,9 @@ func TestProbeEnvironmentKeepsCLIWarningsWithNoGitHint(t *testing.T) {
 	if !strings.Contains(githubNote, "not authenticated") || !strings.Contains(githubNote, noGitPlanHint) {
 		t.Fatalf("github note = %q, want auth failure and no-git hint", githubNote)
 	}
-	var summary strings.Builder
-	appendPreflightSummary(&summary, probes)
-	if !strings.Contains(summary.String(), "github: not authenticated") || strings.Contains(summary.String(), "no git repo") {
-		t.Fatalf("summary = %q, want CLI warning without no-Git warning", summary.String())
+	plan := initPlan{config: config.DefaultConfig()}
+	if summary := buildInitSummary(plan, probes, ui.Caps{Unicode: true}); !slices.Contains(summary.NextSteps, "syl plan --no-remote") {
+		t.Fatalf("next steps = %#v, want no-remote step for non-Git project", summary.NextSteps)
 	}
 	if err := os.Remove(filepath.Join(path, "gh")); err != nil {
 		t.Fatalf("remove gh stub: %v", err)
@@ -541,10 +540,72 @@ func TestProbeEnvironmentKeepsCLIWarningsWithNoGitHint(t *testing.T) {
 	if !strings.Contains(githubNote, "gh not found on PATH") || !strings.Contains(githubNote, noGitPlanHint) {
 		t.Fatalf("github note = %q, want missing CLI and no-git hint", githubNote)
 	}
-	summary.Reset()
-	appendPreflightSummary(&summary, probes)
-	if !strings.Contains(summary.String(), "github: gh not found on PATH") {
-		t.Fatalf("summary = %q, want missing CLI warning", summary.String())
+	if summary := buildInitSummary(plan, probes, ui.Caps{Unicode: true}); !slices.Contains(summary.NextSteps, "Install or authenticate gh, or choose another tracker in .syl/config.toml") {
+		t.Fatalf("next steps = %#v, want selected tracker probe failure", summary.NextSteps)
+	}
+}
+
+func TestBuildInitSummaryNamesEveryRoleWithAnUnavailableSharedHarness(t *testing.T) {
+	projectConfig := config.DefaultConfig()
+	projectConfig.Roles.Implement.Harness = config.HarnessClaude
+	plan := initPlan{config: projectConfig}
+	probes := ProbeResults{HarnessUnavailable: map[string]string{"claude": "not on PATH"}}
+	summary := buildInitSummary(plan, probes, ui.Caps{Unicode: true})
+	want := "Install claude or switch plan, implement, and review harness in .syl/config.toml"
+	if !slices.Contains(summary.NextSteps, want) {
+		t.Fatalf("next steps = %#v, want shared-Harness remediation %q", summary.NextSteps, want)
+	}
+}
+
+func TestInitSummaryWritesOnlyChangedFilesAndListsOptionalSkills(t *testing.T) {
+	plan := initPlan{
+		config: config.DefaultConfig(),
+		manifest: skillManifest{Skills: []manifestSkill{
+			{Name: "core", Classification: "core"},
+			{Name: "alpha", Classification: "optional"},
+			{Name: "beta", Classification: "optional"},
+		}},
+		installedSkills: []string{"core", "alpha", "beta"},
+		writeConfig:     true,
+	}
+	writes := initSummaryWrites(plan, ui.Caps{Unicode: true})
+	if len(writes) != 2 {
+		t.Fatalf("writes = %#v, want only changed config and skills", writes)
+	}
+	if !strings.Contains(writes[0], ".syl/config.toml") || !strings.Contains(writes[1], ".agents/skills/") || !strings.Contains(writes[1], "3 skills (2 optional: alpha, beta)") {
+		t.Fatalf("writes = %#v, want exact skills count and optional names", writes)
+	}
+	for _, unchanged := range []string{"AGENTS.md", "scripts/quality.sh", ".gitignore", skillsLockRelativePath} {
+		if strings.Contains(strings.Join(writes, "\n"), unchanged) {
+			t.Errorf("writes = %#v, includes unchanged path %q", writes, unchanged)
+		}
+	}
+}
+
+func TestDisplayInitRootShortensHomeAndHomeChildren(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := displayInitRoot(home); got != "~" {
+		t.Fatalf("displayInitRoot(home) = %q, want ~", got)
+	}
+	if got := displayInitRoot(filepath.Join(home, "project")); got != filepath.Join("~", "project") {
+		t.Fatalf("displayInitRoot(home child) = %q, want ~/project", got)
+	}
+}
+
+func TestInitSummaryUsesASCIISeparatorsWhenUnicodeIsUnavailable(t *testing.T) {
+	plan := initPlan{
+		config:         config.DefaultConfig(),
+		writeConfig:    true,
+		claudeLink:     linkPlan{needed: true},
+		claudeFileLink: linkPlan{needed: true},
+	}
+	writes := initSummaryWrites(plan, ui.Caps{Unicode: false})
+	if !strings.Contains(writes[0], "plan claude/claude-opus-5-5 (high) | implement codex/gpt-6-luna") {
+		t.Fatalf("config write = %q, want ASCII Role separator", writes[0])
+	}
+	if !strings.Contains(writes[1], "CLAUDE.md -> AGENTS.md, .claude -> .agents") {
+		t.Fatalf("asset write = %q, want ASCII link arrows", writes[1])
 	}
 }
 
@@ -557,7 +618,7 @@ func TestTrackerAuthNoteDistinguishesTimeout(t *testing.T) {
 	}
 }
 
-func TestFinishInitPlanOmitsPreflightWarningsWithoutInitialization(t *testing.T) {
+func TestFinishInitPlanOmitsSummaryWithoutSuccessfulChanges(t *testing.T) {
 	probes := ProbeResults{
 		HarnessUnavailable: map[string]string{"codex": "not found on PATH"},
 		TrackerUnavailable: map[string]string{"github": "not authenticated"},
@@ -578,8 +639,8 @@ func TestFinishInitPlanOmitsPreflightWarningsWithoutInitialization(t *testing.T)
 			if err := finishInitPlan(&output, test.plan, test.confirmed, test.dryRun, probes); err != nil {
 				t.Fatalf("finishInitPlan() error = %v", err)
 			}
-			if strings.Contains(output.String(), "Pre-flight warnings:") {
-				t.Fatalf("output = %q, want no pre-flight summary", output.String())
+			if strings.Contains(output.String(), "Next steps") || strings.Contains(output.String(), "✓ Initialized syl") {
+				t.Fatalf("output = %q, want no init summary", output.String())
 			}
 		})
 	}
@@ -742,8 +803,8 @@ func TestRunWithOptionsUsesDefaultsWithoutReadingInput(t *testing.T) {
 		t.Fatalf("config defaults = %#v, want recommended roles and github/local trackers", got)
 	}
 	assertOptionalSkillSelection(t, root)
-	if !strings.Contains(output.String(), "Initialized project") {
-		t.Fatalf("output = %q, want initialized message", output.String())
+	if !strings.Contains(output.String(), "✓ Initialized syl") || !strings.Contains(output.String(), "Next steps") {
+		t.Fatalf("output = %q, want initialization summary", output.String())
 	}
 	if err := RunWithOptions(root, strings.NewReader(""), &output, Options{Yes: true}); err != nil {
 		t.Fatalf("RunWithOptions() on initialized project error = %v", err)
@@ -845,7 +906,7 @@ func TestRunWithOptionsOverwritesConfigWithoutConfirmation(t *testing.T) {
 	if got.Tracker.Issues != config.TrackerGitHub || got.Tracker.Reviews != config.TrackerLocal {
 		t.Fatalf("tracker = %#v, want github/local defaults", got.Tracker)
 	}
-	if !strings.Contains(output.String(), "update .syl/config.toml") || !strings.Contains(output.String(), "Initialized project") {
+	if !strings.Contains(output.String(), "update .syl/config.toml") || !strings.Contains(output.String(), "✓ Initialized syl") {
 		t.Fatalf("output = %q, want overwrite plan and successful initialization", output.String())
 	}
 }

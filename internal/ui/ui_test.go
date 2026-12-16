@@ -148,6 +148,29 @@ func TestPrimitivesHavePlainAndStyledGoldens(t *testing.T) {
 	}
 }
 
+func TestInitSummaryUsesPlainASCIIWhenUnicodeIsUnavailable(t *testing.T) {
+	var output strings.Builder
+	renderer := New(&output, Caps{Unicode: false})
+	err := renderer.InitSummary(InitSummary{
+		Title:       "Initialized syl in ~/proj",
+		Wrote:       []string{".syl/config.toml roles"},
+		Environment: []InitEnvironmentCheck{{Name: "codex", Detail: "not on PATH"}},
+		NextSteps:   []string{"syl plan \"<topic>\""},
+	})
+	if err != nil {
+		t.Fatalf("InitSummary() error = %v", err)
+	}
+	got := output.String()
+	for _, want := range []string{"[ok] Initialized syl", "* Wrote", "[error] codex (not on PATH)", "* Next steps"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("InitSummary() output missing %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "\x1b[") {
+		t.Fatalf("InitSummary() output contains ANSI escapes: %q", got)
+	}
+}
+
 func TestRunSummaryNamesRecoveryPredecessor(t *testing.T) {
 	var output bytes.Buffer
 	renderer := New(&output, Caps{Width: 80})
