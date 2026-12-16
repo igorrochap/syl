@@ -2,6 +2,66 @@
 
 <!-- version list -->
 
+## v1.58.0 (2026-12-16)
+
+### Bug Fixes
+
+- **scripts**: Increase worker shutdown grace period
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+### Features
+
+- **cli**: Add dry-run option to syl init ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+- **cli**: Customize only selected roles during initialization
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+- **cli**: Enhance init command capabilities and options
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+- **cli**: Enhance init command with detailed summary and next steps
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+- **cli**: Seed init answers from a config file ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+- **cli**: Support non-interactive project initialization
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+- **config**: Add model catalog and prompt validation
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+- **config**: Initialize model catalog and prompt validation
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+- **init**: Apply probe validation to seeded configuration defaults
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+- **initializer**: Annotate harness and tracker choices in init
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+### Refactoring
+
+- **cli**: Simplify review tracker resolution ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+### Testing
+
+- **cli**: Synchronize PTY test reads and fix dry-run wizard flow
+  ([#381](https://github.com/igorrochap/syl/pull/381),
+  [`7ee4cef`](https://github.com/igorrochap/syl/commit/7ee4ceffb2dcc92ac77ee67757b22774b9258bd9))
+
+
 ## v1.57.1 (2026-12-13)
 
 ### Bug Fixes
