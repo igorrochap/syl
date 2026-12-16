@@ -180,6 +180,31 @@ func TestSyncPromptsForLocallyModifiedSkill(t *testing.T) {
 	}
 }
 
+func TestSyncAllHandlesLocallyModifiedSkillsWithoutPrompt(t *testing.T) {
+	for _, overwriteLocal := range []bool{false, true} {
+		name := "keep"
+		if overwriteLocal {
+			name = "overwrite"
+		}
+		t.Run(name, func(t *testing.T) {
+			root, _ := locallyModifiedSyncProject(t)
+			if err := Sync(root, SyncOptions{
+				Input: syncReadError{}, Output: io.Discard, All: true, OverwriteLocal: overwriteLocal,
+			}); err != nil {
+				t.Fatalf("Sync(--all) error = %v, want no prompt", err)
+			}
+		})
+	}
+}
+
+func TestSyncAllReportsKeptLocalEditWriteErrors(t *testing.T) {
+	root, skillName := locallyModifiedSyncProject(t)
+	writer := &syncFailOnWriter{needle: "Kept local edits in " + skillName}
+	if err := Sync(root, SyncOptions{Output: writer, All: true}); err == nil {
+		t.Fatal("Sync(--all) error = nil, want kept-line write error")
+	}
+}
+
 func TestSyncRequiresADecisionForLocallyModifiedSkill(t *testing.T) {
 	root, _ := locallyModifiedSyncProject(t)
 	var output bytes.Buffer

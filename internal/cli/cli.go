@@ -309,6 +309,7 @@ func (a *App) syncCommand() *cobra.Command {
 	var dryRun bool
 	var check bool
 	var all bool
+	var overwriteLocal bool
 	var showDiff bool
 	command := &cobra.Command{
 		Use:   "sync [--diff] [skill ...]",
@@ -319,18 +320,25 @@ func (a *App) syncCommand() *cobra.Command {
 			}
 			return cobra.NoArgs(cmd, args)
 		},
+		PreRunE: func(_ *cobra.Command, _ []string) error {
+			if overwriteLocal && !all {
+				return errors.New("--overwrite-local requires --all")
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if showDiff {
 				return initializer.SyncDiff(a.originRoot, args, cmd.OutOrStdout())
 			}
 			return initializer.Sync(a.originRoot, initializer.SyncOptions{
-				Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), DryRun: dryRun, Check: check, All: all,
+				Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), DryRun: dryRun, Check: check, All: all, OverwriteLocal: overwriteLocal,
 			})
 		},
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "show the skill drift report without changing files")
 	command.Flags().BoolVar(&check, "check", false, "exit non-zero when installed skills have drift")
 	command.Flags().BoolVar(&all, "all", false, "update every safe differing skill without prompting")
+	command.Flags().BoolVar(&overwriteLocal, "overwrite-local", false, "replace locally modified skills; requires --all")
 	command.Flags().BoolVar(&showDiff, "diff", false, "show unified diffs without changing files")
 	command.MarkFlagsMutuallyExclusive("diff", "dry-run")
 	command.MarkFlagsMutuallyExclusive("diff", "all")

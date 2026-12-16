@@ -420,7 +420,7 @@ func TestSyncUpdatesApprovedSkillAndLockfileButKeepsRejectedSkill(t *testing.T) 
 	}
 }
 
-func TestSyncAllStillConfirmsLocallyModifiedCoreSkill(t *testing.T) {
+func TestSyncAllKeepsLocallyModifiedSkillWithoutReadingInput(t *testing.T) {
 	root := initProjectForSync(t)
 	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
 	if err := os.WriteFile(path, []byte("do not overwrite\n"), 0o644); err != nil {
@@ -428,7 +428,7 @@ func TestSyncAllStillConfirmsLocallyModifiedCoreSkill(t *testing.T) {
 	}
 	beforeLock := readTestSkillsLock(t, root)
 
-	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("d\nk\n")})
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
 	var stdout, stderr strings.Builder
 	if code := app.Run(context.Background(), []string{"sync", "--all"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("sync --all code = %d, stderr = %q", code, stderr.String())
@@ -443,11 +443,107 @@ func TestSyncAllStillConfirmsLocallyModifiedCoreSkill(t *testing.T) {
 	if got := readTestSkillsLock(t, root).Skills["implement"]; got != beforeLock.Skills["implement"] {
 		t.Fatalf("locally modified lock hash = %q, want %q", got, beforeLock.Skills["implement"])
 	}
-	if strings.Count(stdout.String(), "diff --git a/implement/SKILL.md b/implement/SKILL.md") != 1 {
-		t.Fatalf("sync --all output = %q, want show-diff output only after requested", stdout.String())
+	if !strings.Contains(stdout.String(), "Kept local edits in implement (use --overwrite-local to replace)") {
+		t.Fatalf("sync --all output = %q, want kept line", stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "choose explicitly") {
-		t.Fatalf("sync --all output = %q, want explicit confirmation warning", stdout.String())
+	if strings.Contains(stdout.String(), "Decision for implement") {
+		t.Fatalf("sync --all output = %q, want no prompt", stdout.String())
+	}
+}
+
+func TestSyncAllUpdatesSafeSkillsAndKeepsMissingOptional(t *testing.T) {
+	root := initProjectForSync(t)
+	vendoredContents := make(map[string][]byte)
+	for _, name := range []string{"implement", "tdd"} {
+		contents, err := os.ReadFile(filepath.Join(root, ".agents", "skills", name, "SKILL.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		vendoredContents[name] = contents
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "go-style")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "implement")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agents", "skills", "tdd", "SKILL.md"), []byte("old vendored content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lock := readTestSkillsLock(t, root)
+	vendoredHashes := map[string]string{"implement": lock.Skills["implement"], "tdd": lock.Skills["tdd"]}
+	lock.Skills["tdd"] = hashTestSkill(t, root, "tdd")
+	writeTestSkillsLock(t, root, lock)
+
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--all"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sync --all code = %d, stderr = %q", code, stderr.String())
+	}
+	for _, name := range []string{"implement", "tdd"} {
+		contents, err := os.ReadFile(filepath.Join(root, ".agents", "skills", name, "SKILL.md"))
+		if err != nil {
+			t.Fatalf("read updated %s: %v", name, err)
+		}
+		if !bytes.Equal(contents, vendoredContents[name]) {
+			t.Errorf("%s contents differ from vendored version", name)
+		}
+		if got := readTestSkillsLock(t, root).Skills[name]; got != vendoredHashes[name] {
+			t.Errorf("%s lock hash = %q, want vendored hash %q", name, got, vendoredHashes[name])
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "go-style")); !os.IsNotExist(err) {
+		t.Fatalf("missing optional skill was installed: err = %v", err)
+	}
+}
+
+func TestSyncAllOverwriteLocalReplacesEditsAndRecordsHash(t *testing.T) {
+	root := initProjectForSync(t)
+	lockBefore := readTestSkillsLock(t, root)
+	vendoredContents := make(map[string][]byte)
+	for _, name := range []string{"implement", "tdd"} {
+		path := filepath.Join(root, ".agents", "skills", name, "SKILL.md")
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vendoredContents[name] = contents
+		if err := os.WriteFile(path, []byte("local edit\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--all", "--overwrite-local"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sync --all --overwrite-local code = %d, stderr = %q", code, stderr.String())
+	}
+	for _, name := range []string{"implement", "tdd"} {
+		contents, err := os.ReadFile(filepath.Join(root, ".agents", "skills", name, "SKILL.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(contents, vendoredContents[name]) {
+			t.Errorf("%s contents differ from vendored version", name)
+		}
+		if got := readTestSkillsLock(t, root).Skills[name]; got != lockBefore.Skills[name] {
+			t.Errorf("%s lock hash = %q, want vendored hash %q", name, got, lockBefore.Skills[name])
+		}
+	}
+	if strings.Contains(stdout.String(), "Kept local edits in implement") || strings.Contains(stdout.String(), "Kept local edits in tdd") {
+		t.Fatalf("sync output = %q, wanted overwrite", stdout.String())
+	}
+}
+
+func TestSyncOverwriteLocalRequiresAllAndChangesNoFiles(t *testing.T) {
+	root := initProjectForSync(t)
+	before := snapshotProject(t, root)
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--overwrite-local"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "--overwrite-local requires --all") {
+		t.Fatalf("sync --overwrite-local code = %d, stderr = %q", code, stderr.String())
+	}
+	if after := snapshotProject(t, root); !bytes.Equal(before, after) {
+		t.Fatal("invalid sync command changed project files")
 	}
 }
 

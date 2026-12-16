@@ -18,11 +18,12 @@ import (
 )
 
 type SyncOptions struct {
-	Input  io.Reader
-	Output io.Writer
-	DryRun bool
-	Check  bool
-	All    bool
+	Input          io.Reader
+	Output         io.Writer
+	DryRun         bool
+	Check          bool
+	All            bool
+	OverwriteLocal bool
 }
 
 // ErrSyncDrift signals that check mode found at least one skill that needs action.
@@ -206,14 +207,20 @@ func requiresSyncDecision(skill syncSkill) bool {
 }
 
 func decideSyncUpdate(reader *bufio.Reader, renderer *ui.Renderer, options SyncOptions, skill syncSkill) (bool, error) {
-	if options.All && canAutoUpdate(skill) {
-		return true, nil
+	if !options.All {
+		decision, err := promptSyncDecision(reader, renderer, options.Output, skill)
+		if err != nil {
+			return false, err
+		}
+		return decision == syncUpdate, nil
 	}
-	decision, err := promptSyncDecision(reader, renderer, options.Output, skill)
-	if err != nil {
-		return false, err
+	if skill.status == syncLocallyModified {
+		if options.OverwriteLocal {
+			return true, nil
+		}
+		return false, renderer.Text(fmt.Sprintf("Kept local edits in %s (use --overwrite-local to replace)", skill.manifest.Name))
 	}
-	return decision == syncUpdate, nil
+	return true, nil
 }
 
 func applySkillUpdate(projectRoot string, renderer *ui.Renderer, report *syncReport, skill *syncSkill) error {
@@ -564,16 +571,6 @@ func allSkillsUnchanged(report syncReport) bool {
 		}
 	}
 	return true
-}
-
-func canAutoUpdate(skill syncSkill) bool {
-	if skill.status == syncLocallyModified {
-		return false
-	}
-	if skill.manifest.Classification == "core" {
-		return skill.status == syncMissingCore || skill.status == syncVendoredMovedForward
-	}
-	return skill.present && skill.status == syncVendoredMovedForward
 }
 
 type syncDecision string
