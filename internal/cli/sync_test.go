@@ -61,17 +61,42 @@ func TestSyncReportsEveryDriftClassAtTheTopSeam(t *testing.T) {
 		t.Fatalf("sync --dry-run code = %d, stderr = %q", code, stderr.String())
 	}
 	output := stdout.String()
+	countLine := strings.SplitN(output, "\n", 2)[0]
 	for _, want := range []string{
-		"close-issue: missing core",
-		"go-style: missing optional",
-		"implement: differing (locally-modified)",
-		"tdd: differing (vendored-moved-forward)",
-		"grilling: unchanged",
-		"project-only: extra",
-		"content diff",
+		"Skills: ",
+		"unchanged",
+		"safe updates",
+		"locally modified",
+		"missing optional (not installed)",
+		"extra (untouched)",
+	} {
+		if !strings.Contains(countLine, want) {
+			t.Errorf("sync report counts = %q, want %q", countLine, want)
+		}
+	}
+	for _, count := range strings.Split(strings.TrimPrefix(countLine, "Skills: "), " · ") {
+		if strings.HasPrefix(count, "0 ") {
+			t.Fatalf("sync report counts = %q, want zero-count statuses omitted", countLine)
+		}
+	}
+	for _, want := range []string{
+		"Safe updates (vendored moved forward)",
+		"close-issue",
+		"tdd",
+		"Locally modified (your edits would be overwritten)",
+		"implement",
+		"SKILL.md (+",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("sync report = %q, want %q", output, want)
+		}
+	}
+	if strings.Contains(output, "grilling") || strings.Contains(output, "content diff") {
+		t.Fatalf("sync report = %q, want unchanged names and inline diffs omitted", output)
+	}
+	for _, line := range strings.Split(output, "\n") {
+		if strings.HasPrefix(line, "-") || strings.HasPrefix(line, "+") {
+			t.Fatalf("sync report contains diff content line %q", line)
 		}
 	}
 }
@@ -163,8 +188,8 @@ func TestSyncUpdatesApprovedSkillAndLockfileButKeepsRejectedSkill(t *testing.T) 
 	if updatedLock.Skills["implement"] != beforeKeptLock {
 		t.Fatalf("kept skill lock hash = %q, want %q", updatedLock.Skills["implement"], beforeKeptLock)
 	}
-	if !strings.Contains(stdout.String(), "content diff") {
-		t.Fatalf("sync output = %q, want local-modification diff", stdout.String())
+	if strings.Contains(stdout.String(), "content diff") {
+		t.Fatalf("sync output = %q, want report without inline diff", stdout.String())
 	}
 	if contents, err := os.ReadFile(extraPath); err != nil || string(contents) != "project skill\n" {
 		t.Fatalf("extra skill changed: %q, err = %v", contents, err)
@@ -194,10 +219,10 @@ func TestSyncAllStillConfirmsLocallyModifiedCoreSkill(t *testing.T) {
 	if got := readTestSkillsLock(t, root).Skills["implement"]; got != beforeLock.Skills["implement"] {
 		t.Fatalf("locally modified lock hash = %q, want %q", got, beforeLock.Skills["implement"])
 	}
-	if strings.Count(stdout.String(), "content diff for implement") < 2 {
-		t.Fatalf("sync --all output = %q, want report diff and show-diff output", stdout.String())
+	if strings.Count(stdout.String(), "content diff for implement") != 1 {
+		t.Fatalf("sync --all output = %q, want show-diff output only after requested", stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "explicit confirmation") {
+	if !strings.Contains(stdout.String(), "choose explicitly") {
 		t.Fatalf("sync --all output = %q, want explicit confirmation warning", stdout.String())
 	}
 }
