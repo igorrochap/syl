@@ -25,6 +25,7 @@ type SyncOptions struct {
 	All            bool
 	OverwriteLocal bool
 	Interactive    bool
+	Only           []string
 }
 
 // ErrSyncDrift signals that check mode found at least one skill that needs action.
@@ -36,7 +37,7 @@ func SyncDiff(projectRoot string, names []string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	selected, err := selectSyncDiffSkills(report, names)
+	selected, err := selectSyncSkills(report, names)
 	if err != nil {
 		return err
 	}
@@ -47,13 +48,17 @@ func SyncDiff(projectRoot string, names []string, output io.Writer) error {
 	return writeSyncDiffs(defaultSyncDiffOutput(output), git, report, selected)
 }
 
-func selectSyncDiffSkills(report syncReport, names []string) (map[string]bool, error) {
+func selectSyncSkills(report syncReport, names []string) (map[string]bool, error) {
 	known := make(map[string]bool, len(report.skills))
 	for _, skill := range report.skills {
 		known[skill.manifest.Name] = true
 	}
 	selected := make(map[string]bool, len(names))
 	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, errors.New("skill name cannot be empty")
+		}
 		if !known[name] {
 			return nil, fmt.Errorf("unknown skill %s", name)
 		}
@@ -137,15 +142,15 @@ func Sync(projectRoot string, options SyncOptions) error {
 	if err != nil {
 		return err
 	}
+	if err := filterSyncReport(&report, options.Only); err != nil {
+		return err
+	}
 	renderer := ui.New(options.Output, ui.DetectCaps(options.Output))
 	if err := writeSyncReport(renderer, projectRoot, report); err != nil {
 		return err
 	}
 	if options.Check {
-		if !allSkillsUnchanged(report) {
-			return ErrSyncDrift
-		}
-		return nil
+		return checkSyncReport(report)
 	}
 	if options.DryRun {
 		return finishSyncDryRun(renderer, report)
@@ -155,6 +160,32 @@ func Sync(projectRoot string, options SyncOptions) error {
 		return errors.New("sync needs a terminal; use --check or --all")
 	}
 	return applySync(projectRoot, options, renderer, &report)
+}
+
+func checkSyncReport(report syncReport) error {
+	if allSkillsUnchanged(report) {
+		return nil
+	}
+	return ErrSyncDrift
+}
+
+func filterSyncReport(report *syncReport, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	selected, err := selectSyncSkills(*report, names)
+	if err != nil {
+		return err
+	}
+	filtered := make([]syncSkill, 0, len(selected))
+	for _, skill := range report.skills {
+		if selected[skill.manifest.Name] {
+			filtered = append(filtered, skill)
+		}
+	}
+	report.skills = filtered
+	report.extra = nil
+	return nil
 }
 
 func applySync(projectRoot string, options SyncOptions, renderer *ui.Renderer, report *syncReport) error {
