@@ -311,6 +311,7 @@ func (a *App) syncCommand() *cobra.Command {
 	var all bool
 	var overwriteLocal bool
 	var showDiff bool
+	var only []string
 	command := &cobra.Command{
 		Use:   "sync [--diff] [skill ...]",
 		Short: "synchronize installed skills",
@@ -332,7 +333,7 @@ func (a *App) syncCommand() *cobra.Command {
 			}
 			return initializer.Sync(a.originRoot, initializer.SyncOptions{
 				Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), DryRun: dryRun, Check: check, All: all, OverwriteLocal: overwriteLocal,
-				Interactive: isTerminal(cmd.InOrStdin()),
+				Interactive: isTerminal(cmd.InOrStdin()), Only: only,
 			})
 		},
 	}
@@ -341,8 +342,10 @@ func (a *App) syncCommand() *cobra.Command {
 	command.Flags().BoolVar(&all, "all", false, "update every safe differing skill without prompting")
 	command.Flags().BoolVar(&overwriteLocal, "overwrite-local", false, "replace locally modified skills; requires --all")
 	command.Flags().BoolVar(&showDiff, "diff", false, "show unified diffs without changing files")
+	command.Flags().StringSliceVar(&only, "only", nil, "limit sync to comma-separated skill names")
 	command.MarkFlagsMutuallyExclusive("diff", "dry-run")
 	command.MarkFlagsMutuallyExclusive("diff", "all")
+	command.MarkFlagsMutuallyExclusive("diff", "only")
 	command.MarkFlagsMutuallyExclusive("check", "all")
 	command.MarkFlagsMutuallyExclusive("check", "diff")
 	return command

@@ -322,6 +322,7 @@ func TestSyncDiffCannotCombineWithUpdateFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"sync", "--diff", "--dry-run"},
 		{"sync", "--diff", "--all"},
+		{"sync", "--diff", "--only", "implement"},
 		{"sync", "--check", "--diff"},
 	} {
 		var stdout, stderr strings.Builder
@@ -448,6 +449,123 @@ func TestSyncAllUpdatesSafeSkillsAndKeepsMissingOptional(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "go-style")); !os.IsNotExist(err) {
 		t.Fatalf("missing optional skill was installed: err = %v", err)
 	}
+}
+
+func TestSyncOnlyAllUpdatesOnlyNamedSkill(t *testing.T) {
+	root := initProjectForSync(t, defaultInitInput())
+	if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "implement")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agents", "skills", "tdd", "SKILL.md"), []byte("old vendored content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lock := readTestSkillsLock(t, root)
+	lock.Skills["tdd"] = hashTestSkill(t, root, "tdd")
+	writeTestSkillsLock(t, root, lock)
+
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--all", "--only", "implement"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sync --all --only implement code = %d, stderr = %q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")); err != nil {
+		t.Fatalf("named missing skill was not installed: %v", err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".agents", "skills", "tdd", "SKILL.md"))
+	if err != nil || string(contents) != "old vendored content\n" {
+		t.Fatalf("unnamed tdd skill = %q, %v; want unchanged old contents", contents, err)
+	}
+	if strings.Contains(stdout.String(), "tdd") {
+		t.Fatalf("sync report included unnamed skill: %q", stdout.String())
+	}
+}
+
+func TestSyncCheckOnlyIgnoresDriftInOtherSkills(t *testing.T) {
+	root := initProjectForSync(t, defaultInitInput())
+	if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "implement")); err != nil {
+		t.Fatal(err)
+	}
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--check", "--only", "grilling"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("sync --check --only grilling code = %d, stderr = %q", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "implement") {
+		t.Fatalf("filtered check report included drifting implement skill: %q", stdout.String())
+	}
+}
+
+func TestSyncOnlyUnknownSkillFailsBeforeChangingFiles(t *testing.T) {
+	root := initProjectForSync(t, defaultInitInput())
+	before := snapshotProject(t, root)
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"sync", "--only", "does-not-exist"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "does-not-exist") {
+		t.Fatalf("sync --only does-not-exist code = %d, stderr = %q", code, stderr.String())
+	}
+	if after := snapshotProject(t, root); !bytes.Equal(before, after) {
+		t.Fatal("unknown --only skill changed project files")
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := app.Run(context.Background(), []string{"sync", "--only=grilling,,tdd"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "skill name cannot be empty") {
+		t.Fatalf("sync with an empty --only entry code = %d, stderr = %q", code, stderr.String())
+	}
+	if after := snapshotProject(t, root); !bytes.Equal(before, after) {
+		t.Fatal("empty --only entry changed project files")
+	}
+}
+
+func TestSyncOnlyCombinesWithDryRunAndOverwriteLocal(t *testing.T) {
+	t.Run("dry run", func(t *testing.T) {
+		root := initProjectForSync(t, defaultInitInput())
+		for _, name := range []string{"grilling", "tdd"} {
+			if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := snapshotProject(t, root)
+		app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
+		var stdout, stderr strings.Builder
+		if code := app.Run(context.Background(), []string{"sync", "--dry-run", "--only", "grilling,tdd"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("sync --dry-run --only grilling,tdd code = %d, stderr = %q", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "grilling") || !strings.Contains(stdout.String(), "tdd") || strings.Contains(stdout.String(), "implement") {
+			t.Fatalf("filtered dry-run report = %q", stdout.String())
+		}
+		if after := snapshotProject(t, root); !bytes.Equal(before, after) {
+			t.Fatal("sync --dry-run --only grilling,tdd changed project files")
+		}
+	})
+
+	t.Run("overwrite local", func(t *testing.T) {
+		root := initProjectForSync(t, defaultInitInput())
+		grillingPath := filepath.Join(root, ".agents", "skills", "grilling", "SKILL.md")
+		vendoredGrilling, err := os.ReadFile(grillingPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"grilling", "tdd"} {
+			path := filepath.Join(root, ".agents", "skills", name, "SKILL.md")
+			if err := os.WriteFile(path, []byte("local edit\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+		var stdout, stderr strings.Builder
+		args := []string{"sync", "--all", "--overwrite-local", "--only", "grilling"}
+		if code := app.Run(context.Background(), args, &stdout, &stderr); code != 0 {
+			t.Fatalf("sync --all --overwrite-local --only grilling code = %d, stderr = %q", code, stderr.String())
+		}
+		gotGrilling, err := os.ReadFile(grillingPath)
+		if err != nil || !bytes.Equal(gotGrilling, vendoredGrilling) {
+			t.Fatalf("grilling contents = %q, %v; want vendored contents", gotGrilling, err)
+		}
+		gotTDD, err := os.ReadFile(filepath.Join(root, ".agents", "skills", "tdd", "SKILL.md"))
+		if err != nil || string(gotTDD) != "local edit\n" {
+			t.Fatalf("unnamed tdd contents = %q, %v; want local edit preserved", gotTDD, err)
+		}
+	})
 }
 
 func TestSyncAllOverwriteLocalReplacesEditsAndRecordsHash(t *testing.T) {

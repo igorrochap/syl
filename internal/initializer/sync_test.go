@@ -559,6 +559,27 @@ func TestSyncDiffFiltersSkillsAndReportsUnchangedNames(t *testing.T) {
 	}
 }
 
+func TestSyncOnlyLimitsInteractiveMultiSelect(t *testing.T) {
+	root := fullySyncedProject(t)
+	if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "grilling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "tdd")); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := Sync(root, SyncOptions{Input: strings.NewReader("\n"), Output: &output, Interactive: true, Only: []string{"grilling"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "grilling") || strings.Contains(output.String(), "tdd") {
+		t.Fatalf("sync output = %q, want only grilling in report and prompt", output.String())
+	}
+	assertInstalledSkillMatchesVendored(t, root, "grilling")
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "tdd")); !os.IsNotExist(err) {
+		t.Fatalf("unnamed tdd skill was installed: err = %v", err)
+	}
+}
+
 func TestSyncDiffReportsMissingGit(t *testing.T) {
 	root, _ := locallyModifiedSyncProject(t)
 	t.Setenv("PATH", t.TempDir())
