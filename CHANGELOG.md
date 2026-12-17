@@ -2,6 +2,42 @@
 
 <!-- version list -->
 
+## v1.59.0 (2026-12-17)
+
+### Bug Fixes
+
+- **initializer**: Handle git diff pager pipe close
+  ([#388](https://github.com/igorrochap/syl/pull/388),
+  [`e0aacca`](https://github.com/igorrochap/syl/commit/e0aacca4e82623acf27df15b484047170676be2b))
+
+### Features
+
+- **cli**: Add --diff flag to sync command ([#388](https://github.com/igorrochap/syl/pull/388),
+  [`e0aacca`](https://github.com/igorrochap/syl/commit/e0aacca4e82623acf27df15b484047170676be2b))
+
+- **cli**: Add --overwrite-local flag for syl sync
+  ([#388](https://github.com/igorrochap/syl/pull/388),
+  [`e0aacca`](https://github.com/igorrochap/syl/commit/e0aacca4e82623acf27df15b484047170676be2b))
+
+- **cli**: Add check flag to syl sync ([#388](https://github.com/igorrochap/syl/pull/388),
+  [`e0aacca`](https://github.com/igorrochap/syl/commit/e0aacca4e82623acf27df15b484047170676be2b))
+
+- **cli**: Simplify sync report and add file diff stats
+  ([#388](https://github.com/igorrochap/syl/pull/388),
+  [`e0aacca`](https://github.com/igorrochap/syl/commit/e0aacca4e82623acf27df15b484047170676be2b))
+
+- **initializer**: Use TUI multi-select for sync decisions
+  ([#388](https://github.com/igorrochap/syl/pull/388),
+  [`e0aacca`](https://github.com/igorrochap/syl/commit/e0aacca4e82623acf27df15b484047170676be2b))
+
+- **sync**: Add --only flag to limit sync scope ([#388](https://github.com/igorrochap/syl/pull/388),
+  [`e0aacca`](https://github.com/igorrochap/syl/commit/e0aacca4e82623acf27df15b484047170676be2b))
+
+- **sync**: Add improvements and new flags for sync operations
+  ([#388](https://github.com/igorrochap/syl/pull/388),
+  [`e0aacca`](https://github.com/igorrochap/syl/commit/e0aacca4e82623acf27df15b484047170676be2b))
+
+
 ## v1.58.0 (2026-12-16)
 
 ### Bug Fixes
