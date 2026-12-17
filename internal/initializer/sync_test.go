@@ -1,7 +1,6 @@
 package initializer
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/igorrochap/syl/internal/tui"
 	"github.com/igorrochap/syl/internal/ui"
 )
 
@@ -50,30 +50,6 @@ func TestSyncReportHasPlainAndStyledGoldens(t *testing.T) {
 	}
 }
 
-func TestSyncDecisionPromptHasPlainAndStyledGoldens(t *testing.T) {
-	skill := syncSkill{
-		manifest:  manifestSkill{Name: "local-skill"},
-		status:    syncLocallyModified,
-		installed: skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("old\n")}},
-		vendored:  skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("new\n")}},
-	}
-
-	for _, test := range syncGoldenModes() {
-		t.Run(test.name, func(t *testing.T) {
-			var output bytes.Buffer
-			renderer := ui.New(&output, ui.Caps{Color: test.color, Width: 120, Unicode: true})
-			decision, err := promptSyncDecision(bufio.NewReader(strings.NewReader("keep\n")), renderer, &output, skill)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if decision != syncKeep {
-				t.Fatalf("decision = %q, want %q", decision, syncKeep)
-			}
-			assertInitializerGolden(t, "sync-decision-"+test.name+".golden", output.Bytes())
-		})
-	}
-}
-
 func TestSyncReportForNoInstalledSkillsHasPlainAndStyledGoldens(t *testing.T) {
 	for _, test := range syncGoldenModes() {
 		t.Run(test.name, func(t *testing.T) {
@@ -108,6 +84,7 @@ func TestSyncCompletionMessagesHavePlainAndStyledGoldens(t *testing.T) {
 			skill := syncSkill{
 				manifest: manifestSkill{Name: "updated-skill"},
 				vendored: makeSkillSnapshot(map[string][]byte{"SKILL.md": []byte("vendored\n")}),
+				present:  true,
 			}
 			if err := applySkillUpdate(root, renderer, &report, &skill); err != nil {
 				t.Fatal(err)
@@ -125,7 +102,7 @@ func TestSyncRunsReportAndAppliesCoreSkills(t *testing.T) {
 	}
 
 	output.Reset()
-	if err := Sync(root, SyncOptions{Output: &output}); err != nil {
+	if err := Sync(root, SyncOptions{Input: strings.NewReader("\n"), Output: &output, Interactive: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "Skills are up to date.") {
@@ -171,12 +148,114 @@ func TestSyncPreservesProjectVerifyRecipe(t *testing.T) {
 
 func TestSyncPromptsForLocallyModifiedSkill(t *testing.T) {
 	root, skillName := locallyModifiedSyncProject(t)
+	makeSyncSkillStale(t, root, "tdd")
 	var output bytes.Buffer
-	if err := Sync(root, SyncOptions{Input: strings.NewReader("keep\n"), Output: &output}); err != nil {
+	if err := Sync(root, SyncOptions{Input: strings.NewReader("\n"), Output: &output, Interactive: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "Decision for "+skillName) {
-		t.Fatalf("sync output = %q, want decision prompt", output.String())
+	if strings.Contains(output.String(), "Decision for ") {
+		t.Fatalf("sync output = %q, want no line-based prompt", output.String())
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".agents", "skills", skillName, "SKILL.md"))
+	if err != nil || !strings.Contains(string(contents), "local change") {
+		t.Fatalf("locally modified skill contents = %q, err = %v; want local edit kept", contents, err)
+	}
+	assertInstalledSkillMatchesVendored(t, root, "tdd")
+	if _, err := os.Stat(filepath.Join(root, ".agents", "skills", "go-style")); !os.IsNotExist(err) {
+		t.Fatalf("unchecked missing optional skill was installed: err = %v", err)
+	}
+}
+
+func TestSyncMultiSelectAppliesSafeUpdatesAndSelectedOptionalSkill(t *testing.T) {
+	root, locallyModifiedName := locallyModifiedSyncProject(t)
+	optionalPath := filepath.Join(root, ".agents", "skills", "go-style")
+	if err := os.RemoveAll(optionalPath); err != nil {
+		t.Fatal(err)
+	}
+	makeSyncSkillStale(t, root, "tdd")
+
+	report, err := makeSyncReport(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actionable := actionableSyncSkills(report)
+	optionalIndex := -1
+	localIndex := -1
+	for index, skill := range actionable {
+		if skill.status == syncMissingOptional {
+			optionalIndex = index
+		}
+		if skill.manifest.Name == locallyModifiedName {
+			localIndex = index
+		}
+	}
+	if optionalIndex < 0 || localIndex < 0 {
+		t.Fatalf("test setup missing actionable skills: optional index %d, local index %d", optionalIndex, localIndex)
+	}
+	keys := strings.Repeat("\x1b[B", localIndex) + " "
+	if optionalIndex > localIndex {
+		keys += strings.Repeat("\x1b[B", optionalIndex-localIndex)
+	} else {
+		keys += strings.Repeat("\x1b[A", localIndex-optionalIndex)
+	}
+	input := strings.NewReader(keys + " \n")
+	var output bytes.Buffer
+	if err := Sync(root, SyncOptions{Input: input, Output: &output, Interactive: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(optionalPath, "SKILL.md")); err != nil {
+		t.Fatalf("missing optional skill was not installed: %v", err)
+	}
+	if !strings.Contains(output.String(), "Installed skill go-style from the vendored version.") {
+		t.Fatalf("sync output = %q, want installed optional skill message", output.String())
+	}
+	assertInstalledSkillMatchesVendored(t, root, locallyModifiedName)
+	assertInstalledSkillMatchesVendored(t, root, "tdd")
+	updatedLock, _, err := readSkillsLock(root)
+	if err != nil || updatedLock.Skills["go-style"] == "" {
+		t.Fatal("missing optional skill hash was not recorded in skills.lock")
+	}
+}
+
+func TestSyncCancellingMultiSelectChangesNoFiles(t *testing.T) {
+	root, _ := locallyModifiedSyncProject(t)
+	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockBefore, err := os.ReadFile(skillsLockPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Sync(root, SyncOptions{Input: strings.NewReader("\x03"), Output: io.Discard, Interactive: true})
+	if err == nil || err.Error() != "sync cancelled" {
+		t.Fatalf("Sync() error = %v, want sync cancelled", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("cancelled sync changed project files")
+	}
+	lockAfter, err := os.ReadFile(skillsLockPath(root))
+	if err != nil || !bytes.Equal(lockBefore, lockAfter) {
+		t.Fatal("cancelled sync changed skills.lock")
+	}
+}
+
+func TestSyncWithoutTerminalRequiresAllOrReadOnlyMode(t *testing.T) {
+	root, _ := locallyModifiedSyncProject(t)
+	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Sync(root, SyncOptions{Output: io.Discard})
+	if err == nil || err.Error() != "sync needs a terminal; use --check or --all" {
+		t.Fatalf("Sync() error = %v, want terminal guidance", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("non-terminal sync changed project files")
 	}
 }
 
@@ -202,14 +281,6 @@ func TestSyncAllReportsKeptLocalEditWriteErrors(t *testing.T) {
 	writer := &syncFailOnWriter{needle: "Kept local edits in " + skillName}
 	if err := Sync(root, SyncOptions{Output: writer, All: true}); err == nil {
 		t.Fatal("Sync(--all) error = nil, want kept-line write error")
-	}
-}
-
-func TestSyncRequiresADecisionForLocallyModifiedSkill(t *testing.T) {
-	root, _ := locallyModifiedSyncProject(t)
-	var output bytes.Buffer
-	if err := Sync(root, SyncOptions{Input: strings.NewReader(""), Output: &output}); err == nil {
-		t.Fatal("Sync() error = nil, want missing decision error")
 	}
 }
 
@@ -428,94 +499,6 @@ func writeLocalSyncSkillFiles(t *testing.T, projectRoot string, files map[string
 	}
 }
 
-func TestPromptSyncDecisionHandlesInvalidAndDiffInputs(t *testing.T) {
-	skill := syncSkill{
-		manifest:  manifestSkill{Name: "local-skill"},
-		status:    syncLocallyModified,
-		installed: skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("old\n")}},
-		vendored:  skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("new\n")}},
-	}
-	var output bytes.Buffer
-	renderer := ui.New(&output, ui.Caps{Width: 120, Unicode: true})
-	decision, err := promptSyncDecision(bufio.NewReader(strings.NewReader("invalid\ndiff\nkeep\n")), renderer, &output, skill)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decision != syncKeep {
-		t.Fatalf("decision = %q, want %q", decision, syncKeep)
-	}
-	if !strings.Contains(output.String(), "Choose update") || !strings.Contains(output.String(), "@@ -1 +1 @@") {
-		t.Fatalf("prompt output = %q, want invalid-choice message and diff", output.String())
-	}
-}
-
-func TestPromptSyncDecisionPropagatesRendererErrors(t *testing.T) {
-	tests := []struct {
-		name   string
-		skill  syncSkill
-		failAt int
-	}{
-		{name: "warning", skill: syncSkill{manifest: manifestSkill{Name: "local"}, status: syncLocallyModified}, failAt: 1},
-		{name: "prompt", skill: syncSkill{manifest: manifestSkill{Name: "missing"}, status: syncMissingCore}, failAt: 1},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			writer := &syncFailAtWriter{failAt: test.failAt}
-			renderer := ui.New(writer, ui.Caps{Width: 120, Unicode: true})
-			if _, err := promptSyncDecision(bufio.NewReader(strings.NewReader("keep\n")), renderer, writer, test.skill); err == nil {
-				t.Fatal("promptSyncDecision() error = nil, want renderer error")
-			}
-		})
-	}
-}
-
-func TestReadSyncDecisionHandlesReadOutcomes(t *testing.T) {
-	skill := syncSkill{
-		manifest:  manifestSkill{Name: "local-skill"},
-		installed: skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("old\n")}},
-		vendored:  skillSnapshot{Files: map[string][]byte{"SKILL.md": []byte("new\n")}},
-	}
-	tests := []struct {
-		name       string
-		input      io.Reader
-		output     io.Writer
-		want       syncDecision
-		handled    bool
-		wantErr    bool
-		wantOutput string
-	}{
-		{name: "diff", input: strings.NewReader("diff\n"), wantOutput: "@@ -1 +1 @@"},
-		{name: "diff eof", input: strings.NewReader("diff"), wantErr: true, wantOutput: "@@ -1 +1 @@"},
-		{name: "update", input: strings.NewReader("update\n"), want: syncUpdate, handled: true},
-		{name: "keep", input: strings.NewReader("keep\n"), want: syncKeep, handled: true},
-		{name: "invalid", input: strings.NewReader("invalid\n")},
-		{name: "eof", input: strings.NewReader(""), wantErr: true},
-		{name: "read error", input: syncReadError{}, wantErr: true},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			output := test.output
-			if output == nil {
-				output = &bytes.Buffer{}
-			}
-			decision, handled, err := readSyncDecision(bufio.NewReader(test.input), output, skill)
-			if (err != nil) != test.wantErr {
-				t.Fatalf("readSyncDecision() error = %v, want error %t", err, test.wantErr)
-			}
-			if decision != test.want || handled != test.handled {
-				t.Fatalf("readSyncDecision() = (%q, %t), want (%q, %t)", decision, handled, test.want, test.handled)
-			}
-			if test.wantOutput != "" {
-				if got := output.(*bytes.Buffer).String(); !strings.Contains(got, test.wantOutput) {
-					t.Fatalf("diff output = %q, want %q", got, test.wantOutput)
-				}
-			}
-		})
-	}
-}
-
 func TestWriteGitSkillDiffUsesUnifiedHunksAndRelativePaths(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -586,17 +569,49 @@ func TestSyncDiffReportsMissingGit(t *testing.T) {
 	}
 }
 
-func TestSyncDiffPromptWithoutGitRePrompts(t *testing.T) {
+func TestSyncSelectionDiffReportsMissingGitWithoutError(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	skill := syncSkill{manifest: manifestSkill{Name: "local-skill"}, status: syncLocallyModified}
-	var output bytes.Buffer
-	renderer := ui.New(&output, ui.Caps{Width: 120, Unicode: true})
-	decision, err := promptSyncDecision(bufio.NewReader(strings.NewReader("d\nkeep\n")), renderer, &output, skill)
-	if err != nil || decision != syncKeep {
-		t.Fatalf("promptSyncDecision() = (%q, %v), want keep with no error", decision, err)
+	diff, err := syncSkillDiff([]syncSkill{{manifest: manifestSkill{Name: "local-skill"}}}, "local-skill")
+	if err != nil || diff != "git not found; diffs unavailable" {
+		t.Fatalf("syncSkillDiff() = (%q, %v), want unavailable message and no error", diff, err)
 	}
-	if strings.Count(output.String(), "git not found; diffs unavailable") != 1 || strings.Count(output.String(), "Decision for local-skill") != 2 {
-		t.Fatalf("prompt output = %q, want one notice and a second prompt", output.String())
+}
+
+func TestSyncSelectionDiffShowsGitDiffForHighlightedSkill(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is unavailable")
+	}
+	skill := syncSkill{
+		manifest:  manifestSkill{Name: "highlighted-skill"},
+		status:    syncLocallyModified,
+		installed: makeSkillSnapshot(map[string][]byte{"SKILL.md": []byte("local version\n")}),
+		vendored:  makeSkillSnapshot(map[string][]byte{"SKILL.md": []byte("vendored version\n")}),
+		present:   true,
+	}
+	var views []tui.PromptView
+	renderer := func(view tui.PromptView) string {
+		views = append(views, view)
+		return ""
+	}
+	answers, err := tui.RunWithRenderer(strings.NewReader("d\n"), &bytes.Buffer{}, []tui.PromptSpec{syncSelectionPrompt([]syncSkill{skill})}, nil, renderer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answers["skills"].Selected) != 0 {
+		t.Fatalf("selected skills after diff = %v, want no selection", answers["skills"].Selected)
+	}
+	var diffView *tui.PromptView
+	for index := range views {
+		if strings.Contains(views[index].Message, "diff --git a/highlighted-skill/SKILL.md") {
+			diffView = &views[index]
+			break
+		}
+	}
+	if diffView == nil {
+		t.Fatalf("prompt views = %#v, want real git diff for highlighted skill", views)
+	}
+	if len(diffView.Options) != 1 || !diffView.Options[0].Cursor || diffView.Options[0].Selected {
+		t.Fatalf("option after diff = %#v, want same cursor and selection", diffView.Options)
 	}
 }
 
@@ -648,6 +663,41 @@ func fullySyncedProject(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return root
+}
+
+func makeSyncSkillStale(t *testing.T, root, name string) {
+	t.Helper()
+	path := filepath.Join(root, ".agents", "skills", name, "SKILL.md")
+	if err := os.WriteFile(path, []byte("previous vendored version\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lock, _, err := readSkillsLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill, err := installedSkillSnapshot(root, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Skills[name] = skill.Hash
+	if err := writeSkillsLock(root, lock); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertInstalledSkillMatchesVendored(t *testing.T, root, name string) {
+	t.Helper()
+	installed, err := installedSkillSnapshot(root, name)
+	if err != nil {
+		t.Fatalf("installedSkillSnapshot(%s): %v", name, err)
+	}
+	vendored, err := vendoredSkillSnapshot(name)
+	if err != nil {
+		t.Fatalf("vendoredSkillSnapshot(%s): %v", name, err)
+	}
+	if !snapshotsEqual(installed, vendored) {
+		t.Fatalf("installed %s does not match vendored version", name)
+	}
 }
 
 func locallyModifiedSyncProject(t *testing.T) (string, string) {

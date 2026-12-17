@@ -1,7 +1,6 @@
 package initializer
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/igorrochap/syl/internal/tui"
 	"github.com/igorrochap/syl/internal/ui"
 )
 
@@ -24,6 +24,7 @@ type SyncOptions struct {
 	Check          bool
 	All            bool
 	OverwriteLocal bool
+	Interactive    bool
 }
 
 // ErrSyncDrift signals that check mode found at least one skill that needs action.
@@ -149,6 +150,10 @@ func Sync(projectRoot string, options SyncOptions) error {
 	if options.DryRun {
 		return finishSyncDryRun(renderer, report)
 	}
+	needsInteractiveTerminal := !options.All && !options.Interactive && len(actionableSyncSkills(report)) > 0
+	if needsInteractiveTerminal {
+		return errors.New("sync needs a terminal; use --check or --all")
+	}
 	return applySync(projectRoot, options, renderer, &report)
 }
 
@@ -176,18 +181,16 @@ func finishSyncDryRun(renderer *ui.Renderer, report syncReport) error {
 }
 
 func applySyncDecisions(projectRoot string, options SyncOptions, renderer *ui.Renderer, report *syncReport) (bool, error) {
-	input := options.Input
-	if input == nil {
-		input = strings.NewReader("")
+	if !options.All {
+		return promptSyncDecisions(projectRoot, options, renderer, report)
 	}
-	reader := bufio.NewReader(input)
 	changed := false
 	for index := range report.skills {
 		skill := &report.skills[index]
 		if !requiresSyncDecision(*skill) {
 			continue
 		}
-		update, err := decideSyncUpdate(reader, renderer, options, *skill)
+		update, err := decideAllSyncUpdate(options, renderer, *skill)
 		if err != nil {
 			return false, err
 		}
@@ -202,18 +205,98 @@ func applySyncDecisions(projectRoot string, options SyncOptions, renderer *ui.Re
 	return changed, nil
 }
 
+func promptSyncDecisions(projectRoot string, options SyncOptions, renderer *ui.Renderer, report *syncReport) (bool, error) {
+	skills := actionableSyncSkills(*report)
+	if len(skills) == 0 {
+		return false, nil
+	}
+	answers, err := tui.RunWithRenderer(options.Input, options.Output, []tui.PromptSpec{syncSelectionPrompt(skills)}, nil, promptRenderer(ui.DetectCaps(options.Output)))
+	if err != nil {
+		return false, err
+	}
+	return applySyncSelection(projectRoot, renderer, report, answers["skills"].Selected)
+}
+
+func syncSelectionPrompt(skills []syncSkill) tui.PromptSpec {
+	names := make([]string, 0, len(skills))
+	labels := make(map[string]string, len(skills))
+	var defaults []string
+	for _, skill := range skills {
+		name := skill.manifest.Name
+		names = append(names, name)
+		labels[name] = fmt.Sprintf("%s — %s", name, skill.status)
+		if skill.status == syncMissingCore || skill.status == syncVendoredMovedForward {
+			defaults = append(defaults, name)
+		}
+	}
+	return tui.PromptSpec{
+		Key: "skills", Label: "Select skills to update", Kind: tui.MultiPrompt,
+		Options: names, OptionLabels: labels, DefaultSelected: defaults,
+		Hint:          "Space toggles; d shows diff; Enter applies selected skills; arrows navigate.",
+		CancelMessage: "sync cancelled",
+		OnDiff:        func(name string) (string, error) { return syncSkillDiff(skills, name) },
+	}
+}
+
+func syncSkillDiff(skills []syncSkill, name string) (string, error) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return errSyncDiffGitUnavailable.Error(), nil
+	}
+	var diff strings.Builder
+	skill, err := syncSkillNamed(skills, name)
+	if err != nil {
+		return "", err
+	}
+	if err := writeGitSkillDiff(git, &diff, skill); err != nil {
+		return "", err
+	}
+	return diff.String(), nil
+}
+
+func applySyncSelection(projectRoot string, renderer *ui.Renderer, report *syncReport, selectedNames []string) (bool, error) {
+	selected := make(map[string]bool, len(selectedNames))
+	for _, name := range selectedNames {
+		selected[name] = true
+	}
+	changed := false
+	for index := range report.skills {
+		skill := &report.skills[index]
+		if !selected[skill.manifest.Name] {
+			continue
+		}
+		if err := applySkillUpdate(projectRoot, renderer, report, skill); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+func actionableSyncSkills(report syncReport) []syncSkill {
+	var skills []syncSkill
+	for _, skill := range report.skills {
+		if skill.status != syncUnchanged {
+			skills = append(skills, skill)
+		}
+	}
+	return skills
+}
+
+func syncSkillNamed(skills []syncSkill, name string) (syncSkill, error) {
+	for _, skill := range skills {
+		if skill.manifest.Name == name {
+			return skill, nil
+		}
+	}
+	return syncSkill{}, fmt.Errorf("unknown skill %s", name)
+}
+
 func requiresSyncDecision(skill syncSkill) bool {
 	return skill.status != syncUnchanged && skill.status != syncMissingOptional
 }
 
-func decideSyncUpdate(reader *bufio.Reader, renderer *ui.Renderer, options SyncOptions, skill syncSkill) (bool, error) {
-	if !options.All {
-		decision, err := promptSyncDecision(reader, renderer, options.Output, skill)
-		if err != nil {
-			return false, err
-		}
-		return decision == syncUpdate, nil
-	}
+func decideAllSyncUpdate(options SyncOptions, renderer *ui.Renderer, skill syncSkill) (bool, error) {
 	if skill.status == syncLocallyModified {
 		if options.OverwriteLocal {
 			return true, nil
@@ -227,7 +310,11 @@ func applySkillUpdate(projectRoot string, renderer *ui.Renderer, report *syncRep
 	if err := updateSkill(projectRoot, *skill); err != nil {
 		return err
 	}
-	if err := renderer.Text(fmt.Sprintf("Updated skill %s to the vendored version.", skill.manifest.Name)); err != nil {
+	message := fmt.Sprintf("Updated skill %s to the vendored version.", skill.manifest.Name)
+	if !skill.present {
+		message = fmt.Sprintf("Installed skill %s from the vendored version.", skill.manifest.Name)
+	}
+	if err := renderer.Text(message); err != nil {
 		return err
 	}
 	skill.installed = skill.vendored
@@ -571,91 +658,6 @@ func allSkillsUnchanged(report syncReport) bool {
 		}
 	}
 	return true
-}
-
-type syncDecision string
-
-const (
-	syncUpdate syncDecision = "update"
-	syncKeep   syncDecision = "keep"
-)
-
-func promptSyncDecision(reader *bufio.Reader, renderer *ui.Renderer, output io.Writer, skill syncSkill) (syncDecision, error) {
-	if skill.status == syncLocallyModified {
-		if err := renderer.Text(fmt.Sprintf("WARNING: %s has local changes; choose explicitly.", skill.manifest.Name)); err != nil {
-			return "", err
-		}
-	}
-	for {
-		if err := renderer.PromptLine(fmt.Sprintf("Decision for %s [update/keep local/show diff]: ", skill.manifest.Name)); err != nil {
-			return "", err
-		}
-		decision, handled, err := readSyncDecision(reader, output, skill)
-		if err != nil {
-			return "", err
-		}
-		if handled {
-			return decision, nil
-		}
-		if err := renderer.Text("Choose update, keep local, or show diff first."); err != nil {
-			return "", err
-		}
-	}
-}
-
-func readSyncDecision(reader *bufio.Reader, output io.Writer, skill syncSkill) (syncDecision, bool, error) {
-	line, readErr := reader.ReadString('\n')
-	line = strings.ToLower(strings.TrimSpace(line))
-	if isSyncDiffCommand(line) {
-		git, err := exec.LookPath("git")
-		if err != nil {
-			if _, writeErr := fmt.Fprintln(output, errSyncDiffGitUnavailable); writeErr != nil {
-				return "", false, writeErr
-			}
-			if readErr == nil {
-				return "", false, nil
-			}
-			return "", false, fmt.Errorf("sync decision for %s: %w", skill.manifest.Name, readErr)
-		}
-		if err := writeGitSkillDiff(git, output, skill); err != nil {
-			return "", false, err
-		}
-		if readErr != nil {
-			return "", false, fmt.Errorf("sync decision for %s: %w", skill.manifest.Name, readErr)
-		}
-		return "", false, nil
-	}
-	decision, ok := syncDecisionFor(line)
-	if ok {
-		return decision, true, nil
-	}
-	if readErr != nil {
-		if errors.Is(readErr, io.EOF) {
-			return "", false, fmt.Errorf("sync requires a decision for %s", skill.manifest.Name)
-		}
-		return "", false, fmt.Errorf("read sync decision for %s: %w", skill.manifest.Name, readErr)
-	}
-	return "", false, nil
-}
-
-func isSyncDiffCommand(line string) bool {
-	switch line {
-	case "d", "diff", "show diff", "show diff first":
-		return true
-	default:
-		return false
-	}
-}
-
-func syncDecisionFor(line string) (syncDecision, bool) {
-	switch line {
-	case "u", "update", "update to vendored":
-		return syncUpdate, true
-	case "k", "keep", "keep local":
-		return syncKeep, true
-	default:
-		return "", false
-	}
 }
 
 func updateSkill(projectRoot string, skill syncSkill) error {

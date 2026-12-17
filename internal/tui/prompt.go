@@ -31,6 +31,9 @@ type PromptSpec struct {
 	DefaultSelected []string
 	OptionsFor      func(map[string]Answer) []string
 	DefaultFor      func(map[string]Answer) string
+	Hint            string
+	OnDiff          func(string) (string, error)
+	CancelMessage   string
 	Required        bool
 	Skip            func(map[string]Answer) bool
 }
@@ -100,7 +103,7 @@ func run(input io.Reader, output io.Writer, specs []PromptSpec, finalizer func(m
 	program := tea.NewProgram(model, options...)
 	finalModel, err := program.Run()
 	if err != nil {
-		return nil, fmt.Errorf("run init prompts: %w", err)
+		return nil, fmt.Errorf("run prompts: %w", err)
 	}
 	result := finalModel.(*promptModel)
 	if result.err != nil {
@@ -169,7 +172,7 @@ func (m *promptModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *promptModel) handleGlobalKey(key tea.KeyMsg) (bool, bool) {
 	if key.Type == tea.KeyCtrlC {
-		m.err = errors.New("init cancelled")
+		m.err = errors.New(m.cancelMessage())
 		m.done = true
 		return true, true
 	}
@@ -178,6 +181,13 @@ func (m *promptModel) handleGlobalKey(key tea.KeyMsg) (bool, bool) {
 		return true, false
 	}
 	return false, false
+}
+
+func (m *promptModel) cancelMessage() string {
+	if m.index < len(m.specs) && m.specs[m.index].CancelMessage != "" {
+		return m.specs[m.index].CancelMessage
+	}
+	return "init cancelled"
 }
 
 func (m *promptModel) updateChoice(spec PromptSpec, options []string, key tea.KeyMsg) {
@@ -206,6 +216,9 @@ func (m *promptModel) updateChoice(spec PromptSpec, options []string, key tea.Ke
 }
 
 func (m *promptModel) updateMulti(spec PromptSpec, options []string, key tea.KeyMsg) {
+	if m.showMultiDiff(spec, options, key) {
+		return
+	}
 	switch key.Type {
 	case tea.KeyUp:
 		m.moveCursor(-1, len(options))
@@ -233,6 +246,22 @@ func (m *promptModel) updateMulti(spec PromptSpec, options []string, key tea.Key
 	default:
 		m.appendRunes(key)
 	}
+}
+
+func (m *promptModel) showMultiDiff(spec PromptSpec, options []string, key tea.KeyMsg) bool {
+	isDiffKey := key.Type == tea.KeyRunes && string(key.Runes) == "d"
+	canShowDiff := spec.OnDiff != nil && isDiffKey && len(options) > 0
+	if !canShowDiff {
+		return false
+	}
+	message, err := spec.OnDiff(options[m.cursor])
+	if err != nil {
+		m.err = err
+		m.done = true
+		return true
+	}
+	m.message = message
+	return true
 }
 
 func (m *promptModel) updateText(spec PromptSpec, key tea.KeyMsg) {
@@ -337,6 +366,9 @@ func (m *promptModel) View() string {
 		DefaultValue: promptDefault(spec, m.answers),
 		Hint:         promptHint(spec, promptOptions(spec, m.answers), m.buffer, m.cursor),
 		Message:      m.message,
+	}
+	if spec.Hint != "" && len(m.buffer) == 0 {
+		view.Hint = spec.Hint
 	}
 	if m.renderer != nil {
 		return m.renderer(view)
