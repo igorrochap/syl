@@ -332,6 +332,7 @@ func (a *App) syncCommand() *cobra.Command {
 			}
 			return initializer.Sync(a.originRoot, initializer.SyncOptions{
 				Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), DryRun: dryRun, Check: check, All: all, OverwriteLocal: overwriteLocal,
+				Interactive: isTerminal(cmd.InOrStdin()),
 			})
 		},
 	}
@@ -345,6 +346,11 @@ func (a *App) syncCommand() *cobra.Command {
 	command.MarkFlagsMutuallyExclusive("check", "all")
 	command.MarkFlagsMutuallyExclusive("check", "diff")
 	return command
+}
+
+func isTerminal(input io.Reader) bool {
+	file, ok := input.(*os.File)
+	return ok && ui.IsTerminal(file)
 }
 
 func (a *App) implementCommand() *cobra.Command {

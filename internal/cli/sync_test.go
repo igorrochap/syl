@@ -93,7 +93,7 @@ func TestSyncCheckExitStatusAndReadOnlyBehavior(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			root := initProjectForSync(t)
+			root := initProjectForSync(t, defaultInitInput())
 			if test.prepare != nil {
 				test.prepare(t, root)
 			}
@@ -118,7 +118,7 @@ func TestSyncCheckExitStatusAndReadOnlyBehavior(t *testing.T) {
 }
 
 func TestSyncCheckPreservesLockErrorsAndRejectsAll(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 	if err := os.Remove(filepath.Join(root, "skills-lock.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestSyncCheckPreservesLockErrorsAndRejectsAll(t *testing.T) {
 }
 
 func TestSyncReportsEveryDriftClassAtTheTopSeam(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 
 	localPath := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
 	localContents, err := os.ReadFile(localPath)
@@ -219,7 +219,7 @@ func TestSyncReportsEveryDriftClassAtTheTopSeam(t *testing.T) {
 }
 
 func TestSyncDryRunChangesZeroBytes(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
 	if err := os.WriteFile(path, []byte("local edit\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestSyncDryRunChangesZeroBytes(t *testing.T) {
 }
 
 func TestSyncDiffPrintsUnifiedDiffWithoutChangingProject(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
 	contents, err := os.ReadFile(path)
 	if err != nil {
@@ -290,7 +290,7 @@ func TestSyncDiffPrintsUnifiedDiffWithoutChangingProject(t *testing.T) {
 }
 
 func TestSyncDiffHandlesUnchangedUnknownAndMissingGit(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
 	var stdout, stderr strings.Builder
 	if code := app.Run(context.Background(), []string{"sync", "--diff", "implement"}, &stdout, &stderr); code != 0 {
@@ -332,7 +332,7 @@ func TestSyncDiffCannotCombineWithUpdateFlags(t *testing.T) {
 }
 
 func TestSyncDryRunAndAllRemainCombinable(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 	before := snapshotProject(t, root)
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
 	var stdout, stderr strings.Builder
@@ -345,7 +345,7 @@ func TestSyncDryRunAndAllRemainCombinable(t *testing.T) {
 }
 
 func TestSyncOnUpToDateProjectSaysSo(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, strings.NewReader("go-style\n"+strings.Repeat("\n", defaultInitPromptCount)))
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
 	var stdout, stderr strings.Builder
 	if code := app.Run(context.Background(), []string{"sync"}, &stdout, &stderr); code != 0 {
@@ -356,72 +356,25 @@ func TestSyncOnUpToDateProjectSaysSo(t *testing.T) {
 	}
 }
 
-func TestSyncUpdatesApprovedSkillAndLockfileButKeepsRejectedSkill(t *testing.T) {
-	root := initProjectForSync(t)
-	updatedPath := filepath.Join(root, ".agents", "skills", "tdd", "SKILL.md")
-	keptPath := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
-	updatedBefore, err := os.ReadFile(updatedPath)
-	if err != nil {
+func TestSyncNeedsTerminalAndLeavesFilesUnchanged(t *testing.T) {
+	root := initProjectForSync(t, defaultInitInput())
+	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
+	if err := os.WriteFile(path, []byte("local modification\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	keptBefore, err := os.ReadFile(keptPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(updatedPath, append(updatedBefore, []byte("\nold vendored version\n")...), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(keptPath, append(keptBefore, []byte("\nlocal modification\n")...), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	extraPath := filepath.Join(root, ".agents", "skills", "project-only", "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(extraPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(extraPath, []byte("project skill\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	lock := readTestSkillsLock(t, root)
-	lock.Skills["tdd"] = hashTestSkill(t, root, "tdd")
-	beforeKeptLock := lock.Skills["implement"]
-	writeTestSkillsLock(t, root, lock)
-
-	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("k\nu\n")})
+	before := snapshotProject(t, root)
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
 	var stdout, stderr strings.Builder
-	if code := app.Run(context.Background(), []string{"sync"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("sync code = %d, stderr = %q", code, stderr.String())
+	if code := app.Run(context.Background(), []string{"sync"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "sync needs a terminal; use --check or --all") {
+		t.Fatalf("sync code = %d, stderr = %q, want terminal guidance", code, stderr.String())
 	}
-	updatedAfter, err := os.ReadFile(updatedPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(updatedAfter, updatedBefore) {
-		t.Fatalf("approved skill was not restored to vendored content: %q", updatedAfter)
-	}
-	keptAfter, err := os.ReadFile(keptPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(keptAfter, append(keptBefore, []byte("\nlocal modification\n")...)) {
-		t.Fatalf("kept skill changed: %q", keptAfter)
-	}
-	updatedLock := readTestSkillsLock(t, root)
-	if updatedLock.Skills["tdd"] == lock.Skills["tdd"] {
-		t.Fatal("updated skill lock hash did not change")
-	}
-	if updatedLock.Skills["implement"] != beforeKeptLock {
-		t.Fatalf("kept skill lock hash = %q, want %q", updatedLock.Skills["implement"], beforeKeptLock)
-	}
-	if strings.Contains(stdout.String(), "content diff") {
-		t.Fatalf("sync output = %q, want report without inline diff", stdout.String())
-	}
-	if contents, err := os.ReadFile(extraPath); err != nil || string(contents) != "project skill\n" {
-		t.Fatalf("extra skill changed: %q, err = %v", contents, err)
+	if after := snapshotProject(t, root); !bytes.Equal(before, after) {
+		t.Fatal("non-terminal sync changed project files")
 	}
 }
 
 func TestSyncAllKeepsLocallyModifiedSkillWithoutReadingInput(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
 	if err := os.WriteFile(path, []byte("do not overwrite\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -452,7 +405,7 @@ func TestSyncAllKeepsLocallyModifiedSkillWithoutReadingInput(t *testing.T) {
 }
 
 func TestSyncAllUpdatesSafeSkillsAndKeepsMissingOptional(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 	vendoredContents := make(map[string][]byte)
 	for _, name := range []string{"implement", "tdd"} {
 		contents, err := os.ReadFile(filepath.Join(root, ".agents", "skills", name, "SKILL.md"))
@@ -498,7 +451,7 @@ func TestSyncAllUpdatesSafeSkillsAndKeepsMissingOptional(t *testing.T) {
 }
 
 func TestSyncAllOverwriteLocalReplacesEditsAndRecordsHash(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 	lockBefore := readTestSkillsLock(t, root)
 	vendoredContents := make(map[string][]byte)
 	for _, name := range []string{"implement", "tdd"} {
@@ -535,7 +488,7 @@ func TestSyncAllOverwriteLocalReplacesEditsAndRecordsHash(t *testing.T) {
 }
 
 func TestSyncOverwriteLocalRequiresAllAndChangesNoFiles(t *testing.T) {
-	root := initProjectForSync(t)
+	root := initProjectForSync(t, defaultInitInput())
 	before := snapshotProject(t, root)
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
 	var stdout, stderr strings.Builder
@@ -547,10 +500,10 @@ func TestSyncOverwriteLocalRequiresAllAndChangesNoFiles(t *testing.T) {
 	}
 }
 
-func initProjectForSync(t *testing.T) string {
+func initProjectForSync(t *testing.T, input *strings.Reader) string {
 	t.Helper()
 	root := t.TempDir()
-	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: defaultInitInput()})
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: input})
 	var stdout, stderr strings.Builder
 	if code := app.Run(context.Background(), []string{"init"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("init code = %d, stderr = %q, stdout = %q", code, stderr.String(), stdout.String())

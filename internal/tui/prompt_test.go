@@ -109,6 +109,30 @@ func TestMultiSelectUsesGenericInvalidSelectionMessage(t *testing.T) {
 	}
 }
 
+func TestMultiSelectDiffKeepsSelectionAndCursor(t *testing.T) {
+	model := newPromptModel([]PromptSpec{{
+		Key: "skills", Label: "Skills", Kind: MultiPrompt,
+		Options: []string{"safe", "local", "optional"}, DefaultSelected: []string{"safe"},
+		OnDiff: func(option string) (string, error) { return "diff for " + option, nil },
+	}})
+
+	sendKey(model, tea.KeyMsg{Type: tea.KeyDown})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	if model.cursor != 1 || !model.selected["safe"] || model.selected["local"] {
+		t.Fatalf("after diff cursor=%d selected=%#v; want cursor 1 and only safe selected", model.cursor, model.selected)
+	}
+	if !strings.Contains(model.View(), "diff for local") {
+		t.Fatalf("view after diff = %q, want highlighted skill diff", model.View())
+	}
+
+	sendKey(model, tea.KeyMsg{Type: tea.KeySpace})
+	sendKey(model, tea.KeyMsg{Type: tea.KeyEnter})
+	selected := model.answers["skills"].Selected
+	if len(selected) != 2 || selected[0] != "safe" || selected[1] != "local" {
+		t.Fatalf("selected answer = %#v, want safe and local", selected)
+	}
+}
+
 func TestPromptEscAtFirstQuestionDoesNothing(t *testing.T) {
 	model := newPromptModel([]PromptSpec{{
 		Key: "first", Label: "First", Kind: ChoicePrompt, Options: []string{"one"}, DefaultValue: "one",
@@ -239,6 +263,18 @@ func TestPromptCtrlCAborts(t *testing.T) {
 
 	if !model.done || model.err == nil || model.err.Error() != "init cancelled" {
 		t.Fatalf("ctrl+c state = done %v, error %v; want init cancelled", model.done, model.err)
+	}
+}
+
+func TestPromptCtrlCUsesPromptCancelMessage(t *testing.T) {
+	model := newPromptModel([]PromptSpec{{
+		Key: "skills", Label: "Skills", Kind: MultiPrompt, Options: []string{"one"}, CancelMessage: "sync cancelled",
+	}})
+
+	model.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+
+	if !model.done || model.err == nil || model.err.Error() != "sync cancelled" {
+		t.Fatalf("ctrl+c state = done %v, error %v; want sync cancelled", model.done, model.err)
 	}
 }
 
