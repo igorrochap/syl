@@ -1,12 +1,5 @@
-Skill sync report:
-- core-skill: missing core
-- optional-skill: missing optional
-- moved-skill: differing (vendored-moved-forward)
-- local-skill: differing (locally-modified)
-content diff for local-skill:
---- installed/.agents/skills/local-skill/SKILL.md
-+++ vendored/local-skill/SKILL.md
--old
-+new
-WARNING: local-skill is locally-modified; explicit confirmation is required before overwrite.
-- project-skill: extra (project skill; untouched)
+Skills: 2 safe updates · 1 locally modified · 1 missing optional (not installed) · 1 extra (untouched)
+  Safe updates (vendored moved forward)
+    core-skill, moved-skill
+  Locally modified (your edits would be overwritten)
+    local-skill  SKILL.md (+1 −1)

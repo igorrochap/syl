@@ -11,7 +11,6 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/term"
-	"github.com/mattn/go-isatty"
 	"github.com/muesli/termenv"
 )
 
@@ -645,13 +644,18 @@ func DetectCaps(output io.Writer) Caps {
 	}
 
 	fileDescriptor, ok := terminalFileDescriptor(output)
-	if !ok || (!isatty.IsTerminal(fileDescriptor) && !isatty.IsCygwinTerminal(fileDescriptor)) {
+	if !ok || !isTerminal(fileDescriptor) {
 		return caps
 	}
 
 	caps.Color = true
 	caps.Width, caps.Height = terminalSize(fileDescriptor)
 	return caps
+}
+
+// IsTerminal reports whether file refers to a terminal, including Cygwin terminals.
+func IsTerminal(file *os.File) bool {
+	return file != nil && isTerminal(file.Fd())
 }
 
 type fileDescriptorWriter interface {

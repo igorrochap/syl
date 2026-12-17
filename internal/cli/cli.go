@@ -133,6 +133,9 @@ func (a *App) Run(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		command.SetIn(a.deps.Input)
 	}
 	if err := command.ExecuteContext(ctx); err != nil {
+		if errors.Is(err, initializer.ErrSyncDrift) {
+			return 1
+		}
 		message := "syl: " + err.Error()
 		if renderErr := ui.New(stderr, ui.DetectCaps(stderr)).Text(message); renderErr != nil {
 			_, _ = fmt.Fprintln(stderr, message)
@@ -304,20 +307,53 @@ func (a *App) openBrowser(url string) error {
 
 func (a *App) syncCommand() *cobra.Command {
 	var dryRun bool
+	var check bool
 	var all bool
+	var overwriteLocal bool
+	var showDiff bool
+	var only []string
 	command := &cobra.Command{
-		Use:   "sync",
+		Use:   "sync [--diff] [skill ...]",
 		Short: "synchronize installed skills",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Args: func(cmd *cobra.Command, args []string) error {
+			if showDiff {
+				return nil
+			}
+			return cobra.NoArgs(cmd, args)
+		},
+		PreRunE: func(_ *cobra.Command, _ []string) error {
+			if overwriteLocal && !all {
+				return errors.New("--overwrite-local requires --all")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if showDiff {
+				return initializer.SyncDiff(a.originRoot, args, cmd.OutOrStdout())
+			}
 			return initializer.Sync(a.originRoot, initializer.SyncOptions{
-				Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), DryRun: dryRun, All: all,
+				Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(), DryRun: dryRun, Check: check, All: all, OverwriteLocal: overwriteLocal,
+				Interactive: isTerminal(cmd.InOrStdin()), Only: only,
 			})
 		},
 	}
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "show the skill drift report without changing files")
+	command.Flags().BoolVar(&check, "check", false, "exit non-zero when installed skills have drift")
 	command.Flags().BoolVar(&all, "all", false, "update every safe differing skill without prompting")
+	command.Flags().BoolVar(&overwriteLocal, "overwrite-local", false, "replace locally modified skills; requires --all")
+	command.Flags().BoolVar(&showDiff, "diff", false, "show unified diffs without changing files")
+	command.Flags().StringSliceVar(&only, "only", nil, "limit sync to comma-separated skill names")
+	command.MarkFlagsMutuallyExclusive("diff", "dry-run")
+	command.MarkFlagsMutuallyExclusive("diff", "all")
+	command.MarkFlagsMutuallyExclusive("diff", "only")
+	command.MarkFlagsMutuallyExclusive("check", "all")
+	command.MarkFlagsMutuallyExclusive("check", "diff")
 	return command
+}
+
+func isTerminal(input io.Reader) bool {
+	file, ok := input.(*os.File)
+	return ok && ui.IsTerminal(file)
 }
 
 func (a *App) implementCommand() *cobra.Command {

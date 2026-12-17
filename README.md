@@ -199,9 +199,14 @@ defaults. Settings outside the wizard are copied from the seed when present.
 `syl init` also writes `skills-lock.json`, recording the vendored content hash
 for each installed skill. Run `syl sync` to review drift against the current
 vendored Skill set. `syl sync --dry-run` only prints the report; `syl sync --all`
-applies safe updates automatically while still requiring explicit
-confirmation for locally modified skills. Optional skills are never installed
-by `sync`.
+applies safe updates automatically and keeps locally modified skills without
+prompting. Add `--overwrite-local` to `syl sync --all` to replace those local
+edits; `--overwrite-local` requires `--all`. Use `--only grilling,tdd` to limit
+the report and sync decisions to named skills; it also works with `--all`,
+`--overwrite-local`, `--check`, `--dry-run`, and the interactive multi-select.
+Use `syl sync --diff [skill ...]` to print unified diffs without changing
+installed skills or the lockfile; `--diff` cannot be combined with `--only`.
+Optional skills are never installed by `sync`.
 
 The generated `scripts/quality.sh` is the project's quality-gate entry point.
 Run it with no argument to run every gate, or pass a gate name to run one; use
