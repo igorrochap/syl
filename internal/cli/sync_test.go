@@ -178,6 +178,20 @@ func TestSyncImportsLegacySylHashesWithoutExternalRecords(t *testing.T) {
 
 func TestSyncAllWritesSylLockWhenSkillsAreAlreadyUpToDate(t *testing.T) {
 	root := initProjectForSync(t, defaultInitInput())
+	lock := readTestSkillsLock(t, root)
+	records := make(map[string]any, len(lock.Skills)+1)
+	for name, hash := range lock.Skills {
+		records[name] = hash
+	}
+	records["playwright-cli"] = map[string]string{
+		"source": "microsoft/playwright-cli", "sourceType": "github", "computedHash": "external-hash",
+	}
+	rootLock, err := json.Marshal(map[string]any{"version": 2, "skills": records})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootLock = append(rootLock, '\n')
+	writeLegacyLockBytes(t, root, rootLock)
 	if err := os.Remove(sylLockPath(root)); err != nil {
 		t.Fatal(err)
 	}
@@ -187,6 +201,12 @@ func TestSyncAllWritesSylLockWhenSkillsAreAlreadyUpToDate(t *testing.T) {
 	}
 	if lock := readTestSkillsLock(t, root); lock.Version != 1 || lock.Skills["implement"] == "" {
 		t.Fatalf("created syl lock = %#v, want version 1 records for installed skills", lock)
+	}
+	if _, ok := readTestSkillsLock(t, root).Skills["playwright-cli"]; ok {
+		t.Fatal("created syl lock contains an external record")
+	}
+	if after, err := os.ReadFile(filepath.Join(root, "skills-lock.json")); err != nil || !bytes.Equal(after, rootLock) {
+		t.Fatalf("root skills-lock.json = %q, %v, want unchanged %q", after, err, rootLock)
 	}
 }
 
