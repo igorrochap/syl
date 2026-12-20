@@ -202,6 +202,15 @@ func applySync(projectRoot string, options SyncOptions, renderer *ui.Renderer, r
 	if err := reconcileSyncLock(projectRoot, report); err != nil {
 		return err
 	}
+	moved, err := removeLegacySkillRecords(projectRoot)
+	if err != nil {
+		return err
+	}
+	if moved {
+		if err := renderer.Text(legacySkillsLockMovedMessage); err != nil {
+			return err
+		}
+	}
 	if !changed && allSkillsUnchanged(*report) {
 		if err := renderer.Text("Skills are up to date."); err != nil {
 			return err
