@@ -16,7 +16,10 @@ import (
 	vendoredskills "github.com/igorrochap/syl/skills"
 )
 
-const skillsLockRelativePath = "skills-lock.json"
+const (
+	skillsLockRelativePath       = ".syl/skills-lock.json"
+	legacySkillsLockRelativePath = "skills-lock.json"
+)
 
 type skillsLock struct {
 	Version int               `json:"version"`
@@ -29,24 +32,21 @@ type skillSnapshot struct {
 }
 
 func skillsLockPath(projectRoot string) string {
-	return filepath.Join(projectRoot, skillsLockRelativePath)
+	return filepath.Join(projectRoot, filepath.FromSlash(skillsLockRelativePath))
 }
 
 func readSkillsLock(projectRoot string) (skillsLock, bool, error) {
-	path := skillsLockPath(projectRoot)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return skillsLock{Version: 1, Skills: make(map[string]string)}, false, nil
+	lock, exists, err := readCurrentSkillsLock(projectRoot)
+	if err != nil || exists {
+		return lock, exists, err
 	}
-	if err != nil {
-		return skillsLock{}, false, fmt.Errorf("inspect %s: %w", skillsLockRelativePath, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-		return skillsLock{}, true, fmt.Errorf("%s is not a regular file; resolve it manually", skillsLockRelativePath)
-	}
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		return skillsLock{}, false, fmt.Errorf("read %s: %w", skillsLockRelativePath, err)
+	return readLegacySkillsLock(filepath.Join(projectRoot, legacySkillsLockRelativePath))
+}
+
+func readCurrentSkillsLock(projectRoot string) (skillsLock, bool, error) {
+	contents, exists, err := readSkillsLockFile(skillsLockPath(projectRoot), skillsLockRelativePath)
+	if err != nil || !exists {
+		return skillsLock{}, exists, err
 	}
 	var lock skillsLock
 	if err := json.Unmarshal(contents, &lock); err != nil {
@@ -61,20 +61,74 @@ func readSkillsLock(projectRoot string) (skillsLock, bool, error) {
 	return lock, true, nil
 }
 
+func readLegacySkillsLock(path string) (skillsLock, bool, error) {
+	contents, exists, err := readSkillsLockFile(path, legacySkillsLockRelativePath)
+	if err != nil {
+		return skillsLock{}, false, err
+	}
+	if !exists {
+		return skillsLock{Version: 1, Skills: make(map[string]string)}, false, nil
+	}
+	var document any
+	if err := json.Unmarshal(contents, &document); err != nil {
+		return skillsLock{}, false, fmt.Errorf("parse %s: %w", legacySkillsLockRelativePath, err)
+	}
+	lock := skillsLock{Version: 1, Skills: make(map[string]string)}
+	root, ok := document.(map[string]any)
+	if !ok {
+		return lock, false, nil
+	}
+	records, ok := root["skills"].(map[string]any)
+	if !ok {
+		return lock, false, nil
+	}
+	for name, record := range records {
+		if hash, ok := record.(string); ok {
+			lock.Skills[name] = hash
+		}
+	}
+	return lock, false, nil
+}
+
+func readSkillsLockFile(path, relativePath string) ([]byte, bool, error) {
+	exists, err := inspectSkillsLockFile(path, relativePath)
+	if err != nil || !exists {
+		return nil, exists, err
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", relativePath, err)
+	}
+	return contents, true, nil
+}
+
+func inspectSkillsLockFile(path, relativePath string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect %s: %w", relativePath, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+		return true, fmt.Errorf("%s is not a regular file; resolve it manually", relativePath)
+	}
+	return true, nil
+}
+
 func writeSkillsLock(projectRoot string, lock skillsLock) error {
 	path := skillsLockPath(projectRoot)
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-			return fmt.Errorf("%s is not a regular file; resolve it manually", skillsLockRelativePath)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect %s: %w", skillsLockRelativePath, err)
+	if _, err := inspectSkillsLockFile(path, skillsLockRelativePath); err != nil {
+		return err
 	}
 	if lock.Version == 0 {
 		lock.Version = 1
 	}
 	if lock.Skills == nil {
 		lock.Skills = make(map[string]string)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create directory for %s: %w", skillsLockRelativePath, err)
 	}
 	contents, err := json.MarshalIndent(lock, "", "  ")
 	if err != nil {
