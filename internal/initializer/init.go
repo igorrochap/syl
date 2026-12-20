@@ -1201,7 +1201,7 @@ func needsSkillsLockUpdate(projectRoot string, manifest skillManifest, installed
 }
 
 func writeInitSkillsLock(plan initPlan) error {
-	lock, _, err := readSkillsLock(plan.root)
+	lock, sylLockExists, err := readSkillsLock(plan.root)
 	if err != nil {
 		return err
 	}
@@ -1228,12 +1228,18 @@ func writeInitSkillsLock(plan initPlan) error {
 			lock.Skills[skill.Name] = vendored.Hash
 		}
 	}
+	if sylLockExists {
+		removeUnknownSkillHashes(&lock, known)
+	}
+	return writeSkillsLock(plan.root, lock)
+}
+
+func removeUnknownSkillHashes(lock *skillsLock, known map[string]bool) {
 	for name := range lock.Skills {
 		if !known[name] {
 			delete(lock.Skills, name)
 		}
 	}
-	return writeSkillsLock(plan.root, lock)
 }
 
 func copySkill(projectRoot, name string) error {

@@ -100,6 +100,33 @@ func TestInitSummaryReportsWrittenFilesEnvironmentAndNextSteps(t *testing.T) {
 	}
 }
 
+func TestInitWritesSylLockAndLeavesExternalRootLockUntouched(t *testing.T) {
+	root := initProjectForSync(t, defaultInitInput())
+	rootLock := legacySkillsLock(t, 2, `{"legacy-extra":"retain-me","code-review":{"source":"external/source","sourceType":"github","computedHash":"external-hash"}}`)
+	if err := os.Remove(sylLockPath(root)); err != nil {
+		t.Fatal(err)
+	}
+	writeLegacyLockBytes(t, root, rootLock)
+
+	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+	var stdout, stderr strings.Builder
+	if code := app.Run(context.Background(), []string{"init", "--yes"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("init code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), ".syl/skills-lock.json") {
+		t.Fatalf("init output = %q, want .syl/skills-lock.json in the changes", stdout.String())
+	}
+	if _, err := os.Stat(sylLockPath(root)); err != nil {
+		t.Fatalf("init did not write .syl/skills-lock.json: %v", err)
+	}
+	if lock := readTestSkillsLock(t, root); lock.Skills["legacy-extra"] != "retain-me" {
+		t.Fatalf("syl lock records = %#v, want the imported legacy record", lock.Skills)
+	}
+	if after, err := os.ReadFile(filepath.Join(root, "skills-lock.json")); err != nil || !bytes.Equal(after, rootLock) {
+		t.Fatalf("root skills-lock.json = %q, %v, want unchanged %q", after, err, rootLock)
+	}
+}
+
 func TestInitSummaryWithOriginOmitsNoRemoteStep(t *testing.T) {
 	root := t.TempDir()
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{
