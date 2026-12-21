@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.60.0 (2026-12-21)
+
+### Features
+
+- **harness**: Support custom Claude config directory
+  ([#400](https://github.com/igorrochap/syl/pull/400),
+  [`1f780fe`](https://github.com/igorrochap/syl/commit/1f780fecf280dbc4ed958dd9ef6baca389b48b81))
+
+
 ## v1.59.1 (2026-12-21)
 
 ### Bug Fixes
