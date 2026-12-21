@@ -2,6 +2,39 @@
 
 <!-- version list -->
 
+## v1.59.1 (2026-12-21)
+
+### Bug Fixes
+
+- **initializer**: Relocate skills lock and remove root syl records
+  ([#393](https://github.com/igorrochap/syl/pull/393),
+  [`9064b60`](https://github.com/igorrochap/syl/commit/9064b6050d3314d58a962b51bc24dffb0a2c78b3))
+
+- **initializer**: Remove syl records from root lock
+  ([#393](https://github.com/igorrochap/syl/pull/393),
+  [`9064b60`](https://github.com/igorrochap/syl/commit/9064b6050d3314d58a962b51bc24dffb0a2c78b3))
+
+### Refactoring
+
+- **cli**: Relocate skills lock to .syl directory
+  ([#393](https://github.com/igorrochap/syl/pull/393),
+  [`9064b60`](https://github.com/igorrochap/syl/commit/9064b6050d3314d58a962b51bc24dffb0a2c78b3))
+
+- **initializer**: Improve skills lock validation
+  ([#393](https://github.com/igorrochap/syl/pull/393),
+  [`9064b60`](https://github.com/igorrochap/syl/commit/9064b6050d3314d58a962b51bc24dffb0a2c78b3))
+
+- **initializer**: Remove old records from root skills-lock.json
+  ([#393](https://github.com/igorrochap/syl/pull/393),
+  [`9064b60`](https://github.com/igorrochap/syl/commit/9064b6050d3314d58a962b51bc24dffb0a2c78b3))
+
+### Testing
+
+- **cli**: Add coverage for sync lock preservation
+  ([#393](https://github.com/igorrochap/syl/pull/393),
+  [`9064b60`](https://github.com/igorrochap/syl/commit/9064b6050d3314d58a962b51bc24dffb0a2c78b3))
+
+
 ## v1.59.0 (2026-12-17)
 
 ### Bug Fixes
