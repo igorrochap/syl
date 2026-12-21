@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
@@ -682,10 +683,88 @@ func readPublicationEvidence(directory string) (publicationEvidence, error) {
 		return publicationEvidence{}, fmt.Errorf("read evidence.md: %w", err)
 	}
 	images, imageNotices := prWorthyEvidenceImages(directory, string(contents))
+	summary := summarizeEvidenceText(string(contents))
+	files := referencedLocalEvidenceFiles(directory, string(contents), images)
+	if len(files) > 0 {
+		summary += "\nLocal-only supporting files (in the Run record, not attached to this PR): " + formatEvidenceFileList(files) + "."
+	}
 	return publicationEvidence{
-		summary: summarizeEvidenceText(string(contents)), images: images,
+		summary: summary, images: images,
 		imageNotices: imageNotices, recorded: true,
 	}, nil
+}
+
+func referencedLocalEvidenceFiles(directory, contents string, images []tracker.PullRequestEvidenceImage) []string {
+	attached := make(map[string]bool, len(images))
+	for _, image := range images {
+		if relative, err := filepath.Rel(directory, image.Path); err == nil {
+			attached[filepath.ToSlash(relative)] = true
+		}
+	}
+	var files []string
+	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			return nil
+		}
+		relative, err := filepath.Rel(directory, path)
+		if err != nil {
+			return nil
+		}
+		relative = filepath.ToSlash(relative)
+		if relative == "evidence.md" || attached[relative] {
+			return nil
+		}
+		appendReferencedEvidenceFile(&files, contents, relative)
+		return nil
+	})
+	if err != nil {
+		// The Evidence summary is still useful when local file discovery fails; the note is best-effort.
+		return nil
+	}
+	sort.Strings(files)
+	return files
+}
+
+func appendReferencedEvidenceFile(files *[]string, contents, relative string) {
+	if evidenceMentionsFile(contents, relative, true) || evidenceMentionsFile(contents, filepath.Base(relative), false) {
+		*files = append(*files, relative)
+	}
+}
+
+func evidenceMentionsFile(contents, name string, slashIsNameChar bool) bool {
+	for offset := 0; ; {
+		index := strings.Index(contents[offset:], name)
+		if index < 0 {
+			return false
+		}
+		start, end := offset+index, offset+index+len(name)
+		before, _ := utf8.DecodeLastRuneInString(contents[:start])
+		after, _ := utf8.DecodeRuneInString(contents[end:])
+		if (start == 0 || !isEvidenceFileNameChar(before, slashIsNameChar)) &&
+			(end == len(contents) || !isEvidenceFileNameChar(after, slashIsNameChar)) {
+			return true
+		}
+		offset = end
+		if offset >= len(contents) {
+			return false
+		}
+	}
+}
+
+func isEvidenceFileNameChar(char rune, slashIsNameChar bool) bool {
+	return unicode.IsLetter(char) || unicode.IsDigit(char) || strings.ContainsRune("_-", char) ||
+		(slashIsNameChar && char == '/')
+}
+
+func formatEvidenceFileList(files []string) string {
+	formatted := make([]string, len(files))
+	for index, file := range files {
+		formatted[index] = "`" + file + "`"
+	}
+	return strings.Join(formatted, ", ")
 }
 
 func prWorthyEvidenceImages(directory, contents string) ([]tracker.PullRequestEvidenceImage, []string) {
