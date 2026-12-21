@@ -30,19 +30,20 @@ import (
 )
 
 type Dependencies struct {
-	Input         io.Reader
-	InitProbe     func(string) initializer.ProbeResults
-	Harnesses     func(root string) map[string]harness.Adapter
-	Notifier      orchestration.Notifier
-	GH            func(root string) tracker.GHRunner
-	GLab          func(root string) tracker.GLabRunner
-	Git           func(root string) orchestration.GitRunner
-	Commitgen     orchestration.CommitgenRunner
-	GateRunner    orchestration.GateRunner
-	Updater       updater.Runner
-	BrowserOpener func(url string) error
-	Listen        func(network, address string) (net.Listener, error)
-	Clock         ui.Clock
+	ClaudeConfigDir string
+	Input           io.Reader
+	InitProbe       func(string) initializer.ProbeResults
+	Harnesses       func(root string) map[string]harness.Adapter
+	Notifier        orchestration.Notifier
+	GH              func(root string) tracker.GHRunner
+	GLab            func(root string) tracker.GLabRunner
+	Git             func(root string) orchestration.GitRunner
+	Commitgen       orchestration.CommitgenRunner
+	GateRunner      orchestration.GateRunner
+	Updater         updater.Runner
+	BrowserOpener   func(url string) error
+	Listen          func(network, address string) (net.Listener, error)
+	Clock           ui.Clock
 }
 
 type App struct {
@@ -450,7 +451,8 @@ func (a *App) runImplementLoop(
 	}
 	transcript := ui.NewCompactTranscript()
 	return orchestration.RunImplement(cmd.Context(), orchestration.ImplementOptions{
-		OriginRoot: a.originRoot, WorkRoot: workRoot, OpenRun: orchestration.NewDiskRunOpener(a.originRoot, a.sylHome, cmd.ErrOrStderr()), ProjectConfig: projectConfig, IssueTracker: statusTracker, Ticket: ticket,
+		ClaudeConfigDir: a.deps.ClaudeConfigDir,
+		OriginRoot:      a.originRoot, WorkRoot: workRoot, OpenRun: orchestration.NewDiskRunOpener(a.originRoot, a.sylHome, cmd.ErrOrStderr()), ProjectConfig: projectConfig, IssueTracker: statusTracker, Ticket: ticket,
 		Implementer: implementer, Reviewer: reviewer, Git: a.gitRunner(workRoot), OriginGit: a.gitRunner(a.originRoot),
 		Commitgen:  a.deps.Commitgen,
 		GateRunner: a.deps.GateRunner,
@@ -626,7 +628,8 @@ func (a *App) reviewCommand() *cobra.Command {
 			}
 			transcript := ui.NewCompactTranscript()
 			return orchestration.RunReview(cmd.Context(), orchestration.ReviewOptions{
-				OriginRoot: a.originRoot, WorkRoot: a.workRoot, OpenRun: orchestration.NewDiskRunOpener(a.originRoot, a.sylHome, cmd.ErrOrStderr()), ProjectConfig: projectConfig, ReviewTracker: reviewTracker,
+				ClaudeConfigDir: a.deps.ClaudeConfigDir,
+				OriginRoot:      a.originRoot, WorkRoot: a.workRoot, OpenRun: orchestration.NewDiskRunOpener(a.originRoot, a.sylHome, cmd.ErrOrStderr()), ProjectConfig: projectConfig, ReviewTracker: reviewTracker,
 				Ticket: ticket, TicketRef: ticketRef, Context: additionalContext, Adapter: adapter, Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(),
 				Raw: raw, Verbose: verbose, Clock: a.deps.Clock, CompactTranscript: transcript,
 				Notifier: a.notifier(projectConfig.Notifications.Enabled), Git: a.gitRunner(a.workRoot),

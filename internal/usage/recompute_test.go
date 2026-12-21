@@ -39,7 +39,7 @@ func TestRecomputeArtifactBuildsEntriesFromLegacyRunArtifacts(t *testing.T) {
 		}
 	}
 
-	got, err := RecomputeArtifact(runDir, t.TempDir(), t.TempDir(), map[string]RoleMetadata{
+	got, err := RecomputeArtifact(runDir, t.TempDir(), t.TempDir(), "", map[string]RoleMetadata{
 		"implement": {Harness: "codex"},
 	})
 	if err != nil {
@@ -66,14 +66,14 @@ func TestRecomputeArtifactBuildsEntriesFromLegacyRunArtifacts(t *testing.T) {
 
 func TestRecomputeArtifactRejectsNonDirectoryPaths(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	if _, err := RecomputeArtifact(missing, t.TempDir(), t.TempDir(), nil); !os.IsNotExist(err) {
+	if _, err := RecomputeArtifact(missing, t.TempDir(), t.TempDir(), "", nil); !os.IsNotExist(err) {
 		t.Fatalf("RecomputeArtifact(missing) error = %v, want not-exist", err)
 	}
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RecomputeArtifact(file, t.TempDir(), t.TempDir(), nil); err == nil {
+	if _, err := RecomputeArtifact(file, t.TempDir(), t.TempDir(), "", nil); err == nil {
 		t.Fatal("RecomputeArtifact(file) error = nil, want not-directory error")
 	}
 }
@@ -233,15 +233,15 @@ func TestRecomputeArtifactSplitsSharedCodexSessionLikeRecordedUsage(t *testing.T
 			writeCodexRollout(t, home, sharedCodexRollout())
 			runDir := writeSharedSessionRun(t, "codex-session", ends)
 
-			got, err := RecomputeArtifact(runDir, t.TempDir(), home, map[string]RoleMetadata{
+			got, err := RecomputeArtifact(runDir, t.TempDir(), home, "", map[string]RoleMetadata{
 				"implement": {Harness: "codex", Model: "gpt-5.6-luna"},
 			})
 			if err != nil {
 				t.Fatalf("RecomputeArtifact() error = %v", err)
 			}
 			recorded := []Entry{
-				CollectInvocation(codexInvocation(1, "2026-08-20T10:00:00Z", ends[1]), t.TempDir(), home),
-				CollectInvocation(codexInvocation(2, "2026-08-20T11:00:00Z", ends[2]), t.TempDir(), home),
+				CollectInvocation(codexInvocation(1, "2026-08-20T10:00:00Z", ends[1]), t.TempDir(), home, ""),
+				CollectInvocation(codexInvocation(2, "2026-08-20T11:00:00Z", ends[2]), t.TempDir(), home, ""),
 			}
 			if !reflect.DeepEqual(got.Entries, recorded) {
 				t.Fatalf("recomputed entries = %#v, want recorded entries %#v", got.Entries, recorded)
@@ -263,7 +263,7 @@ func TestRecomputeArtifactCombinesSharedCodexSessionWhenWindowsCannotSplitIt(t *
 			writeCodexRollout(t, home, sharedCodexRollout())
 			runDir := writeSharedSessionRun(t, "codex-session", ends)
 
-			got, err := RecomputeArtifact(runDir, t.TempDir(), home, map[string]RoleMetadata{
+			got, err := RecomputeArtifact(runDir, t.TempDir(), home, "", map[string]RoleMetadata{
 				"implement": {Harness: "codex", Model: "gpt-5.6-luna"},
 			})
 			if err != nil {
@@ -302,7 +302,7 @@ func TestRecomputeArtifactSplitsSharedClaudeSessionByWindow(t *testing.T) {
 			}
 			runDir := writeSharedSessionRun(t, "claude-session", test.ends)
 
-			got, err := RecomputeArtifact(runDir, projectRoot, home, map[string]RoleMetadata{
+			got, err := RecomputeArtifact(runDir, projectRoot, home, "", map[string]RoleMetadata{
 				"implement": {Harness: "claude", Model: "opus"},
 			})
 			if err != nil {

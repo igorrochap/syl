@@ -2458,7 +2458,7 @@ func TestImplementWorktreeTrustFailureNamesWorkRoot(t *testing.T) {
 				workRoot = root
 				return map[string]harness.Adapter{
 					"codex":  codex.New(root, t.TempDir()),
-					"claude": claude.New(root),
+					"claude": claude.New(root, ""),
 				}
 			}
 			fixture.app.deps.GH = fixedGH(&loopGHRunner{})

@@ -34,7 +34,7 @@ type usageCluster struct {
 // artifacts. It never writes anything to runDir. Missing or malformed usage
 // inputs are represented by unavailable entries rather than returned as
 // errors; only an invalid run directory is an error.
-func RecomputeArtifact(runDir, projectRoot, homeDir string, roles map[string]RoleMetadata) (Artifact, error) {
+func RecomputeArtifact(runDir, projectRoot, homeDir, claudeConfigDir string, roles map[string]RoleMetadata) (Artifact, error) {
 	info, err := os.Stat(runDir)
 	if err != nil {
 		return Artifact{}, err
@@ -53,7 +53,7 @@ func RecomputeArtifact(runDir, projectRoot, homeDir string, roles map[string]Rol
 
 	artifact := NewArtifact()
 	for _, cluster := range clusters {
-		for _, entry := range recomputeCluster(record, projectRoot, homeDir, roles, cluster) {
+		for _, entry := range recomputeCluster(record, projectRoot, homeDir, claudeConfigDir, roles, cluster) {
 			artifact.Upsert(entry)
 		}
 	}
@@ -220,16 +220,16 @@ func invocationsShareSession(left, right sessionInvocation) bool {
 	return false
 }
 
-func recomputeCluster(record runrecord.Record, projectRoot, homeDir string, roles map[string]RoleMetadata, cluster usageCluster) []Entry {
+func recomputeCluster(record runrecord.Record, projectRoot, homeDir, claudeConfigDir string, roles map[string]RoleMetadata, cluster usageCluster) []Entry {
 	metadata := roleMetadata(roles, cluster.role)
 	allSessions := clusterSessionIDs(cluster)
-	collected, err := collectRoleUsage(projectRoot, homeDir, allSessions, metadata)
+	collected, err := collectRoleUsage(projectRoot, homeDir, claudeConfigDir, allSessions, metadata)
 	if err != nil {
 		return []Entry{unavailableEntry(cluster, metadata)}
 	}
 
 	if len(cluster.invocations) > 1 {
-		if entries, ok := splitCluster(record, projectRoot, homeDir, metadata, collected, cluster); ok {
+		if entries, ok := splitCluster(record, projectRoot, homeDir, claudeConfigDir, metadata, collected, cluster); ok {
 			return entries
 		}
 		return []Entry{combinedEntry(cluster, metadata, collected.harness, collected.metrics)}
@@ -243,11 +243,11 @@ type collectedRoleUsage struct {
 	metrics Metrics
 }
 
-func collectRoleUsage(projectRoot, homeDir string, sessionIDs []string, metadata RoleMetadata) (collectedRoleUsage, error) {
+func collectRoleUsage(projectRoot, homeDir, claudeConfigDir string, sessionIDs []string, metadata RoleMetadata) (collectedRoleUsage, error) {
 	if len(sessionIDs) == 0 {
 		return collectedRoleUsage{}, errors.New("no session ids")
 	}
-	claude, claudeErr := CollectClaudeAll(projectRoot, homeDir, sessionIDs)
+	claude, claudeErr := CollectClaudeAll(projectRoot, homeDir, sessionIDs, claudeConfigDir)
 	codex, codexErr := CollectCodex(homeDir, sessionIDs, time.Time{}, time.Time{})
 
 	claudeUsage := collectedRoleUsage{harness: "claude", metrics: claude}
@@ -268,10 +268,10 @@ func collectRoleUsage(projectRoot, homeDir string, sessionIDs []string, metadata
 
 // splitCluster gives each invocation of a shared session the usage inside its
 // window. Both harnesses use the windows from clusterWindows.
-func splitCluster(record runrecord.Record, projectRoot, homeDir string, metadata RoleMetadata, collected collectedRoleUsage, cluster usageCluster) ([]Entry, bool) {
+func splitCluster(record runrecord.Record, projectRoot, homeDir, claudeConfigDir string, metadata RoleMetadata, collected collectedRoleUsage, cluster usageCluster) ([]Entry, bool) {
 	switch collected.harness {
 	case "claude":
-		return splitClaudeCluster(record, projectRoot, homeDir, metadata, collected.metrics, cluster)
+		return splitClaudeCluster(record, projectRoot, homeDir, claudeConfigDir, metadata, collected.metrics, cluster)
 	case "codex":
 		return splitCodexCluster(record, homeDir, metadata, cluster)
 	default:
@@ -279,7 +279,7 @@ func splitCluster(record runrecord.Record, projectRoot, homeDir string, metadata
 	}
 }
 
-func splitClaudeCluster(record runrecord.Record, projectRoot, homeDir string, metadata RoleMetadata, full Metrics, cluster usageCluster) ([]Entry, bool) {
+func splitClaudeCluster(record runrecord.Record, projectRoot, homeDir, claudeConfigDir string, metadata RoleMetadata, full Metrics, cluster usageCluster) ([]Entry, bool) {
 	windows, ok := clusterWindows(record, cluster)
 	if !ok {
 		return nil, false
@@ -287,7 +287,7 @@ func splitClaudeCluster(record runrecord.Record, projectRoot, homeDir string, me
 	entries := make([]Entry, 0, len(cluster.invocations))
 	var combined Metrics
 	for index, invocation := range cluster.invocations {
-		metrics, err := CollectClaude(projectRoot, homeDir, invocation.sessions, windows[index].start, windows[index].end)
+		metrics, err := CollectClaude(projectRoot, homeDir, invocation.sessions, windows[index].start, windows[index].end, claudeConfigDir)
 		if err != nil {
 			return nil, false
 		}

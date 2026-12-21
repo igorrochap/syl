@@ -95,7 +95,7 @@ func TestSubagentTranscriptEventFilterSkipsNestedSpawns(t *testing.T) {
 
 func TestResumedTranscriptStateRestoresSubagentLinks(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	path, err := reader.Find(root, "resumed-child-span-session")
 	if err != nil {
 		t.Fatalf("find transcript path: %v", err)
@@ -117,7 +117,7 @@ func TestResumedTranscriptStateRestoresSubagentLinks(t *testing.T) {
 
 func TestTranscriptMonitorEmitsSubagentToolAndFinishEvents(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	mainPath, err := reader.Find(root, "child-span-session")
 	if err != nil {
 		t.Fatalf("find main transcript path: %v", err)
@@ -194,7 +194,7 @@ func TestTranscriptMonitorEmitsSubagentToolAndFinishEvents(t *testing.T) {
 
 func TestTranscriptMonitorEmitsSubagentThinkingProseAndToolEvents(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	sessionID := "child-content-session"
 	mainPath, err := reader.Find(root, sessionID)
 	if err != nil {
@@ -249,7 +249,7 @@ func TestTranscriptMonitorEmitsSubagentThinkingProseAndToolEvents(t *testing.T) 
 
 func TestTranscriptMonitorLinksForegroundChildFromMetadataBeforeParentResult(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	mainPath, err := reader.Find(root, "foreground-child-span-session")
 	if err != nil {
 		t.Fatalf("find main transcript path: %v", err)

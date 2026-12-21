@@ -24,12 +24,14 @@ type Entry struct {
 
 // Reader finds transcripts in a Claude Code home directory and reads their entries.
 type Reader struct {
-	homeDir string
+	homeDir   string
+	configDir string
 }
 
-// New returns a transcript reader. An empty homeDir uses the current user's home directory.
-func New(homeDir string) Reader {
-	return Reader{homeDir: homeDir}
+// New returns a transcript reader. A nonempty configDir takes precedence over homeDir.
+// An empty homeDir uses the current user's home directory.
+func New(homeDir, configDir string) Reader {
+	return Reader{homeDir: homeDir, configDir: configDir}
 }
 
 // Find returns the parent transcript for a project directory and session ID.
@@ -97,6 +99,18 @@ func (r Reader) Read(path string) ([]Entry, error) {
 }
 
 func (r Reader) projectsDir() (string, error) {
+	configDir := strings.TrimSpace(r.configDir)
+	if configDir != "" {
+		if !filepath.IsAbs(configDir) {
+			absolute, err := filepath.Abs(configDir)
+			if err != nil {
+				return "", fmt.Errorf("resolve Claude config directory: %w", err)
+			}
+			configDir = absolute
+		}
+		return filepath.Join(configDir, "projects"), nil
+	}
+
 	homeDir := strings.TrimSpace(r.homeDir)
 	if homeDir == "" {
 		var err error

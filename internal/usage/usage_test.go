@@ -10,6 +10,7 @@ import (
 	"time"
 
 	claudetranscript "github.com/igorrochap/syl/internal/harness/claude/transcript"
+	"github.com/igorrochap/syl/internal/testutil"
 )
 
 func TestCollectClaudeKeepsLastSnapshotIncludesSubagentsAndSplitsWindows(t *testing.T) {
@@ -35,7 +36,7 @@ func TestCollectClaudeKeepsLastSnapshotIncludesSubagentsAndSplitsWindows(t *test
 
 	firstWindow := mustTime(t, "2026-08-20T12:00:00Z")
 	firstEnd := mustTime(t, "2026-08-20T12:00:10Z")
-	got, err := CollectClaude(projectRoot, home, []string{sessionID}, firstWindow, firstEnd)
+	got, err := CollectClaude(projectRoot, home, []string{sessionID}, firstWindow, firstEnd, "")
 	if err != nil {
 		t.Fatalf("CollectClaude() error = %v", err)
 	}
@@ -48,7 +49,7 @@ func TestCollectClaudeKeepsLastSnapshotIncludesSubagentsAndSplitsWindows(t *test
 
 	secondWindow := mustTime(t, "2026-08-20T12:00:10Z")
 	secondEnd := mustTime(t, "2026-08-20T12:00:20Z")
-	got, err = CollectClaude(projectRoot, home, []string{sessionID}, secondWindow, secondEnd)
+	got, err = CollectClaude(projectRoot, home, []string{sessionID}, secondWindow, secondEnd, "")
 	if err != nil {
 		t.Fatalf("CollectClaude() second window error = %v", err)
 	}
@@ -57,8 +58,30 @@ func TestCollectClaudeKeepsLastSnapshotIncludesSubagentsAndSplitsWindows(t *test
 	}
 }
 
+func TestCollectClaudeUsesConfigDirAndSkipsDuplicateSessionIDs(t *testing.T) {
+	projectRoot := t.TempDir()
+	configDir := t.TempDir()
+	sessionID := "configured-session"
+	transcriptPath := filepath.Join(configDir, "projects", testutil.ClaudeProjectSlug(projectRoot), sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	contents := `{"type":"assistant","timestamp":"2026-08-20T12:00:05Z","message":{"id":"message-1","role":"assistant","usage":{"input_tokens":10,"output_tokens":2}}}` + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := CollectClaude(projectRoot, t.TempDir(), []string{"", sessionID, sessionID},
+		mustTime(t, "2026-08-20T12:00:00Z"), mustTime(t, "2026-08-20T12:00:10Z"), configDir)
+	if err != nil {
+		t.Fatalf("CollectClaude() error = %v", err)
+	}
+	if got.InputTokens != 10 || got.OutputTokens != 2 {
+		t.Fatalf("metrics = %#v, want configured transcript usage", got)
+	}
+}
+
 func TestCollectClaudeReportsMissingTranscript(t *testing.T) {
-	_, err := CollectClaude(t.TempDir(), t.TempDir(), []string{"missing"}, time.Now().Add(-time.Minute), time.Now())
+	_, err := CollectClaude(t.TempDir(), t.TempDir(), []string{"missing"}, time.Now().Add(-time.Minute), time.Now(), "")
 	if err == nil {
 		t.Fatal("CollectClaude() error = nil, want missing transcript failure")
 	}
@@ -76,7 +99,7 @@ func TestCollectClaudeMarksMalformedTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := CollectClaude(projectRoot, home, []string{"malformed"}, time.Now().Add(-time.Minute), time.Now())
+	_, err := CollectClaude(projectRoot, home, []string{"malformed"}, time.Now().Add(-time.Minute), time.Now(), "")
 	if !errors.Is(err, errTranscriptParse) {
 		t.Fatalf("CollectClaude() error = %v, want transcript parse sentinel", err)
 	}
@@ -102,6 +125,7 @@ func TestCollectClaudeReportsPhysicalLineNumberAfterBlankEntry(t *testing.T) {
 		[]string{"bad-timestamp"},
 		time.Now().Add(-time.Minute),
 		time.Now(),
+		"",
 	)
 	if err == nil || !strings.Contains(err.Error(), "line 2") {
 		t.Fatalf("CollectClaude() error = %v, want physical transcript line 2", err)
@@ -110,7 +134,7 @@ func TestCollectClaudeReportsPhysicalLineNumberAfterBlankEntry(t *testing.T) {
 
 func claudeTranscriptPath(t *testing.T, home, projectRoot, sessionID string) string {
 	t.Helper()
-	path, err := claudetranscript.New(home).Find(projectRoot, sessionID)
+	path, err := claudetranscript.New(home, "").Find(projectRoot, sessionID)
 	if err != nil {
 		t.Fatalf("find Claude transcript path: %v", err)
 	}
@@ -220,7 +244,7 @@ func TestCollectInvocationCountsOnlyCodexUsageInsideTheIterationWindow(t *testin
 	home := t.TempDir()
 	writeCodexRollout(t, home, sharedCodexRollout())
 
-	entry := CollectInvocation(codexInvocation(2, "2026-08-20T11:00:00Z", "2026-08-20T11:05:00Z"), t.TempDir(), home)
+	entry := CollectInvocation(codexInvocation(2, "2026-08-20T11:00:00Z", "2026-08-20T11:05:00Z"), t.TempDir(), home, "")
 	want := Metrics{InputTokens: 250, CachedInputTokens: 220, CacheWriteInputTokens: 3, OutputTokens: 30, ReasoningOutputTokens: 8, TotalTokens: 280}
 	if !entry.Tracked || entry.Metrics == nil || *entry.Metrics != want {
 		t.Fatalf("iteration 2 entry = %#v, want only tokens after iteration 2 starts %#v", entry, want)
@@ -232,7 +256,7 @@ func TestCollectInvocationCountsFromZeroWhenCodexTotalsReset(t *testing.T) {
 	writeCodexRollout(t, home, codexTokenCountLine("2026-08-20T10:01:00.000Z", 100, 80, 2, 10, 4)+
 		codexTokenCountLine("2026-08-20T11:01:00.000Z", 30, 20, 1, 5, 1))
 
-	entry := CollectInvocation(codexInvocation(2, "2026-08-20T11:00:00Z", "2026-08-20T11:05:00Z"), t.TempDir(), home)
+	entry := CollectInvocation(codexInvocation(2, "2026-08-20T11:00:00Z", "2026-08-20T11:05:00Z"), t.TempDir(), home, "")
 	if entry.Metrics == nil || entry.Metrics.TotalTokens != 35 || entry.Metrics.InputTokens != 30 {
 		t.Fatalf("entry after reset = %#v, want the inside total 30/5", entry)
 	}
@@ -244,7 +268,7 @@ func TestCollectInvocationKeepsFreshCodexSessionTotals(t *testing.T) {
 		codexTokenCountLine("2026-08-20T10:01:00Z", 500, 400, 20, 80, 40)+
 			codexTokenCountLine("2026-08-20T10:02:00Z", 1000, 900, 25, 80, 40))
 
-	entry := CollectInvocation(codexInvocation(1, "2026-08-20T10:00:00Z", "2026-08-20T10:05:00Z"), t.TempDir(), home)
+	entry := CollectInvocation(codexInvocation(1, "2026-08-20T10:00:00Z", "2026-08-20T10:05:00Z"), t.TempDir(), home, "")
 	want := Metrics{InputTokens: 1000, CachedInputTokens: 900, CacheWriteInputTokens: 25, OutputTokens: 80, ReasoningOutputTokens: 40, TotalTokens: 1080}
 	if !entry.Tracked || entry.Metrics == nil || *entry.Metrics != want {
 		t.Fatalf("fresh session entry = %#v, want last cumulative total %#v", entry, want)
@@ -260,7 +284,7 @@ func TestCollectInvocationEntriesOfASharedCodexSessionSumToTheFinalTotal(t *test
 		codexInvocation(1, "2026-08-20T10:00:00Z", "2026-08-20T10:05:00Z"),
 		codexInvocation(2, "2026-08-20T11:00:00Z", "2026-08-20T11:05:00Z"),
 	} {
-		entry := CollectInvocation(invocation, t.TempDir(), home)
+		entry := CollectInvocation(invocation, t.TempDir(), home, "")
 		if !entry.Tracked || entry.Metrics == nil {
 			t.Fatalf("entry = %#v, want tracked", entry)
 		}
@@ -276,7 +300,7 @@ func TestCollectInvocationGivesZeroCodexUsageForAWindowWithoutTokenCounts(t *tes
 	home := t.TempDir()
 	writeCodexRollout(t, home, sharedCodexRollout())
 
-	entry := CollectInvocation(codexInvocation(3, "2026-08-20T10:30:00Z", "2026-08-20T10:40:00Z"), t.TempDir(), home)
+	entry := CollectInvocation(codexInvocation(3, "2026-08-20T10:30:00Z", "2026-08-20T10:40:00Z"), t.TempDir(), home, "")
 	if !entry.Tracked || entry.Metrics == nil || *entry.Metrics != (Metrics{}) {
 		t.Fatalf("empty window entry = %#v, want tracked zero usage", entry)
 	}
@@ -286,7 +310,7 @@ func TestCollectInvocationKeepsNoTokenCountErrorInsideAWindow(t *testing.T) {
 	home := t.TempDir()
 	writeCodexRollout(t, home, `{"timestamp":"2026-08-20T10:01:00Z","type":"turn.completed"}`+"\n")
 
-	entry := CollectInvocation(codexInvocation(1, "2026-08-20T10:00:00Z", "2026-08-20T10:05:00Z"), t.TempDir(), home)
+	entry := CollectInvocation(codexInvocation(1, "2026-08-20T10:00:00Z", "2026-08-20T10:05:00Z"), t.TempDir(), home, "")
 	if entry.Tracked || entry.Reason != "Codex rollout could not be parsed" {
 		t.Fatalf("entry = %#v, want no-token_count parse failure", entry)
 	}
@@ -319,7 +343,7 @@ func TestCollectInvocationDegradesCodexUsageFailures(t *testing.T) {
 				Role:       "implement",
 				Harness:    "codex",
 				SessionIDs: []string{"codex-session"},
-			}, t.TempDir(), home)
+			}, t.TempDir(), home, "")
 			if entry.Tracked || entry.Metrics != nil || entry.Reason != tt.wantReason {
 				t.Fatalf("Codex entry = %#v, want untracked reason %q", entry, tt.wantReason)
 			}
@@ -347,7 +371,7 @@ func TestCollectInvocationDegradesCodexUsageWhenRolloutMatchesMultipleFiles(t *t
 		Role:       "implement",
 		Harness:    "codex",
 		SessionIDs: []string{sessionID},
-	}, t.TempDir(), home)
+	}, t.TempDir(), home, "")
 	if entry.Tracked || entry.Metrics != nil || entry.Reason != "Codex rollout has multiple matching files" {
 		t.Fatalf("Codex entry = %#v, want untracked multiple-rollout reason", entry)
 	}
@@ -380,7 +404,7 @@ func TestCollectInvocationRejectsCodexTokenCountsWithoutUsableTimestampsInsideAW
 			home := t.TempDir()
 			writeCodexRollout(t, home, rollout)
 
-			entry := CollectInvocation(codexInvocation(1, "2026-08-20T10:00:00Z", "2026-08-20T10:05:00Z"), t.TempDir(), home)
+			entry := CollectInvocation(codexInvocation(1, "2026-08-20T10:00:00Z", "2026-08-20T10:05:00Z"), t.TempDir(), home, "")
 			if entry.Tracked || entry.Reason != "Codex rollout could not be parsed" {
 				t.Fatalf("entry = %#v, want parse failure", entry)
 			}
