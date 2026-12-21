@@ -23,6 +23,8 @@ const (
 
 const legacySkillsLockMovedMessage = "Moved syl skill records from " + legacySkillsLockRelativePath + " to " + skillsLockRelativePath + "."
 
+var errSkillsLockNotRegular = errors.New("skills lock is not a regular file")
+
 type skillsLock struct {
 	Version int               `json:"version"`
 	Skills  map[string]string `json:"skills"`
@@ -112,8 +114,8 @@ func inspectSkillsLockFile(path, relativePath string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("inspect %s: %w", relativePath, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-		return true, fmt.Errorf("%s is not a regular file; resolve it manually", relativePath)
+	if !info.Mode().IsRegular() {
+		return true, fmt.Errorf("%s is not a regular file; resolve it manually: %w", relativePath, errSkillsLockNotRegular)
 	}
 	return true, nil
 }
@@ -145,18 +147,11 @@ func writeSkillsLock(projectRoot string, lock skillsLock) error {
 
 func removeLegacySkillRecords(projectRoot string) (bool, error) {
 	path := filepath.Join(projectRoot, legacySkillsLockRelativePath)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("inspect %s: %w", legacySkillsLockRelativePath, err)
-	}
-	if !info.Mode().IsRegular() {
-		return false, nil
-	}
 	contents, exists, err := readSkillsLockFile(path, legacySkillsLockRelativePath)
 	if err != nil {
+		if errors.Is(err, errSkillsLockNotRegular) {
+			return false, nil
+		}
 		return false, err
 	}
 	if !exists {
