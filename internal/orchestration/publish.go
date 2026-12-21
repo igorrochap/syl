@@ -1470,18 +1470,30 @@ func (exercise evidenceExercise) hasDetails() bool {
 }
 
 func evidenceField(line string) (evidenceFieldKind, string, bool) {
-	line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "-* "))
+	line = strings.TrimSpace(line)
+	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "- "), "* "))
 	key, value, found := strings.Cut(line, ":")
 	if !found {
 		return evidenceFieldUnknown, "", false
 	}
+	rawKey := key
 	key = strings.Trim(key, "*_ `")
-	value = strings.Trim(strings.TrimSpace(value), "*_ `")
+	value = strings.TrimSpace(value)
+	value = trimEvidenceLabelEmphasis(rawKey, value)
 	field, found := evidenceFieldNames[strings.ToLower(key)]
 	if !found {
 		return evidenceFieldUnknown, "", false
 	}
 	return field, value, true
+}
+
+func trimEvidenceLabelEmphasis(rawKey, value string) string {
+	for _, marker := range []string{"**", "__"} {
+		if strings.HasPrefix(rawKey, marker) && !strings.HasSuffix(rawKey, marker) && strings.HasPrefix(value, marker) {
+			return strings.TrimSpace(strings.TrimPrefix(value, marker))
+		}
+	}
+	return value
 }
 
 func setEvidenceField(exercise *evidenceExercise, field evidenceFieldKind, value string) {
