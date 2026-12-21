@@ -432,6 +432,85 @@ func TestSummarizeEvidenceKeepsMultilineContinuationAndSplitsExercises(t *testin
 	}
 }
 
+func TestSummarizeEvidenceKeepsNestedListStructure(t *testing.T) {
+	contents := "# Evidence\n\n## Exercise: sync\n" +
+		"- What was exercised: sync output.\n" +
+		"- How it was exercised: Ran the checks.\n" +
+		"  1. Ran the binary.\n" +
+		"  * Checked the output.\n" +
+		"- What was observed: files synced.\n" +
+		"- Outcome: pass.\n" +
+		"  - **Supporting output:** sync-added-deleted-rename.txt\n"
+	want := "- Outcome: pass.\n" +
+		"  - **Supporting output:** sync-added-deleted-rename.txt\n" +
+		"  - Exercised: sync output.\n" +
+		"  - How: Ran the checks.\n" +
+		"    1. Ran the binary.\n" +
+		"    * Checked the output.\n" +
+		"  - Observed: files synced."
+	got := summarizeEvidenceText(contents)
+	for _, line := range strings.Split(got, "\n") {
+		fieldLabels := strings.Count(line, "Outcome:") + strings.Count(line, "Exercised:") + strings.Count(line, "How:") + strings.Count(line, "Observed:")
+		if fieldLabels > 1 || strings.Contains(strings.TrimLeft(line, " "), " - **") {
+			t.Errorf("Evidence summary line contains merged fields or list item: %q", line)
+		}
+	}
+	if got != want {
+		t.Fatalf("Evidence summary = %q, want %q", got, want)
+	}
+}
+
+func TestSummarizeUnstructuredEvidenceKeepsContentLines(t *testing.T) {
+	contents := "# Evidence\n\n- step one\n- step two\n"
+	if got, want := summarizeEvidenceText(contents), "- step one\n- step two"; got != want {
+		t.Fatalf("Evidence summary = %q, want %q", got, want)
+	}
+}
+
+func TestPullRequestBodyKeepsEvidenceExerciseIndentation(t *testing.T) {
+	contents := "# Evidence\n\n" +
+		"- What was exercised: first.\n- How it was exercised: checked.\n" +
+		"- What was observed: first result.\n  - * Detail one.\n- Outcome: pass.\n\n" +
+		"- What was exercised: second.\n- How it was exercised: checked.\n- Outcome: pass.\n\n" +
+		"- What was exercised: third.\n- How it was exercised: checked.\n- Outcome: pass.\n"
+	evidence := summarizeEvidenceText(contents)
+	body := pullRequestBody(396, implementSummary{
+		final:        verdict.Verdict{Summary: "Done."},
+		verification: publicationVerification{evidenceRecorded: true, evidence: evidence},
+	})
+	lines := strings.Split(body, "\n")
+	start := -1
+	for i, line := range lines {
+		if line == "## Verification" {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatal("PR body has no Verification section")
+	}
+	seenOutcomes := 0
+	for _, line := range lines[start:] {
+		if line == "" || strings.HasPrefix(line, "Evidence: ") || line == "Gates: none (no Gate ran)." || line == "Evidence summary:" {
+			continue
+		}
+		if strings.HasPrefix(line, "- Outcome:") {
+			seenOutcomes++
+			continue
+		}
+		if strings.HasPrefix(line, "-") {
+			t.Errorf("Evidence field or list item is not indented under its exercise: %q", line)
+			continue
+		}
+		if !strings.HasPrefix(line, "  - ") && !strings.HasPrefix(line, "    ") {
+			t.Errorf("Evidence line has unexpected indentation: %q", line)
+		}
+	}
+	if seenOutcomes != 3 {
+		t.Errorf("PR body has %d column-zero Outcome lines, want 3", seenOutcomes)
+	}
+}
+
 func TestSummarizeEvidenceStartsExerciseOnHeadingWithoutExercisedField(t *testing.T) {
 	contents := "# Evidence\n\n## Exercise: CLI\n" +
 		"- What was exercised: the command output.\n" +
@@ -467,7 +546,7 @@ func TestSummarizeEvidenceRendersLocalLinksAsPlainText(t *testing.T) {
 		"See [run log](<logs/integration output.log> \"full output\"), [](<reports/latest.txt>), " +
 		"[outcome](#outcome), []( #outcome), [mail](mailto:user@example.com) and [custom](task:result).\n"
 	got := summarizeEvidenceText(contents)
-	want := "Full output: integration.log. Docs: [docs](https://example.com/docs). " +
+	want := "Full output: integration.log.\nDocs: [docs](https://example.com/docs).\n" +
 		"See run log, latest.txt, outcome, outcome, mail and custom."
 	if got != want {
 		t.Fatalf("Evidence summary = %q, want %q", got, want)
@@ -486,7 +565,7 @@ func TestSummarizeEvidencePreservesShortcutLikeEvidenceText(t *testing.T) {
 func TestSummarizeEvidencePreservesUnreferencedBracketedDefinitions(t *testing.T) {
 	contents := "[Image omitted: screenshot]: screen output omitted\n" +
 		"[PASS]: passed the quality checks\n"
-	want := "[Image omitted: screenshot]: screen output omitted [PASS]: passed the quality checks"
+	want := "[Image omitted: screenshot]: screen output omitted\n[PASS]: passed the quality checks"
 	if got := summarizeEvidenceText(contents); got != want {
 		t.Fatalf("Evidence summary = %q, want bracketed text unchanged", got)
 	}
@@ -495,7 +574,7 @@ func TestSummarizeEvidencePreservesUnreferencedBracketedDefinitions(t *testing.T
 func TestSummarizeEvidenceRemovesUnusedLocalReferenceDefinitions(t *testing.T) {
 	contents := "Status: pass\n[local]: logs/run.log\n[remote]: https://example.com/run.log\n" +
 		"[duplicate]: https://example.com/first.log\n[duplicate]: logs/second.log\n"
-	want := "Status: pass [remote]: https://example.com/run.log [duplicate]: https://example.com/first.log"
+	want := "Status: pass\n[remote]: https://example.com/run.log\n[duplicate]: https://example.com/first.log"
 	if got := summarizeEvidenceText(contents); got != want {
 		t.Fatalf("Evidence summary = %q, want unused local definition removed and remote definition retained", got)
 	}
@@ -518,7 +597,7 @@ func TestSummarizeEvidenceKeepsLinksInCodeUnchanged(t *testing.T) {
 		"```markdown\n[relative](integration.log)\n```\n"
 	got := summarizeEvidenceText(contents)
 	if !strings.Contains(got, "`[relative](integration.log)`") ||
-		!strings.Contains(got, "`open [relative](integration.log)`") ||
+		!strings.Contains(got, "`open\n[relative](integration.log)`") ||
 		!strings.Contains(got, `\[relative](integration.log)`) ||
 		strings.Contains(got, "```markdown") {
 		t.Fatalf("Evidence summary = %q, want inline code unchanged and fenced code omitted", got)
@@ -531,8 +610,8 @@ func TestSummarizeEvidencePreservesLegacyFencesWithoutLinks(t *testing.T) {
 		contents string
 		want     string
 	}{
-		{name: "tilde fences remain visible", contents: "before\n~~~\ninside\n~~~\nafter", want: "before ~~~ inside ~~~ after"},
-		{name: "four-space backtick fences remain hidden", contents: "before\n    ```text\nhidden\n    ```\nafter", want: "before after"},
+		{name: "tilde fences remain visible", contents: "before\n~~~\ninside\n~~~\nafter", want: "before\n~~~\ninside\n~~~\nafter"},
+		{name: "four-space backtick fences remain hidden", contents: "before\n    ```text\nhidden\n    ```\nafter", want: "before\nafter"},
 		{name: "shorter backtick closer still closes", contents: "````\nhidden\n```\nvisible", want: "visible"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -567,7 +646,7 @@ func TestSummarizeEvidenceScansLinksAfterLegacyFenceClosers(t *testing.T) {
 
 func TestSummarizeEvidenceKeepsLegacyFenceSummaryWithRemoteLinks(t *testing.T) {
 	contents := "before\n~~~\ninside\n~~~\n[docs](https://example.com/docs)\nafter"
-	want := "before ~~~ inside ~~~ [docs](https://example.com/docs) after"
+	want := "before\n~~~\ninside\n~~~\n[docs](https://example.com/docs)\nafter"
 	if got := summarizeEvidenceText(contents); got != want {
 		t.Fatalf("Evidence summary = %q, want remote links to preserve legacy fence summary %q", got, want)
 	}
@@ -575,7 +654,7 @@ func TestSummarizeEvidenceKeepsLegacyFenceSummaryWithRemoteLinks(t *testing.T) {
 
 func TestSummarizeEvidenceRendersLocalFenceOpenerLinkAsPlainText(t *testing.T) {
 	contents := "before\n~~~[log](integration.log)\ninside\n~~~\nafter"
-	want := "before ~~~log inside ~~~ after"
+	want := "before\n~~~log\ninside\n~~~\nafter"
 	if got := summarizeEvidenceText(contents); got != want {
 		t.Fatalf("Evidence summary = %q, want fence opener link label without local target %q", got, want)
 	}
@@ -583,7 +662,7 @@ func TestSummarizeEvidenceRendersLocalFenceOpenerLinkAsPlainText(t *testing.T) {
 
 func TestSummarizeEvidenceRewritesLocalTildeFenceLinkWithoutDroppingBlock(t *testing.T) {
 	contents := "before\n~~~\n[log](integration.log)\n~~~\nafter"
-	want := "before ~~~ log ~~~ after"
+	want := "before\n~~~\nlog\n~~~\nafter"
 	if got := summarizeEvidenceText(contents); got != want {
 		t.Fatalf("Evidence summary = %q, want local link as text with tilde block retained %q", got, want)
 	}
@@ -591,7 +670,7 @@ func TestSummarizeEvidenceRewritesLocalTildeFenceLinkWithoutDroppingBlock(t *tes
 
 func TestSummarizeEvidenceRewritesLocalReferenceInsideTildeFence(t *testing.T) {
 	contents := "~~~\n[log][local]\n~~~\n[local]: logs/run.log"
-	if got, want := summarizeEvidenceText(contents), "~~~ log ~~~"; got != want {
+	if got, want := summarizeEvidenceText(contents), "~~~\nlog\n~~~"; got != want {
 		t.Fatalf("Evidence summary = %q, want local reference as text and tilde block retained %q", got, want)
 	}
 }
