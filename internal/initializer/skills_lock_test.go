@@ -1,8 +1,11 @@
 package initializer
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -161,4 +164,78 @@ func TestWriteSkillsLockReportsCreateDirectoryErrors(t *testing.T) {
 	if !strings.Contains(err.Error(), skillsLockRelativePath) {
 		t.Fatalf("writeSkillsLock() error = %v, want path %q", err, skillsLockRelativePath)
 	}
+}
+
+func TestRemoveLegacySkillRecordsPreservesExternalRecordsAndDeletesSylOnlyFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, legacySkillsLockRelativePath)
+	contents := []byte(`{"version":2,"skills":{"syl":"hash","external":{"source":"vendor","options":[1,true]}},"other":{"keep":true}}`)
+	if err := os.WriteFile(path, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := removeLegacySkillRecords(root)
+	if err != nil || !moved {
+		t.Fatalf("removeLegacySkillRecords() = (%t, %v), want (true, nil)", moved, err)
+	}
+	var got, want any
+	if err := json.Unmarshal(mustReadFile(t, path), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"version":2,"skills":{"external":{"source":"vendor","options":[1,true]}},"other":{"keep":true}}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("cleaned root lock = %#v, want %#v", got, want)
+	}
+	if err := os.WriteFile(path, []byte(`{"version":2,"skills":{"syl":"hash"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	moved, err = removeLegacySkillRecords(root)
+	if err != nil || !moved {
+		t.Fatalf("removeLegacySkillRecords(syl-only) = (%t, %v), want (true, nil)", moved, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("root lock stat error = %v, want not-exist", err)
+	}
+}
+
+func TestRemoveLegacySkillRecordsDeletesSylOnlyFileWithoutVersion(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, legacySkillsLockRelativePath)
+	if err := os.WriteFile(path, []byte(`{"skills":{"tdd":"hash"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := removeLegacySkillRecords(root); err != nil || !moved {
+		t.Fatalf("removeLegacySkillRecords() = (%t, %v), want (true, nil)", moved, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("root lock stat error = %v, want not-exist", err)
+	}
+}
+
+func TestRemoveLegacySkillRecordsSkipsInvalidAndExternalOnlyFiles(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, legacySkillsLockRelativePath)
+	for _, contents := range [][]byte{[]byte("not json"), []byte(`{"skills":{"external":{"source":"vendor"}}}`)} {
+		if err := os.WriteFile(path, contents, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		moved, err := removeLegacySkillRecords(root)
+		if err != nil || moved {
+			t.Fatalf("removeLegacySkillRecords() = (%t, %v), want (false, nil)", moved, err)
+		}
+		after := mustReadFile(t, path)
+		if !reflect.DeepEqual(after, contents) {
+			t.Fatalf("root lock changed: got %q, want %q", after, contents)
+		}
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contents
 }

@@ -480,6 +480,14 @@ func RunWithOptions(projectRoot string, input io.Reader, output io.Writer, optio
 }
 
 func finishInitPlan(output io.Writer, plan initPlan, confirmed, dryRun bool, probes ProbeResults) error {
+	legacyRecords := hasLegacySkillRecords(plan.root)
+	if legacyRecords {
+		plan.changes = append(plan.changes, legacySkillsLockRelativePath)
+		if !plan.writeSkillsLock {
+			plan.writeSkillsLock = true
+			plan.changes = append(plan.changes, skillsLockRelativePath)
+		}
+	}
 	if len(plan.changes) == 0 {
 		_, _ = fmt.Fprintln(output, "Project is already initialized; no changes needed.")
 		return nil
@@ -493,8 +501,12 @@ func finishInitPlan(output io.Writer, plan initPlan, confirmed, dryRun bool, pro
 		return nil
 	}
 
-	if err := applyInitPlan(plan); err != nil {
+	moved, err := applyInitPlan(plan)
+	if err != nil {
 		return err
+	}
+	if moved {
+		_, _ = fmt.Fprintln(output, legacySkillsLockMovedMessage)
 	}
 	caps := ui.DetectCaps(output)
 	_ = ui.New(output, caps).InitSummary(buildInitSummary(plan, probes, caps))
@@ -557,6 +569,9 @@ func initSummaryChangedPaths(plan initPlan, caps ui.Caps) []string {
 	}
 	if plan.writeSkillsLock {
 		changedPaths = append(changedPaths, skillsLockRelativePath)
+	}
+	if slices.Contains(plan.changes, legacySkillsLockRelativePath) {
+		changedPaths = append(changedPaths, legacySkillsLockRelativePath)
 	}
 	return changedPaths
 }
@@ -1096,15 +1111,32 @@ func planConfig(projectRoot string, projectConfig config.Config) (plannedConfig,
 	}, nil
 }
 
-func applyInitPlan(plan initPlan) error {
+func applyInitPlan(plan initPlan) (bool, error) {
 	if err := os.MkdirAll(filepath.Join(plan.root, ".agents", "skills"), 0o755); err != nil {
-		return fmt.Errorf("create .agents/skills: %w", err)
+		return false, fmt.Errorf("create .agents/skills: %w", err)
 	}
 	for _, skill := range plan.installedSkills {
 		if err := copySkill(plan.root, skill); err != nil {
-			return err
+			return false, err
 		}
 	}
+	if err := applyInitProjectFiles(plan); err != nil {
+		return false, err
+	}
+	if plan.updateGitignore {
+		if err := ensureGitignore(plan.root); err != nil {
+			return false, err
+		}
+	}
+	if plan.writeSkillsLock {
+		if err := writeInitSkillsLock(plan); err != nil {
+			return false, err
+		}
+	}
+	return removeLegacySkillRecords(plan.root)
+}
+
+func applyInitProjectFiles(plan initPlan) error {
 	if plan.createAgents {
 		if err := os.WriteFile(filepath.Join(plan.root, "AGENTS.md"), []byte(minimalAgents), 0o644); err != nil {
 			return fmt.Errorf("create AGENTS.md: %w", err)
@@ -1123,16 +1155,6 @@ func applyInitPlan(plan initPlan) error {
 	}
 	if plan.writeConfig {
 		if _, err := config.Write(plan.root, plan.config, config.OverwriteExisting); err != nil {
-			return err
-		}
-	}
-	if plan.updateGitignore {
-		if err := ensureGitignore(plan.root); err != nil {
-			return err
-		}
-	}
-	if plan.writeSkillsLock {
-		if err := writeInitSkillsLock(plan); err != nil {
 			return err
 		}
 	}
@@ -1201,6 +1223,9 @@ func needsSkillsLockUpdate(projectRoot string, manifest skillManifest, installed
 }
 
 func writeInitSkillsLock(plan initPlan) error {
+	if plan.manifest.Skills == nil {
+		return writeImportedSkillsLock(plan.root)
+	}
 	lock, sylLockExists, err := readSkillsLock(plan.root)
 	if err != nil {
 		return err
@@ -1232,6 +1257,14 @@ func writeInitSkillsLock(plan initPlan) error {
 		removeUnknownSkillHashes(&lock, known)
 	}
 	return writeSkillsLock(plan.root, lock)
+}
+
+func writeImportedSkillsLock(projectRoot string) error {
+	lock, _, err := readSkillsLock(projectRoot)
+	if err != nil {
+		return err
+	}
+	return writeSkillsLock(projectRoot, lock)
 }
 
 func removeUnknownSkillHashes(lock *skillsLock, known map[string]bool) {

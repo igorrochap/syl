@@ -21,6 +21,10 @@ const (
 	legacySkillsLockRelativePath = "skills-lock.json"
 )
 
+const legacySkillsLockMovedMessage = "Moved syl skill records from " + legacySkillsLockRelativePath + " to " + skillsLockRelativePath + "."
+
+var errSkillsLockNotRegular = errors.New("skills lock is not a regular file")
+
 type skillsLock struct {
 	Version int               `json:"version"`
 	Skills  map[string]string `json:"skills"`
@@ -110,8 +114,8 @@ func inspectSkillsLockFile(path, relativePath string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("inspect %s: %w", relativePath, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-		return true, fmt.Errorf("%s is not a regular file; resolve it manually", relativePath)
+	if !info.Mode().IsRegular() {
+		return true, fmt.Errorf("%s is not a regular file; resolve it manually: %w", relativePath, errSkillsLockNotRegular)
 	}
 	return true, nil
 }
@@ -139,6 +143,107 @@ func writeSkillsLock(projectRoot string, lock skillsLock) error {
 		return fmt.Errorf("write %s: %w", skillsLockRelativePath, err)
 	}
 	return nil
+}
+
+func removeLegacySkillRecords(projectRoot string) (bool, error) {
+	path := filepath.Join(projectRoot, legacySkillsLockRelativePath)
+	contents, exists, err := readSkillsLockFile(path, legacySkillsLockRelativePath)
+	if err != nil {
+		if errors.Is(err, errSkillsLockNotRegular) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	document, records, err := legacySkillsDocument(contents)
+	if err != nil {
+		return false, nil // Invalid legacy files are left for their owner to repair.
+	}
+	if records == nil {
+		return false, nil
+	}
+	if !removeStringSkillRecords(records) {
+		return false, nil
+	}
+	if shouldDeleteLegacySkillsLock(records, document) {
+		return deleteLegacySkillsLock(path)
+	}
+	return writeCleanedLegacySkillsLock(path, document, records)
+}
+
+func shouldDeleteLegacySkillsLock(records, document map[string]json.RawMessage) bool {
+	if len(records) != 0 {
+		return false
+	}
+	for key := range document {
+		if key != "version" && key != "skills" {
+			return false
+		}
+	}
+	return true
+}
+
+func deleteLegacySkillsLock(path string) (bool, error) {
+	if err := os.Remove(path); err != nil {
+		return false, fmt.Errorf("remove %s: %w", legacySkillsLockRelativePath, err)
+	}
+	return true, nil
+}
+
+func writeCleanedLegacySkillsLock(path string, document, records map[string]json.RawMessage) (bool, error) {
+	encodedRecords, err := json.Marshal(records)
+	if err != nil {
+		return false, err
+	}
+	document["skills"] = encodedRecords
+	updated, err := json.MarshalIndent(document, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	updated = append(updated, '\n')
+	if err := os.WriteFile(path, updated, 0o644); err != nil {
+		return false, fmt.Errorf("write %s: %w", legacySkillsLockRelativePath, err)
+	}
+	return true, nil
+}
+
+func legacySkillsDocument(contents []byte) (map[string]json.RawMessage, map[string]json.RawMessage, error) {
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(contents, &document); err != nil {
+		return nil, nil, err
+	}
+	var records map[string]json.RawMessage
+	if err := json.Unmarshal(document["skills"], &records); err != nil {
+		return nil, nil, err
+	}
+	return document, records, nil
+}
+
+func removeStringSkillRecords(records map[string]json.RawMessage) bool {
+	removed := false
+	for name, record := range records {
+		var value string
+		if json.Unmarshal(record, &value) == nil {
+			delete(records, name)
+			removed = true
+		}
+	}
+	return removed
+}
+
+func hasLegacySkillRecords(projectRoot string) bool {
+	path := filepath.Join(projectRoot, legacySkillsLockRelativePath)
+	contents, exists, err := readSkillsLockFile(path, legacySkillsLockRelativePath)
+	if err != nil || !exists {
+		return false
+	}
+	_, records, err := legacySkillsDocument(contents)
+	if err != nil {
+		return false
+	}
+	return removeStringSkillRecords(records)
 }
 
 func vendoredSkillSnapshot(name string) (skillSnapshot, error) {

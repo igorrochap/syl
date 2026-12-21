@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -171,8 +172,8 @@ func TestSyncImportsLegacySylHashesWithoutExternalRecords(t *testing.T) {
 		t.Fatalf("syl lock contains external record: %#v", lock.Skills)
 	}
 	legacyAfter, err := os.ReadFile(legacyPath)
-	if err != nil || string(legacyAfter) != legacy {
-		t.Fatalf("root skills-lock.json = %q, %v, want unchanged %q", legacyAfter, err, legacy)
+	if err != nil || !bytes.Contains(legacyAfter, []byte(`"code-review"`)) || bytes.Contains(legacyAfter, []byte(`"tdd"`)) || bytes.Contains(legacyAfter, []byte(`"unselected-legacy"`)) {
+		t.Fatalf("root skills-lock.json = %q, %v, want only the external record", legacyAfter, err)
 	}
 }
 
@@ -205,9 +206,127 @@ func TestSyncAllWritesSylLockWhenSkillsAreAlreadyUpToDate(t *testing.T) {
 	if _, ok := readTestSkillsLock(t, root).Skills["playwright-cli"]; ok {
 		t.Fatal("created syl lock contains an external record")
 	}
-	if after, err := os.ReadFile(filepath.Join(root, "skills-lock.json")); err != nil || !bytes.Equal(after, rootLock) {
-		t.Fatalf("root skills-lock.json = %q, %v, want unchanged %q", after, err, rootLock)
+	if after, err := os.ReadFile(filepath.Join(root, "skills-lock.json")); err != nil || bytes.Contains(after, []byte(`"implement"`)) || !bytes.Contains(after, []byte(`"playwright-cli"`)) {
+		t.Fatalf("root skills-lock.json = %q, %v, want only the external record", after, err)
 	}
+}
+
+func TestSyncAllCleansLegacyRootLockAndReportsOnce(t *testing.T) {
+	message := "Moved syl skill records from skills-lock.json to .syl/skills-lock.json."
+	root := initProjectForSync(t, defaultInitInput())
+	path := filepath.Join(root, "skills-lock.json")
+	legacy := []byte(`{"version":7,"skills":{"implement":"old-hash","external":{"source":"vendor","nested":[1,true]}},"metadata":{"keep":true}}`)
+	writeLegacyLockBytes(t, root, legacy)
+	code, stdout, stderr := runSyncCommand(t, root, []string{"sync", "--all"})
+	if code != 0 || stderr != "" || strings.Count(stdout, message) != 1 {
+		t.Fatalf("first sync code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	var got, want any
+	cleaned, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(cleaned, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"version":7,"skills":{"external":{"source":"vendor","nested":[1,true]}},"metadata":{"keep":true}}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("cleaned root lock = %#v, want %#v", got, want)
+	}
+	code, stdout, stderr = runSyncCommand(t, root, []string{"sync", "--all"})
+	if code != 0 || stderr != "" || strings.Contains(stdout, message) {
+		t.Fatalf("second sync code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestSyncAllDeletesSylOnlyRootLock(t *testing.T) {
+	message := "Moved syl skill records from skills-lock.json to .syl/skills-lock.json."
+	root := initProjectForSync(t, defaultInitInput())
+	path := filepath.Join(root, "skills-lock.json")
+	writeLegacyLockBytes(t, root, []byte(`{"skills":{"tdd":"old-hash"}}`))
+	code, stdout, stderr := runSyncCommand(t, root, []string{"sync", "--all"})
+	if code != 0 || stderr != "" || !strings.Contains(stdout, message) {
+		t.Fatalf("sync code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("root lock stat error = %v, want not-exist", err)
+	}
+}
+
+func TestSyncAllLeavesRootLockUnchangedWhenSylLockCannotBeWritten(t *testing.T) {
+	root := initProjectForSync(t, defaultInitInput())
+	path := filepath.Join(root, "skills-lock.json")
+	before := []byte(`{"version":2,"skills":{"tdd":"old-hash"}}`)
+	writeLegacyLockBytes(t, root, before)
+	if err := os.Remove(sylLockPath(root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sylLockPath(root), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ := runSyncCommand(t, root, []string{"sync", "--all"})
+	if code == 0 {
+		t.Fatal("sync succeeded with a directory at .syl/skills-lock.json")
+	}
+	if !fileBytesEqual(t, path, before) {
+		t.Fatal("root skills-lock.json changed after syl lock write failure")
+	}
+}
+
+func TestSyncAllLeavesInvalidAndNonRegularRootLockAlone(t *testing.T) {
+	for _, kind := range []string{"invalid", "directory", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			root := initProjectForSync(t, defaultInitInput())
+			path := filepath.Join(root, "skills-lock.json")
+			var before []byte
+			switch kind {
+			case "invalid":
+				before = []byte("{broken\n")
+				if err := os.WriteFile(path, before, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "directory":
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				target := filepath.Join(root, "target")
+				before = []byte("untouched")
+				if err := os.WriteFile(target, before, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, path); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
+			code, _, stderr := runSyncCommand(t, root, []string{"sync", "--all"})
+			if code != 0 || stderr != "" {
+				t.Fatalf("sync code = %d, stderr = %q", code, stderr)
+			}
+			if kind == "symlink" && !fileBytesEqual(t, filepath.Join(root, "target"), before) {
+				t.Fatal("symlink target changed")
+			}
+			if kind == "invalid" && !fileBytesEqual(t, path, before) {
+				t.Fatal("invalid root lock changed")
+			}
+			if kind == "directory" {
+				if info, err := os.Stat(path); err != nil || !info.IsDir() {
+					t.Fatalf("root lock = %v, %v", info, err)
+				}
+			}
+		})
+	}
+}
+
+func fileBytesEqual(t *testing.T, path string, want []byte) bool {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Equal(got, want)
 }
 
 func TestSyncAllOverwriteLocalRecordsSameNameExternalSkill(t *testing.T) {

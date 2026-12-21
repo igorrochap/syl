@@ -122,8 +122,66 @@ func TestInitWritesSylLockAndLeavesExternalRootLockUntouched(t *testing.T) {
 	if lock := readTestSkillsLock(t, root); lock.Skills["legacy-extra"] != "retain-me" {
 		t.Fatalf("syl lock records = %#v, want the imported legacy record", lock.Skills)
 	}
-	if after, err := os.ReadFile(filepath.Join(root, "skills-lock.json")); err != nil || !bytes.Equal(after, rootLock) {
-		t.Fatalf("root skills-lock.json = %q, %v, want unchanged %q", after, err, rootLock)
+	if after, err := os.ReadFile(filepath.Join(root, "skills-lock.json")); err != nil || bytes.Contains(after, []byte(`"legacy-extra"`)) || !bytes.Contains(after, []byte(`"code-review"`)) {
+		t.Fatalf("root skills-lock.json = %q, %v, want only the external record", after, err)
+	}
+	if !strings.Contains(stdout.String(), "Moved syl skill records from skills-lock.json to .syl/skills-lock.json.") {
+		t.Fatalf("init output = %q, want migration message", stdout.String())
+	}
+}
+
+func TestInitCleansLegacyRootLockWhenProjectNeedsNoOtherChange(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		rootLock   []byte
+		wantExists bool
+	}{
+		{
+			name:       "mixed records",
+			rootLock:   legacySkillsLock(t, 2, `{"legacy-extra":"remove-me","code-review":{"source":"external/source","sourceType":"external"}}`),
+			wantExists: true,
+		},
+		{
+			name:       "syl only",
+			rootLock:   legacySkillsLock(t, 2, `{"legacy-extra":"remove-me"}`),
+			wantExists: false,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := initProjectForSync(t, defaultInitInput())
+			writeLegacyLockBytes(t, root, test.rootLock)
+
+			app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
+			var stdout, stderr strings.Builder
+			if code := app.Run(context.Background(), []string{"init", "--yes"}, &stdout, &stderr); code != 0 {
+				t.Fatalf("init code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "Moved syl skill records from skills-lock.json to .syl/skills-lock.json.") {
+				t.Fatalf("init output = %q, want migration message", stdout.String())
+			}
+			path := filepath.Join(root, "skills-lock.json")
+			_, err := os.Stat(path)
+			if test.wantExists {
+				if err != nil {
+					t.Fatalf("stat root skills-lock.json: %v", err)
+				}
+				var document struct {
+					Skills map[string]json.RawMessage `json:"skills"`
+				}
+				contents, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(contents, &document); err != nil {
+					t.Fatal(err)
+				}
+				if document.Skills["legacy-extra"] != nil || document.Skills["code-review"] == nil {
+					t.Fatalf("root lock records = %#v, want only external record", document.Skills)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("root skills-lock.json stat error = %v, want deleted", err)
+			}
+		})
 	}
 }
 

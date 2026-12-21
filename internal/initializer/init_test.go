@@ -20,6 +20,30 @@ import (
 
 var updateInitializerGolden = flag.Bool("update-initializer-golden", false, "rewrite initializer golden files")
 
+func TestFinishInitPlanCleansLegacyRootSkillsLock(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, legacySkillsLockRelativePath), []byte(`{"version":2,"skills":{"syl":"old-hash","external":{"source":"vendor"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := initPlan{root: root, changes: []string{legacySkillsLockRelativePath}}
+	if err := finishInitPlan(io.Discard, plan, true, false, ProbeResults{}); err != nil {
+		t.Fatalf("finishInitPlan() error = %v", err)
+	}
+	if hasLegacySkillRecords(root) {
+		t.Fatal("legacy syl record remains in root lock")
+	}
+	contents, err := os.ReadFile(filepath.Join(root, legacySkillsLockRelativePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(contents, []byte(`"syl"`)) || !bytes.Contains(contents, []byte(`"external"`)) {
+		t.Fatalf("root skills lock = %s, want external record only", contents)
+	}
+	if _, err := os.Stat(skillsLockPath(root)); err != nil {
+		t.Fatalf("init did not write syl lock: %v", err)
+	}
+}
+
 func failingProbe(string) ProbeResults {
 	return ProbeResults{
 		HarnessUnavailable: map[string]string{"claude": "not found on PATH", "codex": "not found on PATH", "opencode": "not found on PATH"},
