@@ -692,16 +692,158 @@ func TestAppendVerificationSectionMergesCommitgenVerification(t *testing.T) {
 
 func TestSummarizeEvidenceKeepsOutcomeAndBoundsSummary(t *testing.T) {
 	contents := "# Evidence\n\n## Exercise: long detail\n" +
-		"- **What was exercised:** " + strings.Repeat("verbose detail ", 250) + "\n" +
+		"- **What was exercised:** " + strings.Repeat("verbose detail ", 500) + "\n" +
 		"- **Outcome:** not exercised — local runtime service is unavailable.\n"
-	summary := summarizeEvidenceText(contents)
+	summary := checkedEvidenceSummary(t, contents)
 	if !strings.Contains(summary, "Outcome: not exercised — local runtime service is unavailable.") {
 		t.Fatalf("Evidence summary = %q, want the not-exercised reason", summary)
 	}
-	if len([]rune(summary)) > maxPublicationEvidenceSummaryRunes {
-		t.Fatalf("Evidence summary length = %d, want at most %d runes", len([]rune(summary)), maxPublicationEvidenceSummaryRunes)
+	content := strings.TrimSuffix(summary, "\n_Remaining fields of this exercise omitted._")
+	if len([]rune(content)) > maxPublicationEvidenceSummaryRunes {
+		t.Fatalf("Evidence summary content length = %d, want at most %d runes", len([]rune(content)), maxPublicationEvidenceSummaryRunes)
 	}
 	if len(summary) >= len(contents) {
 		t.Fatalf("Evidence summary length = %d, want less than source length %d", len(summary), len(contents))
+	}
+}
+
+func TestSummarizeEvidenceExerciseOmissionKeepsWholeExercises(t *testing.T) {
+	// Adapted from the four Verification exercises in igorrochap/syl PR #387.
+	// The fourth exercise is extended to cross the new 6000-rune cap.
+	contents := "# Evidence\n" +
+		"\n" +
+		"\n" +
+		"## Exercise: 1\n" +
+		"- Outcome: pass. The CLI test also passes `--only=grilling,,tdd` and checks for the clear `skill name cannot be empty` error without changing files.\n" +
+		"- What was exercised: `sync --all --only grilling`, `sync --check --only grilling`, and `sync --only does-not-exist`.\n" +
+		"- How it was exercised: Ran the built CLI in an isolated initialized project. For the update, moved both `grilling` and `tdd` aside. For the check, also moved `implement` aside. Compared full project file hashes before and after the invalid-name command.\n" +
+		"- What was observed: The update installed only `grilling`; `tdd` stayed aside. The check exited 0 with one unchanged skill. The unknown name exited 1 with its name in the error and identical before/after file hashes. See ac1.log, ac3.log, ac4.log, before-ac4.txt, and after-ac4.txt.\n" +
+		"\n" +
+		"## Exercise: 2\n" +
+		"- Outcome: pass.\n" +
+		"- What was exercised: Comma-separated `--only tdd,implement` with `--dry-run`, and `--all --overwrite-local --only grilling` with another locally edited skill.\n" +
+		"- How it was exercised: Ran both commands in isolated CLI projects and compared skill contents before and after.\n" +
+		"- What was observed: Dry-run listed only `implement` and `tdd` and exited 0. Overwrite restored `grilling` to its vendored content while preserving the local `tdd` edit. `--diff --only grilling` failed with Cobra's mutual-exclusion error. See dry-run.log, overwrite.log, and diff-only.log.\n" +
+		"\n" +
+		"## Exercise: 3\n" +
+		"- Outcome: pass.\n" +
+		"- What was exercised: Sync with `Only: []string{\"grilling\"}` and `Interactive: true` while both `grilling` and `tdd` were missing.\n" +
+		"- How it was exercised: TestSyncOnlyLimitsInteractiveMultiSelect drives `Sync` with the TUI input and asserts the output and resulting files contain only the named skill. Ran with `go test ./internal/initializer -run TestSyncOnlyLimitsInteractiveMultiSelect -count=1`.\n" +
+		"- What was observed: The interactive run installed `grilling`; `tdd` remained absent and did not appear in the output.\n" +
+		"\n" +
+		"## Exercise: 4\n" +
+		"- Outcome: pass.\n" +
+		"- What was exercised: scripts/quality.sh.\n" +
+		"- How it was exercised: Ran the complete project quality entry point after the review corrections.\n" +
+		"- What was observed: Format, vet, style, complexity, coverage, tests, and architecture passed. " + strings.Repeat("gate details ", 400)
+	got := checkedEvidenceSummary(t, contents)
+	want := "- Outcome: pass. The CLI test also passes `--only=grilling,,tdd` and checks for the clear `skill name cannot be empty` error without changing files.\n" +
+		"  - Exercised: `sync --all --only grilling`, `sync --check --only grilling`, and `sync --only does-not-exist`.\n" +
+		"  - How: Ran the built CLI in an isolated initialized project. For the update, moved both `grilling` and `tdd` aside. For the check, also moved `implement` aside. Compared full project file hashes before and after the invalid-name command.\n" +
+		"  - Observed: The update installed only `grilling`; `tdd` stayed aside. The check exited 0 with one unchanged skill. The unknown name exited 1 with its name in the error and identical before/after file hashes. See ac1.log, ac3.log, ac4.log, before-ac4.txt, and after-ac4.txt.\n" +
+		"- Outcome: pass.\n" +
+		"  - Exercised: Comma-separated `--only tdd,implement` with `--dry-run`, and `--all --overwrite-local --only grilling` with another locally edited skill.\n" +
+		"  - How: Ran both commands in isolated CLI projects and compared skill contents before and after.\n" +
+		"  - Observed: Dry-run listed only `implement` and `tdd` and exited 0. Overwrite restored `grilling` to its vendored content while preserving the local `tdd` edit. `--diff --only grilling` failed with Cobra's mutual-exclusion error. See dry-run.log, overwrite.log, and diff-only.log.\n" +
+		"- Outcome: pass.\n" +
+		"  - Exercised: Sync with `Only: []string{\"grilling\"}` and `Interactive: true` while both `grilling` and `tdd` were missing.\n" +
+		"  - How: TestSyncOnlyLimitsInteractiveMultiSelect drives `Sync` with the TUI input and asserts the output and resulting files contain only the named skill. Ran with `go test ./internal/initializer -run TestSyncOnlyLimitsInteractiveMultiSelect -count=1`.\n" +
+		"  - Observed: The interactive run installed `grilling`; `tdd` remained absent and did not appear in the output.\n" +
+		"_1 more exercise(s) omitted. The full Evidence is in the local Run record._"
+	if got != want {
+		t.Fatalf("whole exercise summary differs from expected output (%d vs %d bytes)", len(got), len(want))
+	}
+}
+
+func TestSummarizeEvidenceExactLimitAndUnstructuredOmission(t *testing.T) {
+	exact := strings.Repeat("x", maxPublicationEvidenceSummaryRunes)
+	if got := checkedEvidenceSummary(t, exact); got != exact {
+		t.Fatalf("exact-limit summary changed: length=%d", len([]rune(got)))
+	}
+	got := checkedEvidenceSummary(t, strings.Repeat("a", 3000)+"\n"+strings.Repeat("b", 3000)+"\nlast")
+	if !strings.HasSuffix(got, "_2 more line(s) omitted. The full Evidence is in the local Run record._") || strings.Contains(got, "last") {
+		t.Fatalf("unstructured summary = %q, want whole-line omission marker", got)
+	}
+}
+
+func TestSummarizeEvidenceExactLimitExerciseAndMultilineTruncation(t *testing.T) {
+	value := strings.Repeat("x", 5989)
+	contents := "# Evidence\n\n## Exercise: exact\n- Outcome: " + value + "\n"
+	full := "- Outcome: " + value
+	if len([]rune(full)) != maxPublicationEvidenceSummaryRunes {
+		t.Fatal("bad exact exercise fixture")
+	}
+	if got := checkedEvidenceSummary(t, contents); got != full {
+		t.Fatalf("exact exercise changed: %d runes", len([]rune(got)))
+	}
+
+	exhausted := checkedEvidenceSummary(t, contents+"- What was observed: omitted\n")
+	if exhausted != full+"\n_Remaining fields of this exercise omitted._" {
+		t.Fatal("expected the full outcome and the remaining fields marker")
+	}
+
+	multiline := "# Evidence\n\n## Exercise: multiline\n- Outcome: pass\n- How it was exercised: " + strings.Repeat("step ", 1500) + "\n  - " + strings.Repeat("continued ", 100) + "\n- What was observed: later field\n"
+	got := checkedEvidenceSummary(t, multiline)
+	if !strings.HasSuffix(got, " [2556 characters omitted]\n_Remaining fields of this exercise omitted._") {
+		t.Fatalf("multiline truncation invalid: %q", got)
+	}
+}
+
+func TestSummarizeEvidenceTruncatesOversizedExerciseFieldsInOrder(t *testing.T) {
+	contents := "# Evidence\n\n## Exercise: large\n" +
+		"- Outcome: pass\n" +
+		"- What was exercised: " + strings.Repeat("work ", 1400) + "\n" +
+		"- How it was exercised: " + strings.Repeat("step ", 1400) + "\n" +
+		"- What was observed: done\n"
+	got := checkedEvidenceSummary(t, contents)
+	if !strings.HasPrefix(got, "- Outcome: pass\n  - Exercised:") || !strings.Contains(got, " [") ||
+		!strings.Contains(got, " characters omitted]") || !strings.HasSuffix(got, "_Remaining fields of this exercise omitted._") {
+		t.Fatalf("oversized exercise summary = %q", got)
+	}
+}
+
+func TestSummarizeEvidenceTruncatesFieldOutsideCodeSpan(t *testing.T) {
+	kept := strings.Repeat("plain ", 980) + "`complete span`"
+	tail := " `" + strings.Repeat("code ", 220) + strings.Repeat("x", 7000-len(kept)-1103) + "`"
+	value := kept + tail
+	if len([]rune(value)) != 7000 {
+		t.Fatal("How fixture must contain 7000 runes")
+	}
+	got := checkedEvidenceSummary(t, "- How it was exercised: "+value)
+	want := "- How: " + kept + " [1105 characters omitted]"
+	if got != want {
+		t.Fatalf("unexpected cut or count, summary ends with %q", got[max(0, len(got)-60):])
+	}
+}
+
+func TestSummarizeEvidenceKeepsLabelWhenNoFieldWordsFit(t *testing.T) {
+	got := checkedEvidenceSummary(t, "- Outcome: pass\n- How it was exercised: "+strings.Repeat("x", 7000))
+	if got != "- Outcome: pass\n  - How: [7000 characters omitted]" {
+		t.Fatalf("unexpected label-only field: %q", got)
+	}
+}
+
+func checkedEvidenceSummary(t *testing.T, contents string) string {
+	t.Helper()
+	summary := summarizeEvidenceText(contents)
+	assertEvidenceSummaryLinesAreSafe(t, summary)
+	body, _, _ := strings.Cut(summary, "\n_Remaining fields of this exercise omitted._")
+	body, _, _ = strings.Cut(body, "\n_1 more exercise(s) omitted.")
+	body, _, _ = strings.Cut(body, "\n_2 more line(s) omitted.")
+	if len([]rune(body)) > maxPublicationEvidenceSummaryRunes {
+		t.Errorf("summary content exceeds rune limit: %d", len([]rune(body)))
+	}
+	return summary
+}
+
+func assertEvidenceSummaryLinesAreSafe(t *testing.T, summary string) {
+	t.Helper()
+	for _, line := range strings.Split(summary, "\n") {
+		if strings.HasSuffix(line, "…") {
+			t.Errorf("summary line ends with ellipsis: %q", line)
+		}
+		if strings.Count(line, "`")%2 != 0 {
+			t.Errorf("summary line has an odd backtick count: %q", line)
+		}
 	}
 }
