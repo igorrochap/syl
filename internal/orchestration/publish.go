@@ -43,9 +43,10 @@ type publicationEvidence struct {
 }
 
 var (
-	markdownImagePattern = regexp.MustCompile(`!\[([^\]]*)\](?:\([^)]*\)|\s*\[[^\]]*\])?`)
-	htmlImagePattern     = regexp.MustCompile(`(?is)<img\b[^>]*>`)
-	prWorthyImagePattern = regexp.MustCompile(`(?i)!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)\s*(?:[-–—:]\s*)?(?:\(\s*)?PR-worthy\b(?:\s*\))?`)
+	markdownImagePattern    = regexp.MustCompile(`!\[([^\]]*)\](?:\([^)]*\)|\s*\[[^\]]*\])?`)
+	htmlImagePattern        = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	prWorthyImagePattern    = regexp.MustCompile(`(?i)!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)\s*(?:[-–—:]\s*)?(?:\(\s*)?PR-worthy\b(?:\s*\))?`)
+	evidenceListItemPattern = regexp.MustCompile(`^(?:[-*+] |[0-9]+[.)] )`)
 )
 
 func publishApprovedImplement(
@@ -1504,7 +1505,11 @@ func setEvidenceField(exercise *evidenceExercise, field evidenceFieldKind, value
 
 func appendEvidenceContinuation(exercise *evidenceExercise, field evidenceFieldKind, value string) {
 	if target := exercise.fieldValue(field); target != nil {
-		*target = joinEvidenceText(*target, value)
+		separator := " "
+		if evidenceListItemPattern.MatchString(value) {
+			separator = "\n"
+		}
+		*target = joinEvidenceText(*target, value, separator)
 	}
 }
 
@@ -1527,11 +1532,11 @@ func isNotExercisedOutcome(value string) bool {
 	return strings.EqualFold(strings.Trim(strings.TrimSpace(value), ".!"), "not exercised")
 }
 
-func joinEvidenceText(existing, next string) string {
+func joinEvidenceText(existing, next, separator string) string {
 	if existing == "" {
 		return next
 	}
-	return existing + " " + next
+	return existing + separator + next
 }
 
 func formatEvidenceExercise(exercise evidenceExercise) string {
@@ -1553,7 +1558,15 @@ func formatEvidenceExercise(exercise evidenceExercise) string {
 		if len(lines) == 0 {
 			prefix = "- "
 		}
-		lines = append(lines, prefix+field.label+": "+field.value)
+		valueLines := strings.Split(field.value, "\n")
+		lines = append(lines, prefix+field.label+": "+valueLines[0])
+		nestedIndent := "  "
+		if prefix != "- " {
+			nestedIndent = "    "
+		}
+		for _, valueLine := range valueLines[1:] {
+			lines = append(lines, nestedIndent+valueLine)
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1574,7 +1587,7 @@ func summarizeUnstructuredEvidence(contents string) string {
 	if len(lines) == 0 {
 		return "evidence.md is empty."
 	}
-	return limitEvidenceSummary(strings.Join(lines, " "))
+	return limitEvidenceSummary(strings.Join(lines, "\n"))
 }
 
 func isUnstructuredEvidenceContentLine(trimmed string) bool {
