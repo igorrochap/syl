@@ -13,6 +13,7 @@ import (
 
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
+	"github.com/igorrochap/syl/internal/verdict"
 )
 
 func TestCommitActivityRecordsFailureToBuildConventionalCommitMessage(t *testing.T) {
@@ -348,6 +349,69 @@ func TestSummarizeEvidenceSkipsFencedCodeAndEmptyEvidence(t *testing.T) {
 			t.Fatalf("summarizeEvidenceText() = %q, want the empty Evidence result", got)
 		}
 	})
+}
+
+func TestSummarizeEvidencePreservesFieldValueMarkdown(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		line string
+		want string
+	}{
+		{name: "code span at start", line: "- **What was exercised:** `syl init` cleanup.", want: "- Exercised: `syl init` cleanup."},
+		{name: "code span at end", line: "- **How it was exercised:** Ran `go test ./...`", want: "- How: Ran `go test ./...`"},
+		{name: "only code span", line: "- **What was exercised:** `scripts/quality.sh`", want: "- Exercised: `scripts/quality.sh`"},
+		{name: "bold label colon inside", line: "- **Outcome:** pass", want: "- Outcome: pass"},
+		{name: "asterisk bullet and bold label", line: "* **Outcome:** pass", want: "- Outcome: pass"},
+		{name: "bold label colon outside", line: "- **What was observed**: visible", want: "- Observed: visible"},
+		{name: "underscored label", line: "- __Outcome:__ pass", want: "- Outcome: pass"},
+		{name: "empty bold value", line: "- **Outcome:**\n  continuation", want: "- Outcome: continuation"},
+		{name: "bold value without space", line: "- **What was exercised:**`syl init` cleanup.", want: "- Exercised: `syl init` cleanup."},
+		{name: "bold value with tab", line: "- **How it was exercised:**\tRan `go test ./...`", want: "- How: Ran `go test ./...`"},
+		{name: "bold value immediately follows label", line: "- **What was exercised:**value", want: "- Exercised: value"},
+		{name: "value emphasis", line: "- What was exercised: *dry-run* mode", want: "- Exercised: *dry-run* mode"},
+		{name: "bold value after label", line: "- What was exercised: **bold** thing", want: "- Exercised: **bold** thing"},
+		{name: "bold value after outside colon label", line: "- **What was observed**: **bold** x", want: "- Observed: **bold** x"},
+		{name: "underscore value identifier", line: "- What was exercised: __init__.py", want: "- Exercised: __init__.py"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := summarizeEvidenceText("# Evidence\n\n" + test.line + "\n")
+			if !strings.Contains(test.want, "**") && !strings.Contains(test.want, "__") &&
+				(strings.Contains(got, "**") || strings.Contains(got, "__")) {
+				t.Fatalf("Evidence summary = %q, want no source label emphasis", got)
+			}
+			if got != test.want {
+				t.Fatalf("Evidence summary = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPullRequestBodyPreservesEvidenceFieldCodeSpans(t *testing.T) {
+	contents := "# Evidence\n\n" +
+		"- **What was exercised:** `sync --all` when configured.\n" + // #391
+		"- **What was exercised:** `init` migration from legacy settings.\n" + // #391
+		"- **What was exercised:** `Sync` with multiple choices.\n" + // #387
+		"- **How it was exercised:** `TestSyncOnlyLimitsInteractiveMultiSelect` drives the prompt.\n" + // #387
+		"- **What was exercised:** `syl init` cleanup on an existing setup.\n" // #392
+	sourceValues := []string{"`sync --all` when configured.", "`init` migration from legacy settings.", "`Sync` with multiple choices.", "`TestSyncOnlyLimitsInteractiveMultiSelect` drives the prompt.", "`syl init` cleanup on an existing setup."}
+	summary := summarizeEvidenceText(contents)
+	body := pullRequestBody(395, implementSummary{
+		final:        verdict.Verdict{Summary: "Summary."},
+		verification: publicationVerification{evidenceRecorded: true, evidence: summary},
+	})
+	for _, source := range sourceValues {
+		fieldLine := "- **What was exercised:** " + source
+		_, renderedValue, found := evidenceField(fieldLine)
+		if !found {
+			t.Fatalf("could not parse fixture field %q", fieldLine)
+		}
+		if got, want := strings.Count(renderedValue, "`"), strings.Count(source, "`"); got != want {
+			t.Errorf("rendered field value %q has %d backticks, source has %d", renderedValue, got, want)
+		}
+		if !strings.Contains(summary, renderedValue) || !strings.Contains(body, renderedValue) {
+			t.Errorf("rendered field value %q is missing from PR body: %s", renderedValue, body)
+		}
+	}
 }
 
 func TestSummarizeEvidenceKeepsMultilineContinuationAndSplitsExercises(t *testing.T) {
