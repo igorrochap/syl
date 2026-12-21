@@ -1032,7 +1032,7 @@ func TestRunImplementClaudeProseTurnContinuesToReviewer(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	transcriptPath, err := transcript.New(home).Find(root, "session")
+	transcriptPath, err := transcript.New(home, "").Find(root, "session")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1067,7 +1067,7 @@ while :; do sleep 0.05; done
 			}, Loop: config.LoopConfig{MaxIterations: 1},
 		},
 		IssueTracker: branchSetupTracker{}, Ticket: tracker.Ticket{Number: 212},
-		Implementer: claude.New(root), Reviewer: reviewer, Git: &implementRunGit{}, OriginGit: &implementRunGit{},
+		Implementer: claude.New(root, ""), Reviewer: reviewer, Git: &implementRunGit{}, OriginGit: &implementRunGit{},
 		Input: strings.NewReader(""), Output: io.Discard,
 	})
 	if err != nil {

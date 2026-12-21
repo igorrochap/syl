@@ -40,6 +40,7 @@ type PTYAdapter struct {
 	command         string
 	projectRoot     string
 	homeDir         string
+	configDir       string
 	pollInterval    time.Duration
 	stallWindow     time.Duration
 	noProgressLimit time.Duration
@@ -73,10 +74,11 @@ var _ harness.Adapter = (*PTYAdapter)(nil)
 var _ harness.SessionStream = ptyStream{}
 
 // New returns a Claude Code adapter that runs terminal sessions and reads their transcripts.
-func New(projectRoot string) *PTYAdapter {
+func New(projectRoot, configDir string) *PTYAdapter {
 	return &PTYAdapter{
 		command:         "claude",
 		projectRoot:     projectRoot,
+		configDir:       configDir,
 		pollInterval:    defaultPollInterval,
 		stallWindow:     defaultStallWindow,
 		noProgressLimit: defaultNoProgressLimit,
@@ -125,7 +127,7 @@ func (a *PTYAdapter) start(
 	mode transcriptStartMode,
 	completion harness.CompletionSignal,
 ) (harness.Stream, error) {
-	reader := transcript.New(a.homeDir)
+	reader := transcript.New(a.homeDir, a.configDir)
 	transcriptPath, err := reader.Find(a.projectRoot, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("find Claude transcript: %w", err)
@@ -210,7 +212,7 @@ func (s ptyStream) SessionID() string { return s.sessionID }
 
 // SessionTranscriptPath returns the expected Claude transcript path for a session.
 func (a *PTYAdapter) SessionTranscriptPath(sessionID string) string {
-	path, err := transcript.New(a.homeDir).Find(a.projectRoot, sessionID)
+	path, err := transcript.New(a.homeDir, a.configDir).Find(a.projectRoot, sessionID)
 	if err != nil {
 		return ""
 	}

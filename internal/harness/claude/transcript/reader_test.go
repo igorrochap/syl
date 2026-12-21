@@ -79,7 +79,8 @@ func TestReaderReportsMissingTranscriptWhenRead(t *testing.T) {
 }
 
 func TestReaderSlugifiesDotDirectoriesLikeClaudeCode(t *testing.T) {
-	reader := New("/Users/tester")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	reader := New("/Users/tester", "")
 
 	path, err := reader.Find("/Users/tester/.syl/worktrees/demo", "session")
 	if err != nil {
@@ -97,9 +98,89 @@ func TestReaderSlugifiesDotDirectoriesLikeClaudeCode(t *testing.T) {
 	}
 }
 
+func TestReaderUsesClaudeConfigDirForParentAndSubagentTranscripts(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	reader := New("/ignored/home", configDir)
+
+	parent, err := reader.Find("/workspace/project", "session")
+	if err != nil {
+		t.Fatalf("Find() error = %v", err)
+	}
+	subagents, err := reader.FindSubagents("/workspace/project", "session")
+	if err != nil {
+		t.Fatalf("FindSubagents() error = %v", err)
+	}
+	wantParent := filepath.Join(configDir, "projects", "-workspace-project", "session.jsonl")
+	if parent != wantParent {
+		t.Fatalf("Find() path = %q, want %q", parent, wantParent)
+	}
+	if len(subagents) != 0 {
+		t.Fatalf("FindSubagents() paths = %v, want none before files exist", subagents)
+	}
+	wantSubagent := filepath.Join(configDir, "projects", "-workspace-project", "session", "subagents", "agent.jsonl")
+	if err := os.MkdirAll(filepath.Dir(wantSubagent), 0o755); err != nil {
+		t.Fatalf("create subagent directory: %v", err)
+	}
+	if err := os.WriteFile(wantSubagent, []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write subagent transcript: %v", err)
+	}
+	subagents, err = reader.FindSubagents("/workspace/project", "session")
+	if err != nil {
+		t.Fatalf("FindSubagents() after adding transcript: %v", err)
+	}
+	if len(subagents) != 1 || subagents[0] != wantSubagent {
+		t.Fatalf("FindSubagents() paths = %v, want [%q]", subagents, wantSubagent)
+	}
+}
+
+func TestReaderResolvesRelativeClaudeConfigDir(t *testing.T) {
+	reader := New(t.TempDir(), "relative-claude-config")
+	path, err := reader.Find("/workspace/project", "session")
+	if err != nil {
+		t.Fatalf("Find() error = %v", err)
+	}
+	configDir, err := filepath.Abs("relative-claude-config")
+	if err != nil {
+		t.Fatalf("resolve expected config directory: %v", err)
+	}
+	want := filepath.Join(configDir, "projects", "-workspace-project", "session.jsonl")
+	if path != want {
+		t.Fatalf("Find() path = %q, want %q", path, want)
+	}
+}
+
+func TestReaderUsesDefaultProjectsDirWhenClaudeConfigDirIsEmptyOrUnset(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		unset bool
+	}{{name: "empty"}, {name: "unset", unset: true}} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			if test.unset {
+				t.Setenv("CLAUDE_CONFIG_DIR", "temporary")
+				if err := os.Unsetenv("CLAUDE_CONFIG_DIR"); err != nil {
+					t.Fatalf("unset CLAUDE_CONFIG_DIR: %v", err)
+				}
+			} else {
+				t.Setenv("CLAUDE_CONFIG_DIR", "")
+			}
+			path, err := New("", "").Find("/workspace/project", "session")
+			if err != nil {
+				t.Fatalf("Find() error = %v", err)
+			}
+			want := filepath.Join(home, ".claude", "projects", "-workspace-project", "session.jsonl")
+			if path != want {
+				t.Fatalf("Find() path = %q, want %q", path, want)
+			}
+		})
+	}
+}
+
 func newFixtureReader(t *testing.T) Reader {
 	t.Helper()
-	reader := New(t.TempDir())
+	reader := New(t.TempDir(), "")
 	parentPath, err := reader.Find("/workspace/project", "parent-session")
 	if err != nil {
 		t.Fatalf("find parent transcript path: %v", err)

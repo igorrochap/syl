@@ -37,6 +37,7 @@ func main() {
 	if err != nil {
 		userHomeDir = ""
 	}
+	claudeConfigDir := os.Getenv("CLAUDE_CONFIG_DIR")
 	app := cli.New(originRoot, originRoot, sylHome, cli.Dependencies{
 		Input:     os.Stdin,
 		InitProbe: initializer.ProbeEnvironment,
@@ -47,10 +48,11 @@ func main() {
 		Git: func(root string) orchestration.GitRunner {
 			return git.ExecGitRunner{Dir: root}
 		},
-		Commitgen: commitgen.Runner{},
+		Commitgen:       commitgen.Runner{},
+		ClaudeConfigDir: claudeConfigDir,
 		Harnesses: func(root string) map[string]harness.Adapter {
 			return map[string]harness.Adapter{
-				"claude": claude.New(root),
+				"claude": claude.New(root, claudeConfigDir),
 				"codex":  codex.New(root, userHomeDir),
 			}
 		},

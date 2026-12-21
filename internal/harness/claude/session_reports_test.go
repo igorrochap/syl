@@ -12,7 +12,7 @@ import (
 func TestReadFinishedSubagentReportsExcludesReportsAlreadyDelivered(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "resumed-review"
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	mainPath, err := reader.Find(root, sessionID)
 	if err != nil {
 		t.Fatalf("find parent transcript: %v", err)
@@ -49,7 +49,7 @@ func TestReadFinishedSubagentReportsExcludesReportsAlreadyDelivered(t *testing.T
 func TestReadFinishedSubagentReportsExcludesToolResultsBeforeUsingTextBudget(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "tool-result-review"
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	mainPath, err := reader.Find(root, sessionID)
 	if err != nil {
 		t.Fatalf("find parent transcript: %v", err)
@@ -89,7 +89,7 @@ func TestReadFinishedSubagentReportsExcludesToolResultsBeforeUsingTextBudget(t *
 func TestReadFinishedSubagentReportsDoesNotTreatLaunchResultAsDelivery(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "async-launch-review"
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	mainPath, err := reader.Find(root, sessionID)
 	if err != nil {
 		t.Fatalf("find parent transcript: %v", err)
@@ -118,7 +118,7 @@ func TestReadFinishedSubagentReportsDoesNotTreatLaunchResultAsDelivery(t *testin
 func TestReadFinishedSubagentReportsTreatsTaskNotificationAsDelivery(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "task-notification-review"
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	mainPath, err := reader.Find(root, sessionID)
 	if err != nil {
 		t.Fatalf("find parent transcript: %v", err)

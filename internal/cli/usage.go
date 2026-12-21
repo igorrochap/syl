@@ -65,7 +65,7 @@ func (a *App) recomputeUsage(ctx context.Context, stderr io.Writer, runDir strin
 			Model:   projectConfig.Roles.Review.Model,
 		}
 	}
-	return usage.RecomputeArtifact(runDir, a.workRoot, "", roles)
+	return usage.RecomputeArtifact(runDir, a.workRoot, "", a.deps.ClaudeConfigDir, roles)
 }
 
 func resolveUsageRun(originRoot string, args []string) (string, error) {

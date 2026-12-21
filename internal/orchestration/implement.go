@@ -77,6 +77,7 @@ const (
 )
 
 type ImplementOptions struct {
+	ClaudeConfigDir      string
 	OriginRoot           string
 	WorkRoot             string
 	OpenRun              func(RunSpec) (RunRecorder, error)
@@ -222,6 +223,7 @@ func executeImplementRun(ctx context.Context, options ImplementOptions, run impl
 		return executePublicationRecovery(ctx, options, run)
 	}
 	iterations, final, nits, gateVerification, err := runImplementIterations(ctx, implementIterationsParams{
+		claudeConfigDir:      options.ClaudeConfigDir,
 		git:                  run.setup.git,
 		workRoot:             options.WorkRoot,
 		implementer:          options.Implementer,
@@ -760,6 +762,7 @@ func prepareProvisionedImplement(
 }
 
 type implementIterationsParams struct {
+	claudeConfigDir        string
 	git                    GitRunner
 	workRoot               string
 	implementer            harness.Adapter
@@ -1318,13 +1321,14 @@ func runImplementReview(ctx context.Context, params implementIterationsParams, r
 	}
 	reviewResult.Verdict = verifyVerdictLocations(params.workRoot, reviewResult.Verdict)
 	recordReviewUsage(reviewUsageParams{
-		recorder:  params.recorder,
-		iteration: reviewParams.iteration,
-		role:      params.projectConfig.Roles.Review,
-		execution: reviewResult,
-		workRoot:  params.workRoot,
-		startedAt: reviewStartedAt,
-		endedAt:   reviewEndedAt,
+		claudeConfigDir: params.claudeConfigDir,
+		recorder:        params.recorder,
+		iteration:       reviewParams.iteration,
+		role:            params.projectConfig.Roles.Review,
+		execution:       reviewResult,
+		workRoot:        params.workRoot,
+		startedAt:       reviewStartedAt,
+		endedAt:         reviewEndedAt,
 	})
 	if err := params.recorder.RecordReviewOutput(reviewParams.iteration, reviewResult); err != nil {
 		return ReviewExecution{}, err
@@ -1391,13 +1395,14 @@ func recordImplementReviewFailure(
 		execution = unparseable.Execution
 	}
 	recordReviewUsage(reviewUsageParams{
-		recorder:  params.recorder,
-		iteration: reviewParams.iteration,
-		role:      params.projectConfig.Roles.Review,
-		execution: execution,
-		workRoot:  params.workRoot,
-		startedAt: startedAt,
-		endedAt:   endedAt,
+		claudeConfigDir: params.claudeConfigDir,
+		recorder:        params.recorder,
+		iteration:       reviewParams.iteration,
+		role:            params.projectConfig.Roles.Review,
+		execution:       execution,
+		workRoot:        params.workRoot,
+		startedAt:       startedAt,
+		endedAt:         endedAt,
 	})
 	if err := recordFailedReviewTurn(params.recorder, reviewParams.iteration, execution, failure); err != nil {
 		failure = fmt.Errorf("%w; save partial review artifacts: %v", failure, err)
@@ -1657,7 +1662,7 @@ func implementUsage(
 		SessionIDs: execution.SessionIDs,
 		StartedAt:  startedAt,
 		EndedAt:    endedAt,
-	}, params.workRoot, "")
+	}, params.workRoot, "", params.claudeConfigDir)
 }
 
 func recordSuccessfulImplementTurn(

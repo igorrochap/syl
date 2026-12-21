@@ -21,6 +21,7 @@ import (
 	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/harness/claude/transcript"
 	"github.com/igorrochap/syl/internal/orchestration"
+	"github.com/igorrochap/syl/internal/testutil"
 	"github.com/igorrochap/syl/internal/verdict"
 )
 
@@ -34,7 +35,7 @@ func TestClaudeAttachInvokesInteractivePrompt(t *testing.T) {
 			if err := os.WriteFile(command, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			adapter := New(root)
+			adapter := New(root, "")
 			adapter.command = command
 
 			err := adapter.Attach(context.Background(), harness.Request{
@@ -94,7 +95,7 @@ func TestClaudeAttachSessionInvokesResumeWithoutRequestSettings(t *testing.T) {
 				if err := os.WriteFile(command, []byte(script), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				adapter := New(root)
+				adapter := New(root, "")
 				adapter.command = command
 
 				err := adapter.AttachSession(context.Background(), "session-1", harness.Request{
@@ -117,7 +118,7 @@ func TestClaudeAttachSessionInvokesResumeWithoutRequestSettings(t *testing.T) {
 }
 
 func TestClaudeAttachSessionRejectsBlankSessionID(t *testing.T) {
-	adapter := New(t.TempDir())
+	adapter := New(t.TempDir(), "")
 	for _, sessionID := range []string{"", " \t\n"} {
 		t.Run(strconv.Quote(sessionID), func(t *testing.T) {
 			err := adapter.AttachSession(context.Background(), sessionID, harness.Request{})
@@ -132,7 +133,7 @@ func TestClaudeAttachSessionUsesProjectRootAndReportsExitFailure(t *testing.T) {
 	root := t.TempDir()
 	workingDirectoryPath := filepath.Join(root, "working-directory")
 	command := writeClaudeTestDouble(t, fmt.Sprintf("pwd > %q\nexit 7\n", workingDirectoryPath))
-	adapter := New(root)
+	adapter := New(root, "")
 	adapter.command = command
 
 	err := adapter.AttachSession(context.Background(), "session-1", harness.Request{})
@@ -148,7 +149,7 @@ func TestClaudeAttachSessionUsesProjectRootAndReportsExitFailure(t *testing.T) {
 func TestClaudeAttachSessionIgnoresChildSessionGuard(t *testing.T) {
 	root := t.TempDir()
 	command := writeClaudeTestDouble(t, "exit 0\n")
-	adapter := New(root)
+	adapter := New(root, "")
 	adapter.command = command
 	t.Setenv("CLAUDE_CODE_CHILD_SESSION", "child")
 
@@ -274,7 +275,7 @@ while :; do sleep 0.05; done
 `, argsPath, transcriptDir, transcriptDir, stoppedPath))
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", filepath.Dir(command)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	adapter := New(root)
+	adapter := New(root, "")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -541,8 +542,10 @@ func containsHarnessEvent(events []harness.Event, eventType harness.EventType) b
 func TestPTYResumeContinuesSameSessionTranscript(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
 	argsPath := filepath.Join(t.TempDir(), "args")
-	transcriptDir := claudeTranscriptDir(t, home, root)
+	transcriptDir := filepath.Join(configDir, "projects", testutil.ClaudeProjectSlug(root))
 	command := writeClaudeTestDouble(t, fmt.Sprintf(`
 printf '%%s\n' '---' "$@" >> %q
 mode=run
@@ -568,6 +571,7 @@ printf '\033]9;Claude is waiting for your input\007'
 while :; do sleep 0.05; done
 `, argsPath, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
+	adapter.configDir = configDir
 	request := harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
 	}
@@ -597,11 +601,9 @@ while :; do sleep 0.05; done
 		t.Fatalf("resumed assistant text = %q, want only the resumed turn", resumedText)
 	}
 
-	path, err := transcript.New(home).Find(root, sessionID)
-	if err != nil {
-		t.Fatalf("find transcript: %v", err)
-	}
-	entries, err := transcript.New(home).Read(path)
+	path := filepath.Join(transcriptDir, sessionID+".jsonl")
+	reader := transcript.New(home, configDir)
+	entries, err := reader.Read(path)
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}
@@ -739,11 +741,11 @@ while :; do sleep 0.05; done
 				!strings.HasSuffix(string(contents), "Use SQLite.\n") {
 				t.Fatalf("Claude invocations = %q, want answer on the original session", contents)
 			}
-			path, err := transcript.New(home).Find(root, review.SessionIDs[0])
+			path, err := transcript.New(home, "").Find(root, review.SessionIDs[0])
 			if err != nil {
 				t.Fatalf("find transcript: %v", err)
 			}
-			entries, err := transcript.New(home).Read(path)
+			entries, err := transcript.New(home, "").Read(path)
 			if err != nil {
 				t.Fatalf("read transcript: %v", err)
 			}
@@ -809,7 +811,7 @@ func TestSessionTranscriptPathReturnsClaudeTranscriptPath(t *testing.T) {
 	homeDir := t.TempDir()
 	adapter := &PTYAdapter{projectRoot: projectRoot, homeDir: homeDir}
 
-	transcriptPath, err := transcript.New(homeDir).Find(projectRoot, "session-1")
+	transcriptPath, err := transcript.New(homeDir, "").Find(projectRoot, "session-1")
 	if err != nil {
 		t.Fatalf("find Claude transcript path: %v", err)
 	}
@@ -973,7 +975,7 @@ while :; do sleep 0.05; done
 func TestPTYRunNoProgressLimitReportsUnansweredAPIRequest(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "unanswered-api-request"
-	transcriptPath, err := transcript.New(home).Find(root, sessionID)
+	transcriptPath, err := transcript.New(home, "").Find(root, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1015,7 +1017,7 @@ func TestPTYRunNoProgressLimitReportsUnansweredAPIRequest(t *testing.T) {
 func TestPTYResumeNoProgressIncludesFinishedReportsNotPreviouslyDelivered(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "review-awaiting-verdict"
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	transcriptPath, err := reader.Find(root, sessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -1146,7 +1148,7 @@ while :; do cat %q; sleep 0.02; done
 
 func writeAPIRequestTranscript(t *testing.T, root, home, sessionID string) string {
 	t.Helper()
-	transcriptPath, err := transcript.New(home).Find(root, sessionID)
+	transcriptPath, err := transcript.New(home, "").Find(root, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1282,7 +1284,7 @@ func TestHeldRequestCaptureCoversMoreThanTwoMinutes(t *testing.T) {
 func TestPTYNoProgressLimitIncludesFinishedSubagentReports(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "stalled-with-finished-subagent"
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	transcriptPath, err := reader.Find(root, sessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -1602,7 +1604,7 @@ while :; do :; done
 
 func TestPTYRunRefusesClaudeChildSession(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_CHILD_SESSION", "child")
-	adapter := New(t.TempDir())
+	adapter := New(t.TempDir(), "")
 
 	_, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
@@ -1617,6 +1619,7 @@ func newPTYTestAdapter(command, projectRoot, home string) *PTYAdapter {
 		command:         command,
 		projectRoot:     projectRoot,
 		homeDir:         home,
+		configDir:       "",
 		pollInterval:    10 * time.Millisecond,
 		noProgressLimit: 2 * time.Second,
 		terminateWait:   200 * time.Millisecond,
@@ -1625,7 +1628,7 @@ func newPTYTestAdapter(command, projectRoot, home string) *PTYAdapter {
 
 func claudeTranscriptDir(t *testing.T, home, projectRoot string) string {
 	t.Helper()
-	path, err := transcript.New(home).Find(projectRoot, "session")
+	path, err := transcript.New(home, "").Find(projectRoot, "session")
 	if err != nil {
 		t.Fatalf("find transcript: %v", err)
 	}
@@ -1798,7 +1801,7 @@ func TestPTYNoProgressLimitReportsTranscriptDerivedSessionState(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "review-session"
 	requestAt := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
-	transcriptPath, err := transcript.New(home).Find(root, sessionID)
+	transcriptPath, err := transcript.New(home, "").Find(root, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1879,7 +1882,7 @@ func TestPTYRunDetectsStalledSessionsFromTranscriptAndSubagentState(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			root, home := t.TempDir(), t.TempDir()
 			const sessionID = "stalled-review-session"
-			transcriptPath, err := transcript.New(home).Find(root, sessionID)
+			transcriptPath, err := transcript.New(home, "").Find(root, sessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1965,7 +1968,7 @@ func TestPTYRunDetectsStalledSessionsFromTranscriptAndSubagentState(t *testing.T
 func TestPTYResumeDoesNotStallOnTaskNotificationFromEarlierTurn(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "resumed-review-session"
-	transcriptPath, err := transcript.New(home).Find(root, sessionID)
+	transcriptPath, err := transcript.New(home, "").Find(root, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2017,7 +2020,7 @@ func TestTranscriptMonitorRestartsStallWindowOnMainTranscriptEntry(t *testing.T)
 		FinishedSubagentCount:     1,
 	}
 	monitor := transcriptMonitor{
-		reader:      transcript.New(t.TempDir()),
+		reader:      transcript.New(t.TempDir(), ""),
 		projectRoot: t.TempDir(),
 		sessionID:   "review-session",
 		readState: func() (SessionState, error) {
@@ -2061,7 +2064,7 @@ func TestTranscriptMonitorStallWindowIgnoresTerminalActivity(t *testing.T) {
 		FinishedSubagentCount:     1,
 	}
 	monitor := transcriptMonitor{
-		reader:          transcript.New(home),
+		reader:          transcript.New(home, ""),
 		path:            filepath.Join(root, "missing.jsonl"),
 		projectRoot:     root,
 		sessionID:       "review-session",
@@ -2098,7 +2101,7 @@ func TestTranscriptMonitorDefersSessionStateReadErrorsToNoProgressLimit(t *testi
 	readErr := errors.New("session state read failed")
 	root := t.TempDir()
 	monitor := transcriptMonitor{
-		reader:      transcript.New(t.TempDir()),
+		reader:      transcript.New(t.TempDir(), ""),
 		path:        filepath.Join(root, "session.jsonl"),
 		projectRoot: root,
 		sessionID:   "review-session",
@@ -2124,7 +2127,7 @@ func TestTranscriptMonitorDefersSessionStateReadErrorsToNoProgressLimit(t *testi
 }
 
 func TestPTYSessionLimitDefaults(t *testing.T) {
-	_, stallWindow, noProgressLimit := New(t.TempDir()).sessionTiming()
+	_, stallWindow, noProgressLimit := New(t.TempDir(), "").sessionTiming()
 	if stallWindow != 3*time.Minute {
 		t.Fatalf("stall window = %s, want 3m0s", stallWindow)
 	}
@@ -2136,7 +2139,7 @@ func TestPTYSessionLimitDefaults(t *testing.T) {
 func TestTranscriptMonitorAddsTolerantSummaryToTranscriptReadErrors(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "malformed-session"
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	path, err := reader.Find(root, sessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -2147,7 +2150,7 @@ func TestTranscriptMonitorAddsTolerantSummaryToTranscriptReadErrors(t *testing.T
 	if err := os.WriteFile(path, []byte("malformed JSON\n{\"type\":\"last-valid-entry\",\"timestamp\":\"2026-11-03T10:00:00Z\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	adapter := New(root)
+	adapter := New(root, "")
 	adapter.homeDir = home
 	checks := []struct {
 		name  string

@@ -58,6 +58,7 @@ const (
 )
 
 type ReviewOptions struct {
+	ClaudeConfigDir      string
 	OriginRoot           string
 	WorkRoot             string
 	OpenRun              func(RunSpec) (RunRecorder, error)
@@ -272,14 +273,15 @@ func runStandaloneReview(ctx context.Context, options ReviewOptions, preparation
 }
 
 type reviewUsageParams struct {
-	recorder   RunRecorder
-	iteration  int
-	role       config.RoleConfig
-	execution  ReviewExecution
-	workRoot   string
-	startedAt  time.Time
-	endedAt    time.Time
-	transcript bool
+	claudeConfigDir string
+	recorder        RunRecorder
+	iteration       int
+	role            config.RoleConfig
+	execution       ReviewExecution
+	workRoot        string
+	startedAt       time.Time
+	endedAt         time.Time
+	transcript      bool
 }
 
 func recordStandaloneReviewUsage(
@@ -290,14 +292,15 @@ func recordStandaloneReviewUsage(
 	endedAt time.Time,
 ) {
 	recordReviewUsage(reviewUsageParams{
-		recorder:   recorder,
-		iteration:  0,
-		role:       options.ProjectConfig.Roles.Review,
-		execution:  execution,
-		workRoot:   options.WorkRoot,
-		startedAt:  startedAt,
-		endedAt:    endedAt,
-		transcript: options.TranscriptUsage,
+		recorder:        recorder,
+		iteration:       0,
+		role:            options.ProjectConfig.Roles.Review,
+		execution:       execution,
+		workRoot:        options.WorkRoot,
+		startedAt:       startedAt,
+		endedAt:         endedAt,
+		transcript:      options.TranscriptUsage,
+		claudeConfigDir: options.ClaudeConfigDir,
 	})
 }
 
@@ -314,11 +317,11 @@ func recordReviewUsage(params reviewUsageParams) {
 	if params.transcript {
 		recordRoleUsage(
 			params.recorder,
-			usage.CollectTranscriptInvocation(invocation, params.workRoot, ""),
+			usage.CollectTranscriptInvocation(invocation, params.workRoot, "", params.claudeConfigDir),
 		)
 		return
 	}
-	recordRoleUsage(params.recorder, usage.CollectInvocation(invocation, params.workRoot, ""))
+	recordRoleUsage(params.recorder, usage.CollectInvocation(invocation, params.workRoot, "", params.claudeConfigDir))
 }
 
 func prepareReview(ctx context.Context, originRoot, ticketRef string, git GitRunner) (reviewPreparation, error) {

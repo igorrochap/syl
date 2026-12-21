@@ -165,11 +165,11 @@ type Invocation struct {
 // CollectInvocation makes a non-failing usage result for one role invocation.
 // Claude transcript and Codex rollout failures become untracked entries; they
 // are never returned as errors to the implement loop.
-func CollectInvocation(invocation Invocation, projectRoot, homeDir string) Entry {
+func CollectInvocation(invocation Invocation, projectRoot, homeDir, claudeConfigDir string) Entry {
 	entry := newInvocationEntry(invocation)
 	switch invocation.Harness {
 	case "claude":
-		metrics, err := CollectClaude(projectRoot, homeDir, invocation.SessionIDs, invocation.StartedAt, invocation.EndedAt)
+		metrics, err := CollectClaude(projectRoot, homeDir, invocation.SessionIDs, invocation.StartedAt, invocation.EndedAt, claudeConfigDir)
 		if err != nil {
 			entry.Reason = shortReason(err)
 			return entry
@@ -195,7 +195,7 @@ func CollectInvocation(invocation Invocation, projectRoot, homeDir string) Entry
 // CollectTranscriptInvocation records a Claude invocation from the complete
 // session transcript. PTY runs use this path because syl chooses the session ID
 // before starting Claude and the transcript is the transport's source of truth.
-func CollectTranscriptInvocation(invocation Invocation, projectRoot, homeDir string) Entry {
+func CollectTranscriptInvocation(invocation Invocation, projectRoot, homeDir, claudeConfigDir string) Entry {
 	entry := newInvocationEntry(invocation)
 	if invocation.Harness != "claude" {
 		entry.Reason = fmt.Sprintf(
@@ -204,7 +204,7 @@ func CollectTranscriptInvocation(invocation Invocation, projectRoot, homeDir str
 		)
 		return entry
 	}
-	metrics, err := CollectClaudeAll(projectRoot, homeDir, invocation.SessionIDs)
+	metrics, err := CollectClaudeAll(projectRoot, homeDir, invocation.SessionIDs, claudeConfigDir)
 	if err != nil {
 		entry.Reason = shortReason(err)
 		return entry
@@ -469,7 +469,7 @@ func parseCodexTokenUsage(fields *codexTokenUsage) (Metrics, error) {
 // CollectClaude reads the parent session transcripts and all direct sub-agent
 // transcripts for the supplied sessions, selecting records in the invocation
 // window and retaining only the last usage snapshot for each message ID.
-func CollectClaude(projectRoot, homeDir string, sessionIDs []string, start, end time.Time) (Metrics, error) {
+func CollectClaude(projectRoot, homeDir string, sessionIDs []string, start, end time.Time, claudeConfigDir string) (Metrics, error) {
 	if len(sessionIDs) == 0 {
 		return Metrics{}, errors.New("Claude invocation did not produce a session id")
 	}
@@ -479,48 +479,33 @@ func CollectClaude(projectRoot, homeDir string, sessionIDs []string, start, end 
 	if start.After(end) {
 		return Metrics{}, errors.New("Claude invocation has an invalid usage time window")
 	}
-	return collectClaude(projectRoot, homeDir, sessionIDs, start, end)
+	return collectClaude(projectRoot, homeDir, claudeConfigDir, sessionIDs, start, end)
 }
 
 // CollectClaudeAll reads all usage records from the supplied Claude sessions.
 // It is used by the read-only usage fallback for runs that predate recorded
 // invocation windows.
-func CollectClaudeAll(projectRoot, homeDir string, sessionIDs []string) (Metrics, error) {
+func CollectClaudeAll(projectRoot, homeDir string, sessionIDs []string, claudeConfigDir string) (Metrics, error) {
 	if len(sessionIDs) == 0 {
 		return Metrics{}, errors.New("Claude invocation did not produce a session id")
 	}
-	return collectClaude(projectRoot, homeDir, sessionIDs, time.Time{}, time.Time{})
+	return collectClaude(projectRoot, homeDir, claudeConfigDir, sessionIDs, time.Time{}, time.Time{})
 }
 
-func collectClaude(projectRoot, homeDir string, sessionIDs []string, start, end time.Time) (Metrics, error) {
-	reader := claudetranscript.New(homeDir)
+func firstConfigDir(configDirs []string) string {
+	if len(configDirs) == 0 {
+		return ""
+	}
+	return configDirs[0]
+}
+
+func collectClaude(projectRoot, homeDir, claudeConfigDir string, sessionIDs []string, start, end time.Time) (Metrics, error) {
+	reader := claudetranscript.New(homeDir, claudeConfigDir)
 	snapshots := make(map[string]transcriptUsage)
 	seenSessions := make(map[string]struct{})
 	for _, rawSessionID := range sessionIDs {
-		sessionID := strings.TrimSpace(rawSessionID)
-		if sessionID == "" {
-			continue
-		}
-		if _, seen := seenSessions[sessionID]; seen {
-			continue
-		}
-		seenSessions[sessionID] = struct{}{}
-
-		transcriptPath, err := reader.Find(projectRoot, sessionID)
-		if err != nil {
+		if err := collectClaudeSession(reader, projectRoot, rawSessionID, start, end, seenSessions, snapshots); err != nil {
 			return Metrics{}, err
-		}
-		if err := collectTranscriptFile(reader, transcriptPath, start, end, snapshots); err != nil {
-			return Metrics{}, err
-		}
-		subagentPaths, err := reader.FindSubagents(projectRoot, sessionID)
-		if err != nil {
-			return Metrics{}, err
-		}
-		for _, subagentPath := range subagentPaths {
-			if err := collectTranscriptFile(reader, subagentPath, start, end, snapshots); err != nil {
-				return Metrics{}, err
-			}
 		}
 	}
 	if len(snapshots) == 0 {
@@ -539,6 +524,40 @@ func collectClaude(projectRoot, homeDir string, sessionIDs []string, start, end 
 		0.1*float64(metrics.CacheReadTokens) +
 		float64(metrics.OutputTokens)
 	return metrics, nil
+}
+
+func collectClaudeSession(
+	reader claudetranscript.Reader,
+	projectRoot, rawSessionID string,
+	start, end time.Time,
+	seenSessions map[string]struct{},
+	snapshots map[string]transcriptUsage,
+) error {
+	sessionID := strings.TrimSpace(rawSessionID)
+	if sessionID == "" {
+		return nil
+	}
+	if _, seen := seenSessions[sessionID]; seen {
+		return nil
+	}
+	seenSessions[sessionID] = struct{}{}
+	transcriptPath, err := reader.Find(projectRoot, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := collectTranscriptFile(reader, transcriptPath, start, end, snapshots); err != nil {
+		return err
+	}
+	subagentPaths, err := reader.FindSubagents(projectRoot, sessionID)
+	if err != nil {
+		return err
+	}
+	for _, subagentPath := range subagentPaths {
+		if err := collectTranscriptFile(reader, subagentPath, start, end, snapshots); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type transcriptUsage struct {

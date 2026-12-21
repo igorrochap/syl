@@ -5,7 +5,22 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
+
+// ClaudeProjectSlug returns Claude Code's projects directory name for a path.
+func ClaudeProjectSlug(path string) string {
+	absolute, err := filepath.Abs(path)
+	if err == nil {
+		path = absolute
+	}
+	return strings.Map(func(char rune) rune {
+		if char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' {
+			return char
+		}
+		return '-'
+	}, path)
+}
 
 // SnapshotFiles reads every file below root and keys the contents by relative path.
 func SnapshotFiles(root string) (map[string][]byte, error) {

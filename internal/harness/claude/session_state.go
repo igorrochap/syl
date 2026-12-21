@@ -72,7 +72,7 @@ func (a *PTYAdapter) readSessionState(sessionID string, firstCurrentEntry int) (
 	if firstCurrentEntry < 0 {
 		firstCurrentEntry = 0
 	}
-	reader := transcript.New(a.homeDir)
+	reader := transcript.New(a.homeDir, a.configDir)
 	path, err := reader.Find(a.projectRoot, sessionID)
 	if err != nil {
 		return SessionState{}, fmt.Errorf("find Claude transcript for session state: %w", err)

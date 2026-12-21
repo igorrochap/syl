@@ -739,7 +739,7 @@ func implementInputTokensByIteration(t *testing.T, recorder *memoryRunRecorder) 
 
 func appendClaudeUsage(t *testing.T, home, workRoot, sessionID string, inputTokens int) {
 	t.Helper()
-	path, err := claudetranscript.New(home).Find(workRoot, sessionID)
+	path, err := claudetranscript.New(home, "").Find(workRoot, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}

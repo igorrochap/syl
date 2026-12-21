@@ -15,7 +15,7 @@ import (
 func TestReadSessionStateSummarizesTranscriptAndSkipsMalformedEntries(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	const sessionID = "review-session"
-	reader := transcript.New(home)
+	reader := transcript.New(home, "")
 	path, err := reader.Find(root, sessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ not valid JSON
 		}
 	}
 
-	adapter := New(root)
+	adapter := New(root, "")
 	adapter.homeDir = home
 	state, err := adapter.ReadSessionState(sessionID)
 	if err != nil {
