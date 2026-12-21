@@ -219,6 +219,150 @@ func TestReadPublicationEvidenceDistinguishesMissingFileFromReadFailure(t *testi
 	})
 }
 
+func TestReadPublicationEvidenceNotesReferencedLocalOnlyFiles(t *testing.T) {
+	tests := []struct {
+		name, contents, want string
+		files                []string
+		symlinks             []string
+	}{
+		{
+			name:     "lists AC1 prose references in sorted order",
+			contents: "# Evidence\n\nSee ac1.log, ac3.log, and dry-run.log.\n",
+			files:    []string{"ac1.log", "ac3.log", "dry-run.log", "unused.log"},
+			want: "Local-only supporting files (in the Run record, not attached to this PR): " +
+				"`ac1.log`, `ac3.log`, `dry-run.log`.",
+		},
+		{
+			name: "ignores substring matches, unreferenced files, evidence, and attached images",
+			contents: "# Evidence\n\nSee dry-run.log and ac1.log; alias.log. " +
+				"![screen](screens/screen.png) PR-worthy\n",
+			files:    []string{"dry-run.log", "ac1.log", "run.log", "1.log", "unused.log", "screens/screen.png"},
+			symlinks: []string{"dry-run.log"},
+			want:     "Local-only supporting files (in the Run record, not attached to this PR): `ac1.log`, `dry-run.log`.",
+		},
+		{
+			name:     "matches subdirectory paths and a basename inside a longer path",
+			contents: "# Evidence\n\nsub/path.log, basename-only.log, and logs/ac1.log\n",
+			files:    []string{"ac1.log", "sub/path.log", "other/basename-only.log"},
+			want:     "Local-only supporting files (in the Run record, not attached to this PR): `ac1.log`, `other/basename-only.log`, `sub/path.log`.",
+		},
+		{
+			name:     "lists link target reference",
+			contents: "# Evidence\n\n[cleanup output](init-cleanup.log)\n",
+			files:    []string{"init-cleanup.log"},
+			want:     "Local-only supporting files (in the Run record, not attached to this PR): `init-cleanup.log`.",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			if err := os.WriteFile(filepath.Join(directory, "evidence.md"), []byte(test.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range test.files {
+				path := filepath.Join(directory, filepath.FromSlash(file))
+				if strings.HasSuffix(file, ".png") {
+					writeEvidenceImage(t, path)
+					continue
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("support"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, link := range test.symlinks {
+				if err := os.Symlink(filepath.Join(directory, link), filepath.Join(directory, "alias.log")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			evidence, err := readPublicationEvidence(directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(evidence.summary, "\n")
+			if lines[len(lines)-1] != test.want {
+				t.Fatalf("last summary line = %q, want %q", lines[len(lines)-1], test.want)
+			}
+		})
+	}
+}
+
+func TestReadPublicationEvidenceKeepsSummaryWhenWalkFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read directories regardless of permission bits")
+	}
+	directory := t.TempDir()
+	contents := "# Evidence\n\nSee output.log.\n"
+	for name, data := range map[string]string{"evidence.md": contents, "output.log": "support"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// WalkDir visits output.log before the unreadable directory.
+	unreadable := filepath.Join(directory, "unreadable")
+	if err := os.Mkdir(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(unreadable, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	evidence, err := readPublicationEvidence(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := summarizeEvidenceText(contents); evidence.summary != want {
+		t.Fatalf("summary = %q, want %q", evidence.summary, want)
+	}
+}
+
+func TestReadPublicationEvidenceAddsNoNoteWithoutReferencedFiles(t *testing.T) {
+	directory := t.TempDir()
+	contents := "# Evidence\n\nNothing to attach.\n![screen](screens/screen.png) PR-worthy\n"
+	if err := os.WriteFile(filepath.Join(directory, "evidence.md"), []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeEvidenceImage(t, filepath.Join(directory, "screens", "screen.png"))
+	if err := os.WriteFile(filepath.Join(directory, "unreferenced.log"), []byte("support"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := readPublicationEvidence(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(evidence.summary, "Local-only supporting files") {
+		t.Fatalf("summary = %q, want no local-only note", evidence.summary)
+	}
+}
+
+func TestReadPublicationEvidenceKeepsSummaryTextWhenFilesExist(t *testing.T) {
+	contents := "# Evidence\n\nSee support.log.\n"
+	withoutFiles := t.TempDir()
+	withFiles := t.TempDir()
+	for _, directory := range []string{withoutFiles, withFiles} {
+		if err := os.WriteFile(filepath.Join(directory, "evidence.md"), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(withFiles, "support.log"), []byte("support"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	without, err := readPublicationEvidence(withoutFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := readPublicationEvidence(withFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(with.summary, without.summary+"\nLocal-only supporting files") {
+		t.Fatalf("summary with files = %q, without files = %q", with.summary, without.summary)
+	}
+}
+
 func TestReadPublicationEvidenceSelectsOnlyPRWorthyLocalImages(t *testing.T) {
 	directory := t.TempDir()
 	contents := "# Evidence\n\n" +
