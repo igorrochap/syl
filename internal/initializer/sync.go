@@ -109,9 +109,10 @@ type syncSkill struct {
 }
 
 type syncReport struct {
-	skills []syncSkill
-	extra  []string
-	lock   skillsLock
+	skills     []syncSkill
+	extra      []string
+	lock       skillsLock
+	lockExists bool
 }
 
 type syncReportCounts struct {
@@ -189,12 +190,26 @@ func filterSyncReport(report *syncReport, names []string) error {
 }
 
 func applySync(projectRoot string, options SyncOptions, renderer *ui.Renderer, report *syncReport) error {
+	_, lockExists, err := readSkillsLock(projectRoot)
+	if err != nil {
+		return err
+	}
+	report.lockExists = lockExists
 	changed, err := applySyncDecisions(projectRoot, options, renderer, report)
 	if err != nil {
 		return err
 	}
 	if err := reconcileSyncLock(projectRoot, report); err != nil {
 		return err
+	}
+	moved, err := removeLegacySkillRecords(projectRoot)
+	if err != nil {
+		return err
+	}
+	if moved {
+		if err := renderer.Text(legacySkillsLockMovedMessage); err != nil {
+			return err
+		}
 	}
 	if !changed && allSkillsUnchanged(*report) {
 		if err := renderer.Text("Skills are up to date."); err != nil {
@@ -352,11 +367,15 @@ func applySkillUpdate(projectRoot string, renderer *ui.Renderer, report *syncRep
 	skill.present = true
 	skill.status = syncUnchanged
 	report.lock.Skills[skill.manifest.Name] = skill.vendored.Hash
-	return writeSkillsLock(projectRoot, report.lock)
+	if err := writeSkillsLock(projectRoot, report.lock); err != nil {
+		return err
+	}
+	report.lockExists = true
+	return nil
 }
 
 func reconcileSyncLock(projectRoot string, report *syncReport) error {
-	lockDirty := false
+	lockDirty := !report.lockExists
 	for _, skill := range report.skills {
 		if syncLockNeedsVendoredHash(report.lock, skill) {
 			report.lock.Skills[skill.manifest.Name] = skill.vendored.Hash
@@ -370,7 +389,11 @@ func reconcileSyncLock(projectRoot string, report *syncReport) error {
 	if !lockDirty {
 		return nil
 	}
-	return writeSkillsLock(projectRoot, report.lock)
+	if err := writeSkillsLock(projectRoot, report.lock); err != nil {
+		return err
+	}
+	report.lockExists = true
+	return nil
 }
 
 func syncLockNeedsVendoredHash(lock skillsLock, skill syncSkill) bool {

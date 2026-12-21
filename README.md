@@ -196,8 +196,8 @@ Use `syl init --config <file>` to seed initialization from an existing
 flags override the seed; otherwise, seed values take precedence over built-in
 defaults. Settings outside the wizard are copied from the seed when present.
 
-`syl init` also writes `skills-lock.json`, recording the vendored content hash
-for each installed skill. Run `syl sync` to review drift against the current
+`syl init` also writes `.syl/skills-lock.json`, recording the vendored content
+hash for each installed skill. Run `syl sync` to review drift against the current
 vendored Skill set. `syl sync --dry-run` only prints the report; `syl sync --all`
 applies safe updates automatically and keeps locally modified skills without
 prompting. Add `--overwrite-local` to `syl sync --all` to replace those local
