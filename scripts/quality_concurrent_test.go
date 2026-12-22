@@ -22,6 +22,26 @@ func TestQualityRunsIndependentGatesConcurrentlyAndKeepsSummaryOrder(t *testing.
 	if code != 0 {
 		t.Fatalf("quality gate code = %d, output = %q; want success", code, output)
 	}
+	goTestArgs, err := os.ReadFile(filepath.Join(events, "go-test-args"))
+	if err != nil {
+		t.Fatalf("read go test arguments: %v; output = %q", err, output)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(goTestArgs)), "\n"); len(lines) != 1 {
+		t.Fatalf("go test invocations = %d, arguments = %q; want one invocation", len(lines), goTestArgs)
+	}
+	arguments := strings.Fields(strings.TrimSpace(strings.SplitN(string(goTestArgs), "\n", 2)[0]))
+	for _, argument := range []string{"-race", "-covermode=atomic", "-coverprofile="} {
+		found := false
+		for _, actual := range arguments {
+			if strings.HasPrefix(actual, argument) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("go test arguments = %q, want flag %q", goTestArgs, argument)
+		}
+	}
 	if !strings.HasPrefix(output, "QUALITY GATE\n") {
 		t.Fatalf("quality output = %q, want the summary header first", output)
 	}
@@ -40,6 +60,9 @@ func TestQualityRunsIndependentGatesConcurrentlyAndKeepsSummaryOrder(t *testing.
 		if _, err := os.Stat(filepath.Join(events, marker)); err != nil {
 			t.Fatalf("expected lint marker %q: %v; output = %q", marker, err, output)
 		}
+	}
+	if profiles, err := filepath.Glob(filepath.Join(events, "syl-coverage.*")); err != nil || len(profiles) != 0 {
+		t.Fatalf("coverage profiles after successful run = %v, error = %v; want none", profiles, err)
 	}
 	if _, err := os.Stat(filepath.Join(events, "lint-lock-overlap")); err == nil {
 		t.Fatalf("style and architecture contended for the golangci-lint lock; output = %q", output)
@@ -60,10 +83,44 @@ func TestQualityReportsFailingGateDetailsAndReturnsNonzero(t *testing.T) {
 	if !strings.Contains(output, "  tests         FAIL") {
 		t.Fatalf("quality gate output = %q, want a tests FAIL line", output)
 	}
+	if !strings.Contains(output, "  coverage      FAIL") {
+		t.Fatalf("quality gate output = %q, want a coverage FAIL line", output)
+	}
 	for _, expected := range []string{"synthetic test failure", "installer test report detail"} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("quality gate output = %q, want failure detail %q", output, expected)
 		}
+	}
+}
+
+func TestQualityInstallerFailureOnlyFailsTestsGate(t *testing.T) {
+	root, events := newQualityFixture(t)
+	writeQualityFixtureFile(t, root, "scripts/install_test.sh", "#!/usr/bin/env bash\necho 'synthetic installer failure'\nexit 1\n")
+	if err := os.Chmod(filepath.Join(root, "scripts/install_test.sh"), 0o755); err != nil {
+		t.Fatalf("make installer test executable: %v", err)
+	}
+
+	output, code := runQuality(t, root, events, false)
+	if code == 0 {
+		t.Fatalf("quality gate code = %d, output = %q; want installer failure", code, output)
+	}
+	if !strings.Contains(output, "  tests         FAIL") || !strings.Contains(output, "  coverage      PASS") {
+		t.Fatalf("quality output = %q, want only tests to fail", output)
+	}
+}
+
+func TestQualityTestsGateUsesRace(t *testing.T) {
+	root, events := newQualityFixture(t)
+	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"), "tests")
+	command.Dir = root
+	command.Env = qualityEnvironment(root, events, false, nil)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run tests gate: %v; output = %q", err, output)
+	}
+	args, err := os.ReadFile(filepath.Join(events, "go-test-args"))
+	if err != nil || !strings.Contains(" "+strings.TrimSpace(string(args))+" ", " -race ") {
+		t.Fatalf("tests gate go test arguments = %q, error = %v; want race", args, err)
 	}
 }
 
@@ -79,6 +136,63 @@ func TestQualityExplainsSequentialFallbackWhenTempDirectoryCannotBeCreated(t *te
 	}
 	if !strings.Contains(output, "Could not create the Gate result directory; running Gates sequentially.") {
 		t.Fatalf("quality gate output = %q, want a sequential fallback note", output)
+	}
+	goTestArgs, err := os.ReadFile(filepath.Join(events, "go-test-args"))
+	if err != nil || len(strings.Split(strings.TrimSpace(string(goTestArgs)), "\n")) != 2 {
+		t.Fatalf("fallback go test invocations = %q, error = %v; want independent tests and coverage runs", goTestArgs, err)
+	}
+	if profiles, err := filepath.Glob(filepath.Join(events, "syl-coverage.*")); err != nil || len(profiles) != 0 {
+		t.Fatalf("coverage profiles after fallback = %v, error = %v; want none", profiles, err)
+	}
+}
+
+func TestQualityFallsBackWhenCoverageProfileCannotBeCreated(t *testing.T) {
+	root, events := newQualityFixture(t)
+	output, code := runQualityWithEnv(t, root, events, false, map[string]string{"QUALITY_FAIL_COVERAGE_MKTEMP": "1"})
+	if code != 0 {
+		t.Fatalf("quality gate code = %d, output = %q; want fallback to pass", code, output)
+	}
+	if !strings.Contains(output, "Could not create the coverage profile; running tests separately from coverage.") {
+		t.Fatalf("quality output = %q, want profile creation fallback message", output)
+	}
+	goTestArgs, err := os.ReadFile(filepath.Join(events, "go-test-args"))
+	if err != nil || len(strings.Split(strings.TrimSpace(string(goTestArgs)), "\n")) != 2 {
+		t.Fatalf("fallback go test invocations = %q, error = %v; want tests then coverage", goTestArgs, err)
+	}
+	if !strings.Contains(output, "  tests         PASS") || !strings.Contains(output, "  coverage      PASS") {
+		t.Fatalf("quality output = %q, want tests and coverage to pass", output)
+	}
+}
+
+func TestQualityFallsBackWhenSharedTestOutputCannotBeCreated(t *testing.T) {
+	root, events := newQualityFixture(t)
+	output, code := runQualityWithEnv(t, root, events, false, map[string]string{"QUALITY_FAIL_TEST_OUTPUT_MKTEMP": "1"})
+	if code != 0 {
+		t.Fatalf("quality gate code = %d, output = %q; want fallback to pass", code, output)
+	}
+	if !strings.Contains(output, "Could not start the shared test run; running tests separately from coverage.") {
+		t.Fatalf("quality output = %q, want shared run fallback message", output)
+	}
+	goTestArgs, err := os.ReadFile(filepath.Join(events, "go-test-args"))
+	if err != nil || len(strings.Split(strings.TrimSpace(string(goTestArgs)), "\n")) != 2 {
+		t.Fatalf("fallback go test invocations = %q, error = %v; want tests then coverage", goTestArgs, err)
+	}
+	if !strings.Contains(output, "  tests         PASS") || !strings.Contains(output, "  coverage      PASS") {
+		t.Fatalf("quality output = %q, want tests and coverage to pass", output)
+	}
+}
+
+func TestQualityCoverageGateReportsTestOutputCreationFailure(t *testing.T) {
+	root, events := newQualityFixture(t)
+	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"), "coverage")
+	command.Dir = root
+	command.Env = qualityEnvironment(root, events, false, map[string]string{"QUALITY_FAIL_TEST_OUTPUT_MKTEMP": "always"})
+	output, err := command.CombinedOutput()
+	if err == nil {
+		t.Fatalf("coverage gate succeeded, output = %q; want test output creation failure", output)
+	}
+	if !strings.Contains(string(output), "Could not start the coverage test run.") || !strings.Contains(string(output), "  coverage      FAIL") {
+		t.Fatalf("coverage output = %q, want coverage startup failure", output)
 	}
 }
 
@@ -124,6 +238,83 @@ func TestQualityStopsConcurrentGatesOnTermination(t *testing.T) {
 		t.Fatalf("quality exit = %v, want status 143", err)
 	}
 	awaitQualityMarker(t, filepath.Join(events, "go-vet-exited"))
+}
+
+func TestQualityRemovesSharedCoverageProfileOnTermination(t *testing.T) {
+	root, events := newQualityFixture(t)
+	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"))
+	command.Dir = root
+	command.Env = qualityEnvironment(root, events, false, map[string]string{"QUALITY_STALL_TEST": "1"})
+	var output bytes.Buffer
+	command.Stdout = &output
+	command.Stderr = &output
+	if err := command.Start(); err != nil {
+		t.Fatalf("start quality script: %v", err)
+	}
+	finished := false
+	t.Cleanup(func() {
+		if !finished {
+			_ = command.Process.Signal(syscall.SIGTERM)
+			_ = command.Wait()
+		}
+	})
+	awaitQualityMarker(t, filepath.Join(events, "go-test-running"))
+	profiles, err := filepath.Glob(filepath.Join(events, "syl-coverage.*"))
+	if err != nil || len(profiles) != 1 {
+		t.Fatalf("coverage profiles during shared run = %v, error = %v; output = %q", profiles, err, output.String())
+	}
+	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM to quality script: %v", err)
+	}
+	err = command.Wait()
+	finished = true
+	var exitError *exec.ExitError
+	if !errors.As(err, &exitError) || exitError.ExitCode() != 143 {
+		t.Fatalf("quality exit = %v, want status 143; output = %q", err, output.String())
+	}
+	profiles, err = filepath.Glob(filepath.Join(events, "syl-coverage.*"))
+	if err != nil || len(profiles) != 0 {
+		t.Fatalf("coverage profiles after termination = %v, error = %v", profiles, err)
+	}
+}
+
+func TestQualityRemovesCoverageOnlyProfileOnInterrupt(t *testing.T) {
+	root, events := newQualityFixture(t)
+	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"), "coverage")
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Dir = root
+	command.Env = qualityEnvironment(root, events, false, map[string]string{"QUALITY_STALL_TEST": "1"})
+	var output bytes.Buffer
+	command.Stdout = &output
+	command.Stderr = &output
+	if err := command.Start(); err != nil {
+		t.Fatalf("start coverage gate: %v", err)
+	}
+	finished := false
+	t.Cleanup(func() {
+		if !finished {
+			_ = syscall.Kill(-command.Process.Pid, syscall.SIGINT)
+			_ = command.Wait()
+		}
+	})
+	awaitQualityMarker(t, filepath.Join(events, "go-test-running"))
+	profiles, err := filepath.Glob(filepath.Join(events, "syl-coverage.*"))
+	if err != nil || len(profiles) != 1 {
+		t.Fatalf("coverage profiles during coverage-only run = %v, error = %v", profiles, err)
+	}
+	if err := syscall.Kill(-command.Process.Pid, syscall.SIGINT); err != nil {
+		t.Fatalf("send SIGINT to coverage gate: %v", err)
+	}
+	err = command.Wait()
+	finished = true
+	var exitError *exec.ExitError
+	if !errors.As(err, &exitError) || exitError.ExitCode() != 130 {
+		t.Fatalf("coverage gate exit = %v, want status 130; output = %q", err, output.String())
+	}
+	profiles, err = filepath.Glob(filepath.Join(events, "syl-coverage.*"))
+	if err != nil || len(profiles) != 0 {
+		t.Fatalf("coverage profiles after interrupt = %v, error = %v", profiles, err)
+	}
 }
 
 func newQualityFixture(t *testing.T) (string, string) {
@@ -184,13 +375,21 @@ fi
     rm -f "$QUALITY_EVENTS/vet.running"
     ;;
   test)
+    printf '%s\n' "$*" >>"$QUALITY_EVENTS/go-test-args"
+    if [[ "${QUALITY_STALL_TEST:-0}" == "1" ]]; then
+      trap 'touch "$QUALITY_EVENTS/go-test-exited"' EXIT
+      trap 'touch "$QUALITY_EVENTS/go-test-exited"; exit 143' TERM
+      trap 'touch "$QUALITY_EVENTS/go-test-exited"; exit 130' INT
+      touch "$QUALITY_EVENTS/go-test-running"
+      sleep 30
+    fi
     if [[ -n "${GIT_INDEX_FILE:-}" ]]; then
       touch "$QUALITY_EVENTS/test-inherited-index"
     fi
     if [[ -e "$QUALITY_EVENTS/vet.running" ]]; then
       touch "$QUALITY_EVENTS/vet-reader-overlap"
     fi
-    if [[ "$2" == "-race" ]]; then
+    if [[ "$*" == *"-race"* ]]; then
       touch "$QUALITY_EVENTS/tests.running"
       sleep 0.12
       rm -f "$QUALITY_EVENTS/tests.running"
@@ -203,12 +402,12 @@ fi
         touch "$QUALITY_EVENTS/test-coverage-overlap"
       fi
       sleep 0.04
-      for argument in "$@"; do
-        case "$argument" in
-          -coverprofile=*) : >"${argument#*=}" ;;
-        esac
-      done
     fi
+    for argument in "$@"; do
+      case "$argument" in
+        -coverprofile=*) : >"${argument#*=}" ;;
+      esac
+    done
     ;;
 esac
 `)
@@ -239,6 +438,16 @@ rmdir "$QUALITY_EVENTS/lint.lock"
 	}
 	writeFakeCommand(t, bin, "mktemp", fmt.Sprintf(`if [[ "${QUALITY_FAIL_RESULT_MKTEMP:-0}" == "1" && "$*" == *syl-quality.* ]]; then
   echo "synthetic result directory failure" >&2
+  exit 1
+fi
+if [[ "${QUALITY_FAIL_COVERAGE_MKTEMP:-0}" == "1" && "$*" == *syl-coverage.* && ! -e "$QUALITY_EVENTS/coverage-mktemp-failed" ]]; then
+  touch "$QUALITY_EVENTS/coverage-mktemp-failed"
+  echo "synthetic coverage profile failure" >&2
+  exit 1
+fi
+if [[ "$*" == *syl-test-output.* && ( "${QUALITY_FAIL_TEST_OUTPUT_MKTEMP:-0}" == "always" || ( "${QUALITY_FAIL_TEST_OUTPUT_MKTEMP:-0}" == "1" && ! -e "$QUALITY_EVENTS/test-output-mktemp-failed" ) ) ]]; then
+  touch "$QUALITY_EVENTS/test-output-mktemp-failed"
+  echo "synthetic test output failure" >&2
   exit 1
 fi
 exec %q "$@"
@@ -333,11 +542,15 @@ func qualityEnvironment(root, events string, failTests bool, extraEnv map[string
 	}
 	values := map[string]string{
 		"QUALITY_EVENTS":                     events,
+		"TMPDIR":                             events,
 		"QUALITY_BASE_REF":                   "main",
 		"QUALITY_TEST_FAIL":                  qualityTestFailure,
 		"QUALITY_FAIL_RESULT_MKTEMP":         "0",
+		"QUALITY_FAIL_COVERAGE_MKTEMP":       "0",
+		"QUALITY_FAIL_TEST_OUTPUT_MKTEMP":    "0",
 		"QUALITY_SKIP_CONCURRENCY_HANDSHAKE": "0",
 		"QUALITY_STALL_VET":                  "0",
+		"QUALITY_STALL_TEST":                 "0",
 	}
 	for key, value := range extraEnv {
 		values[key] = value

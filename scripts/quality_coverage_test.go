@@ -91,6 +91,27 @@ func Added() int {
 	}
 }
 
+func TestCoverageRemovesProfileWhenTestSuiteFails(t *testing.T) {
+	root := newCoverageFixture(t)
+	writeCoverageFixtureFile(t, root, "failing_test.go", `package fixture
+
+import "testing"
+
+func TestFailure(t *testing.T) {
+	t.Fatal("synthetic test failure")
+}
+`)
+	commitCoverageFixture(t, root, "add failing test")
+
+	output, code := runCoverageGate(t, root, "main")
+	if code == 0 {
+		t.Fatalf("coverage gate code = %d, output = %q; want test failure", code, output)
+	}
+	if !strings.Contains(output, "Coverage test run failed:") || !strings.Contains(output, "synthetic test failure") {
+		t.Fatalf("coverage gate output = %q, want test failure details", output)
+	}
+}
+
 func TestCoverageExaminesUntrackedFilesWithoutStagingThem(t *testing.T) {
 	root := newCoverageFixture(t)
 
@@ -390,13 +411,24 @@ func commitCoverageFixture(t *testing.T, root, message string) {
 func runCoverageGate(t *testing.T, root, baseRef string) (string, int) {
 	t.Helper()
 
+	temporaryDirectory := t.TempDir()
 	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"), "coverage")
 	command.Dir = root
-	command.Env = append(os.Environ(), "QUALITY_BASE_REF="+baseRef)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "TMPDIR=") || strings.HasPrefix(entry, "QUALITY_BASE_REF=") {
+			continue
+		}
+		command.Env = append(command.Env, entry)
+	}
+	command.Env = append(command.Env, "QUALITY_BASE_REF="+baseRef, "TMPDIR="+temporaryDirectory)
 	var output bytes.Buffer
 	command.Stdout = &output
 	command.Stderr = &output
 	err := command.Run()
+	profiles, profileErr := filepath.Glob(filepath.Join(temporaryDirectory, "syl-coverage.*"))
+	if profileErr != nil || len(profiles) != 0 {
+		t.Fatalf("coverage profiles after gate = %v, error = %v", profiles, profileErr)
+	}
 	if err == nil {
 		return output.String(), 0
 	}
