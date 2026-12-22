@@ -24,6 +24,7 @@ The QUESTION: marker must begin at the start of its own line; the block format i
 Ambiguity should have been resolved during planning, and trivial choices should be decided without asking. After emitting the block, stop working.`
 
 	implementerEvidenceInstruction = `Before ending this implementer turn, use the vendored verify skill to exercise the change in the running software and save Evidence to %s. Do not commit Evidence; it stays with this Run.`
+	gateWaitInstruction            = `When the project has scripts/quality.sh, run it before ending this turn. Wait until the script exits; silence does not mean the script failed or stopped. Repair every reported failure and run the script again. You may end this turn with a QUESTION: block using the required format.`
 
 	implementPrompt = `/implement
 
@@ -32,6 +33,8 @@ Implement the ticket below in the current project. Use the vendored implement sk
 ` + questionProtocolInstruction + `
 
 ` + implementerEvidenceInstruction + `
+
+` + gateWaitInstruction + `
 
 Ticket: %s
 Title: %s
@@ -47,6 +50,8 @@ Fix every [blocking] finding; you cannot decline a [blocking] finding. Fix every
 
 ` + implementerEvidenceInstruction + `
 
+` + gateWaitInstruction + `
+
 Ticket: %s
 
 Blocking findings:
@@ -55,11 +60,13 @@ Blocking findings:
 Nits:
 %s`
 
-	gateAttemptImplementPrompt = `Continue implementing the ticket below to address the red Gate attempt. Use the vendored implement skill and leave the working tree with changes for review. Do not commit or push changes. No reviewer findings apply to this Gate attempt.
+	gateAttemptImplementPrompt = `Continue implementing the ticket below: repair every failed Gate and complete all unfinished work in the ticket. Use the vendored implement skill and leave the working tree with changes for review. Do not commit or push changes. No reviewer findings apply to this Gate attempt.
 
 ` + questionProtocolInstruction + `
 
 ` + implementerEvidenceInstruction + `
+
+` + gateWaitInstruction + `
 
 Ticket: %s
 Title: %s

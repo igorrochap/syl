@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/igorrochap/syl/internal/config"
+	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
 	"github.com/igorrochap/syl/internal/verdict"
 )
@@ -31,6 +32,8 @@ The QUESTION: marker must begin at the start of its own line; the block format i
 Ambiguity should have been resolved during planning, and trivial choices should be decided without asking. After emitting the block, stop working.
 
 Before ending this implementer turn, use the vendored verify skill to exercise the change in the running software and save Evidence to /tmp/evidence-1. Do not commit Evidence; it stays with this Run.
+
+When the project has scripts/quality.sh, run it before ending this turn. Wait until the script exits; silence does not mean the script failed or stopped. Repair every reported failure and run the script again. You may end this turn with a QUESTION: block using the required format.
 
 Ticket: #42
 Title: Concentrate prompts
@@ -241,6 +244,72 @@ func TestImplementerPromptsHaveNoSelfAssessedHandoff(t *testing.T) {
 				t.Errorf("%s contains %q: %q", name, forbidden, prompt)
 			}
 		}
+	}
+}
+
+func TestImplementerWorkPromptsContainGateWaitInstructionOnce(t *testing.T) {
+	ticket := tracker.Ticket{Number: 42, Title: "Roll over", Body: "Finish all work."}
+	findings := []verdict.Finding{{Kind: verdict.Blocking, Location: "worker.go:10", Issue: "handle the error"}}
+	options := implementPromptOptions{evidenceDirectory: "/tmp/evidence-1"}
+
+	for name, prompt := range map[string]string{
+		"implement": composeImplementPrompt(ticket, nil, 1, options),
+		"revise":    composeImplementPrompt(ticket, findings, 2, options),
+		"gate":      composeGateAttemptPrompt(ticket, options, "Failed Gates: tests (FAIL). Exit status: 1."),
+	} {
+		if got := strings.Count(prompt, gateWaitInstruction); got != 1 {
+			t.Errorf("%s prompt contains Gate wait instruction %d times, want once", name, got)
+		}
+	}
+
+	if strings.Contains(composeHandoffTurnPrompt("/tmp/handoff.md"), gateWaitInstruction) {
+		t.Fatal("handoff prompt contains the Gate wait instruction")
+	}
+}
+
+func TestComposeGateAttemptPromptCompletesTicketAndKeepsGateDiagnostics(t *testing.T) {
+	ticket := tracker.Ticket{Number: 42, Title: "Finish the ticket", Body: "Complete the remaining work."}
+	outputPath := "/tmp/iteration-01-gate-attempt-01.output.txt"
+	got := composeGateAttemptPrompt(ticket, implementPromptOptions{evidenceDirectory: "/tmp/evidence-1"},
+		formatGateAttemptFeedback(gateAttemptFeedback{
+			resultsAvailable: true,
+			results: []runrecord.GateResult{
+				{Name: "tests", Result: "FAIL"},
+				{Name: "style", Result: "FAIL"},
+			},
+			outputPath: outputPath,
+			exitStatus: 7,
+		}))
+
+	assertContainsAll(t, got,
+		"repair every failed Gate",
+		"complete all unfinished work in the ticket",
+		"Failed Gates: tests (FAIL), style (FAIL)",
+		"Exit status: 7",
+		"Full Gate output: "+outputPath,
+		"The reviewer has not run for this Gate attempt",
+	)
+	if strings.Contains(got, "Address the Gate failure and stop") {
+		t.Fatal("Gate attempt prompt tells the implementer to stop after the Gate repair")
+	}
+}
+
+func TestFormatGateAttemptFeedbackReportsExitWithoutFailedSummaryResult(t *testing.T) {
+	got := formatGateAttemptFeedback(gateAttemptFeedback{
+		resultsAvailable: true,
+		results:          []runrecord.GateResult{{Name: "tests", Result: "PASS"}},
+		outputPath:       "/tmp/gate.output.txt",
+		exitStatus:       9,
+	})
+
+	assertContainsAll(t, got,
+		"The Gate script exited even though the summary has no FAIL result.",
+		"Exit status: 9",
+		"Full Gate output: /tmp/gate.output.txt",
+		"The reviewer has not run for this Gate attempt",
+	)
+	if got := strings.Count(got, "Exit status:"); got != 1 {
+		t.Fatalf("Gate feedback states exit status %d times, want once: %q", got, got)
 	}
 }
 
