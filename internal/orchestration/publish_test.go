@@ -834,6 +834,100 @@ func TestAppendVerificationSectionMergesCommitgenVerification(t *testing.T) {
 	}
 }
 
+func TestPullRequestBodyRendersAcceptedNonBlockingFindingsInVerification(t *testing.T) {
+	issue := "shared selectSyncSkills now trims names and rejects empty ones on the `sync --diff [skill ...]` path too (untested there); harmless but a small unrequested behaviour change"
+	nits := []verdict.Finding{
+		{Kind: verdict.Nit, Location: "internal/initializer/sync.go:56", Issue: issue},
+		{Kind: verdict.Nit, Location: "internal/orchestration/publish.go:568", Issue: "Keep the issue text exactly as written."},
+	}
+	verification := publicationVerification{evidenceRecorded: true, evidence: "Evidence summary."}
+	commitgenBody := "Generated details.\n\n## Verification\n\nCommitgen's verification.\n\n## Notes\nKept notes."
+	commitgen := &recordingCommitgenRunner{available: true, prOutput: "Title: Generated PR\n\n" + commitgenBody}
+	options := ImplementOptions{
+		Ticket:    tracker.Ticket{Number: 399, Title: "Accepted findings"},
+		Commitgen: commitgen, IssueTracker: &recordingPullRequestTracker{},
+	}
+	setup := implementSetup{branch: "feat/example", baseBranch: "main"}
+	summary := implementSummary{verification: verification, nits: nits}
+
+	fallbackBody := pullRequestBody(399, summary)
+	generated, notice := commitgenPullRequest(context.Background(), options, setup, summary)
+	if notice != "" {
+		t.Fatalf("commitgenPullRequest() notice = %q, want none", notice)
+	}
+	manual := pullRequestCommand(options, setup, summary)
+
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{name: "fallback", body: fallbackBody},
+		{name: "commitgen", body: generated.Body},
+		{name: "manual command", body: manual},
+	} {
+		name, body := test.name, test.body
+		if !strings.Contains(body, "### Non-blocking findings (accepted)\n\n- `internal/initializer/sync.go:56` — "+issue) {
+			t.Errorf("%s body = %q, want the #387 finding under the accepted heading", name, body)
+		}
+		if strings.Contains(body, "- [ ]") || strings.Contains(body, "- [x]") {
+			t.Errorf("%s body contains a checkbox: %q", name, body)
+		}
+		if !strings.Contains(body, "- `internal/orchestration/publish.go:568` — Keep the issue text exactly as written.") {
+			t.Errorf("%s body is missing the second nit: %q", name, body)
+		}
+	}
+
+	section := "### Non-blocking findings (accepted)\n\n- `internal/initializer/sync.go:56` — " + issue +
+		"\n- `internal/orchestration/publish.go:568` — Keep the issue text exactly as written."
+	for _, test := range []struct {
+		name             string
+		body             string
+		mustPrecedeNotes bool
+	}{
+		{name: "fallback", body: fallbackBody},
+		{name: "commitgen", body: generated.Body, mustPrecedeNotes: true},
+	} {
+		name, body := test.name, test.body
+		verificationStart := strings.Index(body, "## Verification")
+		sectionStart := strings.Index(body, section)
+		notesStart := strings.Index(body, "## Notes\nKept notes.")
+		if verificationStart < 0 || sectionStart < verificationStart || (test.mustPrecedeNotes && notesStart < sectionStart) {
+			t.Errorf("%s body section order is wrong: %q", name, body)
+		}
+		if test.mustPrecedeNotes && !strings.Contains(body, "## Notes\nKept notes.") {
+			t.Errorf("%s body lost Notes content: %q", name, body)
+		}
+	}
+
+	if !strings.Contains(manual, section) {
+		t.Errorf("manual command = %q, want the same accepted findings in its body argument", manual)
+	}
+}
+
+func TestInsertNitFindingsInVerificationPreservesFindingsWithoutVerification(t *testing.T) {
+	nits := []verdict.Finding{{Kind: verdict.Nit, Location: "file.go:1", Issue: "Keep this note."}}
+	for _, description := range []string{"", "Body text."} {
+		body := insertNitFindingsInVerification(description, nits)
+		if !strings.Contains(body, "### Non-blocking findings (accepted)\n\n- `file.go:1` — Keep this note.") {
+			t.Errorf("body for description %q = %q, want accepted nit preserved", description, body)
+		}
+	}
+}
+
+func TestPullRequestBodyOmitsAcceptedFindingsWhenThereAreNoNits(t *testing.T) {
+	body := pullRequestBody(399, implementSummary{final: verdict.Verdict{Summary: "Approved."}})
+	if strings.Contains(body, "Non-blocking findings") {
+		t.Fatalf("PR body = %q, want no non-blocking findings heading", body)
+	}
+}
+
+func TestPullRequestBodyRendersNitWithoutLocation(t *testing.T) {
+	body := pullRequestBody(399, implementSummary{nits: []verdict.Finding{{Kind: verdict.Nit, Issue: "Explain the edge case."}}})
+	if !strings.Contains(body, "### Non-blocking findings (accepted)\n\n- Explain the edge case.") {
+		t.Fatalf("PR body = %q, want issue bullet without an empty code span", body)
+	}
+}
+
 func TestSummarizeEvidenceKeepsOutcomeAndBoundsSummary(t *testing.T) {
 	contents := "# Evidence\n\n## Exercise: long detail\n" +
 		"- **What was exercised:** " + strings.Repeat("verbose detail ", 500) + "\n" +
