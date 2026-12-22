@@ -2,6 +2,21 @@
 
 <!-- version list -->
 
+## v1.63.0 (2026-12-22)
+
+### Documentation
+
+- **usage**: Document turn key mapping and rollover logic
+  ([#410](https://github.com/igorrochap/syl/pull/410),
+  [`fc224c1`](https://github.com/igorrochap/syl/commit/fc224c16a8a824c84176e8b190424cd366233dbb))
+
+### Features
+
+- **orchestration**: Support incomplete implementer work continuation
+  ([#410](https://github.com/igorrochap/syl/pull/410),
+  [`fc224c1`](https://github.com/igorrochap/syl/commit/fc224c16a8a824c84176e8b190424cd366233dbb))
+
+
 ## v1.62.0 (2026-12-22)
 
 ### Features
