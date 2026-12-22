@@ -14,6 +14,12 @@ concurrent_result_directory=""
 concurrent_gate_pids=()
 quality_index=""
 caller_git_index="${GIT_INDEX_FILE:-}"
+coverage_profile_path=""
+shared_test_run=0
+test_run_status=0
+test_run_output=""
+test_run_pid=""
+test_run_output_path=""
 unset GIT_INDEX_FILE
 
 run_git() {
@@ -366,9 +372,12 @@ complexity() {
   return 1
 }
 
+create_coverage_profile() {
+  coverage_profile_path="$(mktemp "${TMPDIR:-/tmp}/syl-coverage.XXXXXX")"
+}
+
 coverage() {
   local coverage_limit=80
-  local coverage_profile
   local test_output
   local test_status=0
   local base_ref
@@ -389,33 +398,45 @@ coverage() {
   local uncovered_lines=""
   local coverage_percentage
 
-  if ! coverage_profile="$(mktemp "${TMPDIR:-/tmp}/syl-coverage.XXXXXX")"; then
-    echo "Could not create the coverage profile." >&2
-    return 1
+  if (( shared_test_run )); then
+    test_status=$test_run_status
+    test_output=$test_run_output
+  else
+    if ! create_coverage_profile; then
+      echo "Could not create the coverage profile." >&2
+      return 1
+    fi
+    trap 'stop_coverage_test_run 130' INT
+    trap 'stop_coverage_test_run 143' TERM
+    if ! start_coverage_test_run ./... "-coverprofile=$coverage_profile_path"; then
+      echo "Could not start the coverage test run." >&2
+      cleanup_coverage_profile
+      return 1
+    fi
+    finish_coverage_test_run
+    test_status=$test_run_status
+    test_output=$test_run_output
   fi
-
-  test_output="$(env -u GIT_INDEX_FILE go test ./... -coverprofile="$coverage_profile" 2>&1)" || test_status=$?
   if (( test_status != 0 )); then
-    printf '%s\n' "Coverage test run failed:"
-    printf '%s\n' "$test_output"
-    rm -f "$coverage_profile"
+    printf '%s\n' "Coverage test run failed:" "$test_output"
+    cleanup_coverage_profile
     return 1
   fi
 
   if ! base_ref="$(quality_base_ref)"; then
-    rm -f "$coverage_profile"
     echo "Could not determine the quality-gate base ref." >&2
+    cleanup_coverage_profile
     return 1
   fi
 
   if ! merge_base="$(quality_merge_base "$base_ref")"; then
-    rm -f "$coverage_profile"
+    cleanup_coverage_profile
     return 1
   fi
 
   if ! all_changed_files="$(run_git diff --name-only --diff-filter=ACMR "$merge_base" --)"; then
-    rm -f "$coverage_profile"
     printf "Could not list files changed from quality-gate merge base '%s'.\n" "$merge_base" >&2
+    cleanup_coverage_profile
     return 1
   fi
 
@@ -435,8 +456,8 @@ coverage() {
   coverage_diff=""
   if (( changed_go_file_count > 0 )); then
     if ! coverage_diff="$(run_git diff --no-ext-diff --unified=0 "$merge_base" -- '*.go' ':(exclude)*_test.go')"; then
-      rm -f "$coverage_profile"
       printf "Could not collect changed lines from quality-gate merge base '%s'.\n" "$merge_base" >&2
+      cleanup_coverage_profile
       return 1
     fi
   fi
@@ -555,14 +576,12 @@ coverage() {
         printf "examined\t%d\n", examined_count
         printf "covered\t%d\n", covered_count
       }
-    ' <(printf '%s\n' "$coverage_diff") "$coverage_profile"
+    ' <(printf '%s\n' "$coverage_diff") "$coverage_profile_path"
   )"; then
-    rm -f "$coverage_profile"
     echo "Could not read the coverage profile." >&2
+    cleanup_coverage_profile
     return 1
   fi
-  rm -f "$coverage_profile"
-
   while IFS=$'\t' read -r data_type data_value data_extra; do
     case "$data_type" in
       changed) changed_go_line_count=$data_value ;;
@@ -583,16 +602,19 @@ coverage() {
 
   if (( changed_go_file_count > 0 && changed_go_line_count == 0 )); then
     printf '%s\n' "FAIL  changed Go files produced no changed lines for coverage; examined 0 lines."
+    cleanup_coverage_profile
     return 1
   fi
 
   if (( changed_candidate_count > 0 && examined_line_count == 0 )); then
     printf '%s\n' "FAIL  changed code lines produced no coverage profile entries; examined 0 lines."
+    cleanup_coverage_profile
     return 1
   fi
 
   if (( examined_line_count == 0 )); then
     printf '%s\n' "PASS  no changed code lines"
+    cleanup_coverage_profile
     return 0
   fi
 
@@ -606,18 +628,25 @@ coverage() {
       printf '%s\n' "Lines without tests:"
       printf '%s\n' "$uncovered_lines"
     fi
+    cleanup_coverage_profile
     return 1
   fi
 
   printf 'PASS  changed-line coverage meets %d%%\n' "$coverage_limit"
+  cleanup_coverage_profile
 }
 
 tests() {
   local failed=0
 
-  # The coverage gate runs the non-race test suite while writing its profile.
-  # Keep this gate's race run separate without running the same suite twice.
-  env -u GIT_INDEX_FILE go test -race ./... || failed=1
+  if (( shared_test_run )); then
+    if (( test_run_status != 0 )); then
+      printf '%s\n' "Shared test run failed:" "$test_run_output"
+      failed=1
+    fi
+  else
+    env -u GIT_INDEX_FILE go test -race ./... || failed=1
+  fi
   scripts/install_test.sh || failed=1
 
   return "$failed"
@@ -883,10 +912,21 @@ run_all_gates_concurrently() {
 
   # vet rewrites go.mod and go.sum, so it only overlaps Gates that do not read them.
   run_concurrent_gates format vet complexity || true
-  # style and architecture share golangci-lint's process lock, so they run in separate batches.
-  run_concurrent_gates style tests || true
-  # tests and coverage both run go test, so they run in separate batches.
-  run_concurrent_gates coverage architecture || true
+  # style can run while the shared test suite is producing its profile.
+  if start_shared_test_coverage; then
+    run_concurrent_gates style || true
+    finish_coverage_test_run
+  else
+    run_concurrent_gates style || true
+  fi
+  # tests and coverage consume one race-enabled profile when it is available.
+  if (( shared_test_run )); then
+    # Both gates read the finished profile, so they can run together.
+    run_concurrent_gates tests coverage architecture || true
+  else
+    run_concurrent_gates tests || true
+    run_concurrent_gates coverage architecture || true
+  fi
   load_concurrent_results
   if [[ -n "$concurrent_result_directory" ]]; then
     rm -rf -- "$concurrent_result_directory"
@@ -934,10 +974,44 @@ include_untracked_files() {
 # shellcheck disable=SC2329
 cleanup_quality_run() {
   cleanup_concurrent_gates
+  cleanup_test_run
+  if [[ -n "$coverage_profile_path" ]]; then
+    rm -f -- "$coverage_profile_path"
+    coverage_profile_path=""
+  fi
   if [[ -n "$quality_index" ]]; then
     rm -f -- "$quality_index"
     quality_index=""
   fi
+}
+
+# shellcheck disable=SC2329
+cleanup_test_run() {
+  if [[ -n "$test_run_pid" ]]; then
+    kill -TERM -- "-$test_run_pid" 2>/dev/null || kill -TERM "$test_run_pid" 2>/dev/null || true
+    wait "$test_run_pid" 2>/dev/null || true
+    test_run_pid=""
+  fi
+  if [[ -n "$test_run_output_path" ]]; then
+    rm -f -- "$test_run_output_path"
+    test_run_output_path=""
+  fi
+}
+
+cleanup_coverage_profile() {
+  if (( ! shared_test_run )); then
+    rm -f -- "$coverage_profile_path"
+    coverage_profile_path=""
+  fi
+}
+
+# shellcheck disable=SC2329
+stop_coverage_test_run() {
+  local exit_status=$1
+
+  cleanup_test_run
+  cleanup_coverage_profile
+  exit "$exit_status"
 }
 
 # shellcheck disable=SC2329
@@ -946,6 +1020,45 @@ stop_quality_run() {
 
   cleanup_quality_run
   exit "$exit_status"
+}
+
+start_coverage_test_run() {
+  if ! test_run_output_path="$(mktemp "${TMPDIR:-/tmp}/syl-test-output.XXXXXX")"; then
+    return 1
+  fi
+  set -m
+  env -u GIT_INDEX_FILE go test "$@" >"$test_run_output_path" 2>&1 &
+  test_run_pid=$!
+  set +m
+  return 0
+}
+
+finish_coverage_test_run() {
+  if wait "$test_run_pid"; then
+    test_run_status=0
+  else
+    test_run_status=$?
+  fi
+  test_run_pid=""
+  test_run_output="$(<"$test_run_output_path")"
+  rm -f -- "$test_run_output_path"
+  test_run_output_path=""
+  return 0
+}
+
+start_shared_test_coverage() {
+  if ! create_coverage_profile; then
+    printf '%s\n' "Could not create the coverage profile; running tests separately from coverage." >&2
+    return 1
+  fi
+
+  shared_test_run=1
+  if ! start_coverage_test_run -race -covermode=atomic "-coverprofile=$coverage_profile_path" ./...; then
+    shared_test_run=0
+    cleanup_coverage_profile
+    printf '%s\n' "Could not start the shared test run; running tests separately from coverage." >&2
+    return 1
+  fi
 }
 
 trap cleanup_quality_run EXIT
