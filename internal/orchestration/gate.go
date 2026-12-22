@@ -213,12 +213,12 @@ func formatGateAttemptFeedback(feedback gateAttemptFeedback) string {
 		if len(failed) > 0 {
 			fmt.Fprintf(&prompt, "Failed Gates: %s. ", strings.Join(failed, ", "))
 		} else {
-			fmt.Fprintf(&prompt, "The Gate script exited with status %d even though the summary has no FAIL result. ", feedback.exitStatus)
+			prompt.WriteString("The Gate script exited even though the summary has no FAIL result. ")
 		}
 	} else {
 		prompt.WriteString("Per-Gate results are unavailable because the output has no valid summary block. ")
 	}
-	fmt.Fprintf(&prompt, "Full Gate output: %s. Address the Gate failure and stop; the reviewer has not run for this Gate attempt.", feedback.outputPath)
+	fmt.Fprintf(&prompt, "Exit status: %d. Full Gate output: %s. The reviewer has not run for this Gate attempt.", feedback.exitStatus, feedback.outputPath)
 	return prompt.String()
 }
 

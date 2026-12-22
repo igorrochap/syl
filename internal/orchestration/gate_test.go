@@ -35,8 +35,8 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 	gateRunner := &scriptedGateRunner{
 		t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint,
 		results: []GateExecution{
-			{ExitStatus: 0, Output: qualitySummary("FAIL")},
-			{ExitStatus: 0, Output: qualitySummary("FAIL")},
+			{ExitStatus: 7, Output: qualitySummary("FAIL")},
+			{ExitStatus: 7, Output: qualitySummary("FAIL")},
 			{ExitStatus: 0, Output: qualitySummary("PASS")},
 		},
 		wantScript: "#!/bin/sh\necho branch-point gate\n",
@@ -113,10 +113,18 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 		t.Fatalf("memory/disk Gate failure transcript paths = %#v / %#v", gateFailureTranscriptPaths, diskGateFailurePaths)
 	}
 	gateAttemptPrompt := implementer.resumeCalls[0].prompt
-	for _, want := range []string{"Failed Gates: tests (FAIL)", filepath.Join(recorder.dir, "iteration-01-gate-attempt-01.output.txt")} {
+	for _, want := range []string{
+		"Failed Gates: tests (FAIL)", "Exit status: 7",
+		filepath.Join(recorder.dir, "iteration-01-gate-attempt-01.output.txt"),
+		"The reviewer has not run for this Gate attempt",
+		"repair every failed Gate", "complete all unfinished work in the ticket",
+	} {
 		if !strings.Contains(gateAttemptPrompt, want) {
 			t.Errorf("Gate attempt prompt = %q, want %q", gateAttemptPrompt, want)
 		}
+	}
+	if strings.Contains(gateAttemptPrompt, "Address the Gate failure and stop") {
+		t.Errorf("Gate attempt prompt contains the removed stop instruction: %q", gateAttemptPrompt)
 	}
 	if strings.Contains(gateAttemptPrompt, "Blocking findings:") ||
 		strings.HasPrefix(gateAttemptPrompt, "/implement") || strings.HasPrefix(gateAttemptPrompt, "/fix-review") {
@@ -312,6 +320,8 @@ func TestImplementUsesGateExitStatusWhenSummaryIsUnavailable(t *testing.T) {
 		t.Fatalf("runImplementIterations() = (%d, %q, %v), want one approved iteration", iterations, final.Status, err)
 	}
 	if !strings.Contains(implementer.resumeCalls[0].prompt, "Per-Gate results are unavailable") ||
+		!strings.Contains(implementer.resumeCalls[0].prompt, "Exit status: 7") ||
+		!strings.Contains(implementer.resumeCalls[0].prompt, "The reviewer has not run for this Gate attempt") ||
 		!strings.Contains(implementer.resumeCalls[0].prompt, filepath.Join(recorder.dir, "iteration-01-gate-attempt-01.output.txt")) {
 		t.Fatalf("legacy Gate attempt prompt = %q, want unavailable results and full output path", implementer.resumeCalls[0].prompt)
 	}
