@@ -13,7 +13,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
@@ -43,9 +46,10 @@ type publicationEvidence struct {
 }
 
 var (
-	markdownImagePattern = regexp.MustCompile(`!\[([^\]]*)\](?:\([^)]*\)|\s*\[[^\]]*\])?`)
-	htmlImagePattern     = regexp.MustCompile(`(?is)<img\b[^>]*>`)
-	prWorthyImagePattern = regexp.MustCompile(`(?i)!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)\s*(?:[-–—:]\s*)?(?:\(\s*)?PR-worthy\b(?:\s*\))?`)
+	markdownImagePattern    = regexp.MustCompile(`!\[([^\]]*)\](?:\([^)]*\)|\s*\[[^\]]*\])?`)
+	htmlImagePattern        = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	prWorthyImagePattern    = regexp.MustCompile(`(?i)!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)\s*(?:[-–—:]\s*)?(?:\(\s*)?PR-worthy\b(?:\s*\))?`)
+	evidenceListItemPattern = regexp.MustCompile(`^(?:[-*+] |[0-9]+[.)] )`)
 )
 
 func publishApprovedImplement(
@@ -481,7 +485,7 @@ func commitgenPullRequest(
 	description = appendVerificationSection(description, summary.verification)
 	return tracker.PullRequest{
 		Title: title,
-		Body:  appendNitChecklist(description, summary.nits),
+		Body:  insertNitFindingsInVerification(description, summary.nits),
 		Head:  setup.branch,
 		Base:  base,
 	}, ""
@@ -561,16 +565,46 @@ func closingReferenceIndex(description, reference string, start int) int {
 	return -1
 }
 
-func appendNitChecklist(description string, nits []verdict.Finding) string {
-	var body strings.Builder
-	body.WriteString(strings.TrimSpace(description))
-	for _, finding := range nits {
-		if body.Len() > 0 {
-			body.WriteString("\n\n")
-		}
-		fmt.Fprintf(&body, "- [ ] %s — %s", finding.Location, finding.Issue)
+func insertNitFindingsInVerification(description string, nits []verdict.Finding) string {
+	if len(nits) == 0 {
+		return strings.TrimSpace(description)
 	}
-	return body.String()
+	description = strings.TrimSpace(description)
+	end, found := verificationSectionEnd(description)
+	if !found {
+		return appendNitFindingsAtEnd(description, nits)
+	}
+	prefix := strings.TrimSpace(description[:end])
+	suffix := strings.TrimSpace(description[end:])
+	body := prefix + "\n\n" + renderNitFindings(nits)
+	if suffix != "" {
+		body += "\n\n" + suffix
+	}
+	return body
+}
+
+func appendNitFindingsAtEnd(description string, nits []verdict.Finding) string {
+	findings := renderNitFindings(nits)
+	if description == "" {
+		return findings
+	}
+	return description + "\n\n" + findings
+}
+
+func renderNitFindings(nits []verdict.Finding) string {
+	var findings strings.Builder
+	findings.WriteString("### Non-blocking findings (accepted)\n\n")
+	for index, finding := range nits {
+		if index > 0 {
+			findings.WriteByte('\n')
+		}
+		if strings.TrimSpace(finding.Location) == "" {
+			fmt.Fprintf(&findings, "- %s", finding.Issue)
+			continue
+		}
+		fmt.Fprintf(&findings, "- `%s` — %s", finding.Location, finding.Issue)
+	}
+	return findings.String()
 }
 
 func appendVerificationSection(description string, verification publicationVerification) string {
@@ -679,10 +713,88 @@ func readPublicationEvidence(directory string) (publicationEvidence, error) {
 		return publicationEvidence{}, fmt.Errorf("read evidence.md: %w", err)
 	}
 	images, imageNotices := prWorthyEvidenceImages(directory, string(contents))
+	summary := summarizeEvidenceText(string(contents))
+	files := referencedLocalEvidenceFiles(directory, string(contents), images)
+	if len(files) > 0 {
+		summary += "\nLocal-only supporting files (in the Run record, not attached to this PR): " + formatEvidenceFileList(files) + "."
+	}
 	return publicationEvidence{
-		summary: summarizeEvidenceText(string(contents)), images: images,
+		summary: summary, images: images,
 		imageNotices: imageNotices, recorded: true,
 	}, nil
+}
+
+func referencedLocalEvidenceFiles(directory, contents string, images []tracker.PullRequestEvidenceImage) []string {
+	attached := make(map[string]bool, len(images))
+	for _, image := range images {
+		if relative, err := filepath.Rel(directory, image.Path); err == nil {
+			attached[filepath.ToSlash(relative)] = true
+		}
+	}
+	var files []string
+	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			return nil
+		}
+		relative, err := filepath.Rel(directory, path)
+		if err != nil {
+			return nil
+		}
+		relative = filepath.ToSlash(relative)
+		if relative == "evidence.md" || attached[relative] {
+			return nil
+		}
+		appendReferencedEvidenceFile(&files, contents, relative)
+		return nil
+	})
+	if err != nil {
+		// The Evidence summary is still useful when local file discovery fails; the note is best-effort.
+		return nil
+	}
+	sort.Strings(files)
+	return files
+}
+
+func appendReferencedEvidenceFile(files *[]string, contents, relative string) {
+	if evidenceMentionsFile(contents, relative, true) || evidenceMentionsFile(contents, filepath.Base(relative), false) {
+		*files = append(*files, relative)
+	}
+}
+
+func evidenceMentionsFile(contents, name string, slashIsNameChar bool) bool {
+	for offset := 0; ; {
+		index := strings.Index(contents[offset:], name)
+		if index < 0 {
+			return false
+		}
+		start, end := offset+index, offset+index+len(name)
+		before, _ := utf8.DecodeLastRuneInString(contents[:start])
+		after, _ := utf8.DecodeRuneInString(contents[end:])
+		if (start == 0 || !isEvidenceFileNameChar(before, slashIsNameChar)) &&
+			(end == len(contents) || !isEvidenceFileNameChar(after, slashIsNameChar)) {
+			return true
+		}
+		offset = end
+		if offset >= len(contents) {
+			return false
+		}
+	}
+}
+
+func isEvidenceFileNameChar(char rune, slashIsNameChar bool) bool {
+	return unicode.IsLetter(char) || unicode.IsDigit(char) || strings.ContainsRune("_-", char) ||
+		(slashIsNameChar && char == '/')
+}
+
+func formatEvidenceFileList(files []string) string {
+	formatted := make([]string, len(files))
+	for index, file := range files {
+		formatted[index] = "`" + file + "`"
+	}
+	return strings.Join(formatted, ", ")
 }
 
 func prWorthyEvidenceImages(directory, contents string) ([]tracker.PullRequestEvidenceImage, []string) {
@@ -846,17 +958,10 @@ func summarizeEvidenceText(contents string) string {
 	contents = markdownImagePattern.ReplaceAllStringFunc(contents, markdownImageSummary)
 	contents = htmlImagePattern.ReplaceAllString(contents, "[Image omitted]")
 	exercises := parseEvidenceExercises(contents)
-	var summary string
 	if len(exercises) == 0 {
-		summary = summarizeUnstructuredEvidence(contents)
-	} else {
-		lines := make([]string, 0, len(exercises))
-		for _, exercise := range exercises {
-			lines = append(lines, formatEvidenceExercise(exercise))
-		}
-		summary = strings.Join(lines, "\n")
+		return summarizeUnstructuredEvidence(contents)
 	}
-	return limitEvidenceSummary(summary)
+	return summarizeEvidenceExercises(exercises)
 }
 
 type evidenceExercise struct {
@@ -1470,18 +1575,30 @@ func (exercise evidenceExercise) hasDetails() bool {
 }
 
 func evidenceField(line string) (evidenceFieldKind, string, bool) {
-	line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "-* "))
+	line = strings.TrimSpace(line)
+	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "- "), "* "))
 	key, value, found := strings.Cut(line, ":")
 	if !found {
 		return evidenceFieldUnknown, "", false
 	}
+	rawKey := key
 	key = strings.Trim(key, "*_ `")
-	value = strings.Trim(strings.TrimSpace(value), "*_ `")
+	value = strings.TrimSpace(value)
+	value = trimEvidenceLabelEmphasis(rawKey, value)
 	field, found := evidenceFieldNames[strings.ToLower(key)]
 	if !found {
 		return evidenceFieldUnknown, "", false
 	}
 	return field, value, true
+}
+
+func trimEvidenceLabelEmphasis(rawKey, value string) string {
+	for _, marker := range []string{"**", "__"} {
+		if strings.HasPrefix(rawKey, marker) && !strings.HasSuffix(rawKey, marker) && strings.HasPrefix(value, marker) {
+			return strings.TrimSpace(strings.TrimPrefix(value, marker))
+		}
+	}
+	return value
 }
 
 func setEvidenceField(exercise *evidenceExercise, field evidenceFieldKind, value string) {
@@ -1492,7 +1609,11 @@ func setEvidenceField(exercise *evidenceExercise, field evidenceFieldKind, value
 
 func appendEvidenceContinuation(exercise *evidenceExercise, field evidenceFieldKind, value string) {
 	if target := exercise.fieldValue(field); target != nil {
-		*target = joinEvidenceText(*target, value)
+		separator := " "
+		if evidenceListItemPattern.MatchString(value) {
+			separator = "\n"
+		}
+		*target = joinEvidenceText(*target, value, separator)
 	}
 }
 
@@ -1515,35 +1636,198 @@ func isNotExercisedOutcome(value string) bool {
 	return strings.EqualFold(strings.Trim(strings.TrimSpace(value), ".!"), "not exercised")
 }
 
-func joinEvidenceText(existing, next string) string {
+func joinEvidenceText(existing, next, separator string) string {
 	if existing == "" {
 		return next
 	}
-	return existing + " " + next
+	return existing + separator + next
 }
 
 func formatEvidenceExercise(exercise evidenceExercise) string {
-	fields := []struct {
-		label string
-		value string
-	}{
+	fields := evidenceExerciseFields(exercise)
+	lines := make([]string, 0, len(fields))
+	for _, field := range fields {
+		lines = appendEvidenceFieldLines(lines, field)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func appendEvidenceFieldLines(lines []string, field evidenceSummaryField) []string {
+	if field.value == "" {
+		return lines
+	}
+	prefix, indent := "  - ", "    "
+	if len(lines) == 0 {
+		prefix, indent = "- ", "  "
+	}
+	valueLines := strings.Split(field.value, "\n")
+	lines = append(lines, prefix+field.label+": "+valueLines[0])
+	for _, valueLine := range valueLines[1:] {
+		lines = append(lines, indent+valueLine)
+	}
+	return lines
+}
+
+type evidenceSummaryField struct{ label, value string }
+
+func evidenceExerciseFields(exercise evidenceExercise) []evidenceSummaryField {
+	return []evidenceSummaryField{
 		{label: "Outcome", value: exercise.outcome},
 		{label: "Exercised", value: exercise.exercised},
 		{label: "How", value: exercise.how},
 		{label: "Observed", value: exercise.observed},
 	}
-	lines := make([]string, 0, len(fields))
-	for _, field := range fields {
-		if field.value == "" {
+}
+
+const exerciseOmissionMarker = "_N more exercise(s) omitted. The full Evidence is in the local Run record._"
+const lineOmissionMarker = "_N more line(s) omitted. The full Evidence is in the local Run record._"
+
+func omissionMarker(template string, count int) string {
+	return strings.Replace(template, "N", strconv.Itoa(count), 1)
+}
+
+func appendWithinEvidenceBudget(kept []string, value string, budget int) ([]string, bool) {
+	separator := summarySeparator(kept)
+	if budget < separator+len([]rune(value)) {
+		return kept, false
+	}
+	return append(kept, value), true
+}
+
+func summarizeEvidenceExercises(exercises []evidenceExercise) string {
+	var kept []string
+	used := 0
+	for index, exercise := range exercises {
+		rendered := formatEvidenceExercise(exercise)
+		var fits bool
+		kept, fits = appendWithinEvidenceBudget(kept, rendered, maxPublicationEvidenceSummaryRunes-used)
+		if fits {
+			used += summarySeparator(kept[:len(kept)-1]) + len([]rune(rendered))
 			continue
 		}
-		prefix := "  - "
-		if len(lines) == 0 {
-			prefix = "- "
+		if index == 0 {
+			kept = append(kept, truncateFirstEvidenceExercise(exercise))
+			index++
 		}
-		lines = append(lines, prefix+field.label+": "+field.value)
+		if index < len(exercises) {
+			kept = append(kept, omissionMarker(exerciseOmissionMarker, len(exercises)-index))
+		}
+		break
+	}
+	return strings.Join(kept, "\n")
+}
+
+func truncateFirstEvidenceExercise(exercise evidenceExercise) string {
+	lines, truncated := appendExerciseFieldsWithinBudget(evidenceExerciseFields(exercise))
+	if truncated {
+		lines = append(lines, "_Remaining fields of this exercise omitted._")
 	}
 	return strings.Join(lines, "\n")
+}
+
+func appendExerciseFieldsWithinBudget(fields []evidenceSummaryField) ([]string, bool) {
+	var lines []string
+	used := 0
+	for index, field := range fields {
+		firstLine := len(lines)
+		lines = appendEvidenceFieldLines(lines, field)
+		fieldLines := lines[firstLine:]
+		lines = lines[:firstLine]
+		for lineIndex, line := range fieldLines {
+			remaining := maxPublicationEvidenceSummaryRunes - used - summarySeparator(lines)
+			if len([]rune(line)) > remaining {
+				tail := fieldLines[lineIndex+1:]
+				omitted := len([]rune(strings.Join(tail, "\n"))) + summarySeparator(tail)
+				label := ""
+				if lineIndex == 0 {
+					label = line[:strings.Index(line, ": ")+1]
+				}
+				cut := truncateEvidenceFieldWithOmitted(line, label, remaining, omitted)
+				if cut == "" {
+					return lines, true
+				}
+				return append(lines, cut), hasRemainingExerciseFields(fields[index+1:])
+			}
+			used += summarySeparator(lines) + len([]rune(line))
+			lines = append(lines, line)
+		}
+	}
+	return lines, false
+}
+
+func hasRemainingExerciseFields(fields []evidenceSummaryField) bool {
+	for _, field := range fields {
+		if field.value != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func summarySeparator(lines []string) int {
+	if len(lines) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func truncateEvidenceField(line string, budget int) string {
+	return truncateEvidenceFieldWithOmitted(line, "", budget, 0)
+}
+
+func truncateEvidenceFieldWithOmitted(line, label string, budget, extraOmitted int) string {
+	runes := []rune(line)
+	for end := min(budget, len(runes)); end > 0; end-- {
+		if !unicode.IsSpace(runes[end-1]) || insideEvidenceCodeSpan(runes[:end]) {
+			continue
+		}
+		kept := strings.TrimRightFunc(string(runes[:end]), unicode.IsSpace)
+		if len(kept) < len(label) || kept == "" {
+			continue
+		}
+		omitted := len(runes) - len([]rune(kept)) + extraOmitted
+		if kept == label {
+			omitted--
+		}
+		result := kept + evidenceCharacterOmission(omitted)
+		if len([]rune(result)) <= budget {
+			return result
+		}
+	}
+	omitted := len(runes) + extraOmitted
+	if label != "" {
+		omitted -= len([]rune(label)) + 1
+	}
+	result := label + evidenceCharacterOmission(omitted)
+	if len([]rune(result)) <= budget {
+		return result
+	}
+	return ""
+}
+
+func evidenceCharacterOmission(omitted int) string {
+	return " [" + strconv.Itoa(omitted) + " characters omitted]"
+}
+
+func insideEvidenceCodeSpan(runes []rune) bool {
+	open := 0
+	for index := 0; index < len(runes); {
+		if runes[index] != '`' {
+			index++
+			continue
+		}
+		end := index
+		for end < len(runes) && runes[end] == '`' {
+			end++
+		}
+		if open == 0 {
+			open = end - index
+		} else if end-index == open {
+			open = 0
+		}
+		index = end
+	}
+	return open != 0
 }
 
 func summarizeUnstructuredEvidence(contents string) string {
@@ -1562,22 +1846,38 @@ func summarizeUnstructuredEvidence(contents string) string {
 	if len(lines) == 0 {
 		return "evidence.md is empty."
 	}
-	return limitEvidenceSummary(strings.Join(lines, " "))
+	return limitUnstructuredEvidence(lines)
+}
+
+func limitUnstructuredEvidence(lines []string) string {
+	var kept []string
+	used := 0
+	for index, line := range lines {
+		length := len([]rune(line))
+		var fits bool
+		kept, fits = appendWithinEvidenceBudget(kept, line, maxPublicationEvidenceSummaryRunes-used)
+		if fits {
+			used += summarySeparator(kept[:len(kept)-1]) + length
+			continue
+		}
+		if len(kept) > 0 {
+			kept = append(kept, omissionMarker(lineOmissionMarker, len(lines)-index))
+			return strings.Join(kept, "\n")
+		}
+		kept = append(kept, truncateEvidenceField(line, maxPublicationEvidenceSummaryRunes))
+		if index+1 < len(lines) {
+			kept = append(kept, omissionMarker(lineOmissionMarker, len(lines)-index-1))
+		}
+		return strings.Join(kept, "\n")
+	}
+	return strings.Join(kept, "\n")
 }
 
 func isUnstructuredEvidenceContentLine(trimmed string) bool {
 	return trimmed != "" && !strings.HasPrefix(trimmed, "#")
 }
 
-const maxPublicationEvidenceSummaryRunes = 2000
-
-func limitEvidenceSummary(summary string) string {
-	runes := []rune(summary)
-	if len(runes) <= maxPublicationEvidenceSummaryRunes {
-		return summary
-	}
-	return string(runes[:maxPublicationEvidenceSummaryRunes-1]) + "…"
-}
+const maxPublicationEvidenceSummaryRunes = 6000
 
 func failedPublication(step runrecord.PublicationStep, err error) runrecord.Publication {
 	return runrecord.Publication{Status: runrecord.PublicationFailed, Step: step, Error: err.Error()}
@@ -1661,5 +1961,5 @@ func pullRequestBody(ticketNumber int, summary implementSummary) string {
 	body := fmt.Sprintf("Closes #%d\n\n%s", ticketNumber, summary.final.Summary)
 	body = ensureClosingReference(body, ticketNumber)
 	body = appendVerificationSection(body, summary.verification)
-	return appendNitChecklist(body, summary.nits)
+	return insertNitFindingsInVerification(body, summary.nits)
 }

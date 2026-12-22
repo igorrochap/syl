@@ -332,7 +332,7 @@ func TestImplementPrOnApprovePublishesApprovedChanges(t *testing.T) {
 	prCall := gh.calls[len(gh.calls)-1]
 	for _, expected := range []string{
 		"--title Add resilient workflow",
-		"Closes #42\n\nThe implementation meets the ticket.\n\n## Verification\n\nGates: none (no Gate ran).\n\nEvidence: none (no evidence.md was recorded).\n\n- [ ] internal/example.go:9 — Rename this helper.",
+		"Closes #42\n\nThe implementation meets the ticket.\n\n## Verification\n\nGates: none (no Gate ran).\n\nEvidence: none (no evidence.md was recorded).\n\n### Non-blocking findings (accepted)\n\n- `internal/example.go:9` — Rename this helper.",
 		"--head " + branch,
 		"--base " + startBranch,
 	} {
@@ -383,7 +383,7 @@ func TestImplementPrOnApprovePublishesGitLabDraftMergeRequest(t *testing.T) {
 	if len(notifier.messages) != 1 || !strings.Contains(notifier.messages[0], mergeRequestURL) {
 		t.Fatalf("notifications = %v, want merge request URL", notifier.messages)
 	}
-	createCall := "mr create --draft --title Add resilient workflow --description Closes #42\n\nThe implementation meets the ticket.\n\n## Verification\n\nGates: none (no Gate ran).\n\nEvidence: none (no evidence.md was recorded).\n\n- [ ] internal/example.go:9 — Rename this helper. --source-branch feat/add-resilient-workflow --target-branch " + branch + " --yes"
+	createCall := "mr create --draft --title Add resilient workflow --description Closes #42\n\nThe implementation meets the ticket.\n\n## Verification\n\nGates: none (no Gate ran).\n\nEvidence: none (no evidence.md was recorded).\n\n### Non-blocking findings (accepted)\n\n- `internal/example.go:9` — Rename this helper. --source-branch feat/add-resilient-workflow --target-branch " + branch + " --yes"
 	if !glab.hasCall(createCall) {
 		t.Fatalf("GitLab calls = %#v, want draft merge request arguments", glab.calls)
 	}
@@ -527,7 +527,7 @@ func TestImplementPrOnApproveUsesCommitgenForCommitAndPullRequestText(t *testing
 	prCall := gh.calls[len(gh.calls)-1]
 	for _, expected := range []string{
 		"--title feat: add x",
-		"Generated details.\n\nCloses #42\n\n## Verification\n\nGates: none (no Gate ran).\n\nEvidence: none (no evidence.md was recorded).\n\n- [ ] internal/example.go:9 — Rename this helper.",
+		"Generated details.\n\nCloses #42\n\n## Verification\n\nGates: none (no Gate ran).\n\nEvidence: none (no evidence.md was recorded).\n\n### Non-blocking findings (accepted)\n\n- `internal/example.go:9` — Rename this helper.",
 		"--base main",
 	} {
 		if !strings.Contains(prCall, expected) {
@@ -536,8 +536,8 @@ func TestImplementPrOnApproveUsesCommitgenForCommitAndPullRequestText(t *testing
 	}
 	bodyEnd := strings.Index(prCall, " --head ")
 	if strings.Count(prCall, "Closes #42") != 1 || bodyEnd < 0 ||
-		!strings.HasSuffix(prCall[:bodyEnd], "- [ ] internal/example.go:9 — Rename this helper.") {
-		t.Fatalf("draft PR call = %q, want one close reference and nit checklist at the end", prCall)
+		!strings.HasSuffix(prCall[:bodyEnd], "- `internal/example.go:9` — Rename this helper.") {
+		t.Fatalf("draft PR call = %q, want one close reference and accepted nit at the end", prCall)
 	}
 	if strings.Contains(fixture.stdout.String(), "commitgen") {
 		t.Fatalf("stdout = %q, want no fallback notice when commitgen succeeds", fixture.stdout.String())
@@ -744,8 +744,8 @@ func TestImplementPrOnApproveFallsBackWhenCommitgenCannotCommit(t *testing.T) {
 			prCall := gh.calls[len(gh.calls)-1]
 			bodyEnd := strings.Index(prCall, " --head ")
 			if strings.Count(prCall, "Closes #42") != 1 || bodyEnd < 0 ||
-				!strings.HasSuffix(prCall[:bodyEnd], "- [ ] internal/example.go:9 — Rename this helper.") {
-				t.Fatalf("draft PR call = %q, want one appended close reference and nit checklist at the end", prCall)
+				!strings.HasSuffix(prCall[:bodyEnd], "- `internal/example.go:9` — Rename this helper.") {
+				t.Fatalf("draft PR call = %q, want one appended close reference and accepted nit at the end", prCall)
 			}
 		})
 	}
@@ -788,8 +788,8 @@ func TestImplementPrOnApproveFallsBackWhenCommitgenPRTextIsUnusable(t *testing.T
 			bodyEnd := strings.Index(prCall, " --head ")
 			if !strings.Contains(prCall, "--title Add resilient workflow") ||
 				!strings.Contains(prCall, "Closes #42\n\nThe implementation meets the ticket.") ||
-				bodyEnd < 0 || !strings.HasSuffix(prCall[:bodyEnd], "- [ ] internal/example.go:9 — Rename this helper.") {
-				t.Fatalf("draft PR call = %q, want fallback title, body, and nit checklist", prCall)
+				bodyEnd < 0 || !strings.HasSuffix(prCall[:bodyEnd], "- `internal/example.go:9` — Rename this helper.") {
+				t.Fatalf("draft PR call = %q, want fallback title, body, and accepted nit", prCall)
 			}
 		})
 	}
