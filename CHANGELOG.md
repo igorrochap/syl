@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.62.0 (2026-12-22)
+
+### Features
+
+- **orchestration**: Update gate attempt prompts to complete tickets
+  ([#409](https://github.com/igorrochap/syl/pull/409),
+  [`b099382`](https://github.com/igorrochap/syl/commit/b099382a4f7bf429bf62d8e7b721c84b6954a7e6))
+
+
 ## v1.61.0 (2026-12-22)
 
 ### Bug Fixes
