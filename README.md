@@ -482,6 +482,12 @@ role and iteration; Codex lines show raw input/output totals with cached-input
 and reasoning-output shares. The raw `usage.json` artifact is available for
 direct querying as well.
 
+Implementer rows show the stored turn key. Gate attempts start at keys 0, 3,
+6, and so on, with the next two keys reserved for each attempt’s continuation
+turns. The rollover handoff uses three times the Run’s configured
+`loop.max_gate_attempts` (turn 9 with the default of three attempts). Unused
+slots can leave gaps in the displayed turn numbers.
+
 ### Answer a QUESTION from a harness
 
 A Harness can pause mid-run and print a `QUESTION`. When it does, `syl`

@@ -44,7 +44,10 @@ type Metrics struct {
 	TotalTokens           int64   `json:"total_tokens"`
 }
 
-// Entry is one role invocation in an iteration; Turn distinguishes continuation invocations.
+// Entry is one role invocation in an iteration. Turn distinguishes invocations
+// of the same role. Implementer Gate attempt n starts at 3*(n-1), with the
+// next two keys reserved for continuations. The rollover handoff uses
+// 3*max_gate_attempts.
 type Entry struct {
 	Iteration int      `json:"iteration"`
 	Turn      int      `json:"turn,omitempty"`
@@ -72,7 +75,7 @@ func NewArtifact() Artifact {
 	}
 }
 
-// Upsert replaces the entry for a role in an iteration and keeps output stable.
+// Upsert replaces the entry for the same iteration, role, and turn.
 func (a *Artifact) Upsert(entry Entry) {
 	for index := range a.Entries {
 		if a.Entries[index].Iteration == entry.Iteration && a.Entries[index].Role == entry.Role && a.Entries[index].Turn == entry.Turn {
