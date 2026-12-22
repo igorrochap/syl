@@ -171,8 +171,9 @@ fi
 	writeFakeCommand(t, bin, "go", `case "$1" in
   vet)
     if [[ "${QUALITY_STALL_VET:-0}" == "1" ]]; then
-      touch "$QUALITY_EVENTS/go-vet-running"
+      # Install the trap first: the test sends SIGTERM as soon as go-vet-running exists.
       trap 'touch "$QUALITY_EVENTS/go-vet-exited"' EXIT
+      touch "$QUALITY_EVENTS/go-vet-running"
       sleep 30
     else
       sleep 0.08
