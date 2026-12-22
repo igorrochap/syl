@@ -5,7 +5,31 @@ import "strings"
 const (
 	questionStartMarker = "QUESTION:\n"
 	questionEndMarker   = "\nEND QUESTION"
+	incompleteStartLine = "INCOMPLETE:"
+	incompleteEndLine   = "END INCOMPLETE"
 )
+
+func incompleteWork(transcript string) (string, bool) {
+	lines := strings.Split(normalizeLineEndings(transcript), "\n")
+	for start, line := range lines {
+		if line != incompleteStartLine {
+			continue
+		}
+		for end := start + 1; end < len(lines); end++ {
+			if lines[end] == incompleteStartLine {
+				break
+			}
+			if lines[end] == incompleteEndLine {
+				remaining := strings.TrimSpace(strings.Join(lines[start+1:end], "\n"))
+				if remaining != "" {
+					return remaining, true
+				}
+				break
+			}
+		}
+	}
+	return "", false
+}
 
 type questionParseResult struct {
 	VisibleText string

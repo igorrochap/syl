@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/runrecord"
@@ -15,10 +14,10 @@ var errHandoffDocumentInspection = errors.New("handoff document inspection faile
 // iterationHandoff describes the implementer session that ends at an
 // iteration boundary and hands its context to a fresh session.
 type iterationHandoff struct {
-	iteration      int
-	sessionID      string
-	usageStartedAt time.Time
-	mode           HarnessOutputMode
+	iteration int
+	sessionID string
+	usageTurn int
+	mode      HarnessOutputMode
 }
 
 // rollsOverAtBoundary reports whether the implementer rolls over after this
@@ -84,13 +83,13 @@ func isNonFatalHandoffError(ctx context.Context, err error) bool {
 
 func runHandoffTurn(ctx context.Context, params implementIterationsParams, handoff iterationHandoff, handoffPath string) (bool, error) {
 	turn := implementerHarnessTurn{
-		iteration:      handoff.iteration,
-		label:          fmt.Sprintf("%d/%d — writing handoff", handoff.iteration, params.projectConfig.Loop.MaxIterations),
-		mode:           handoff.mode,
-		request:        implementerRequest(params, composeHandoffTurnPrompt(handoffPath)),
-		sessionID:      handoff.sessionID,
-		sessionPolicy:  resumeImplementerSessionOnly,
-		usageStartedAt: handoff.usageStartedAt,
+		iteration:     handoff.iteration,
+		usageTurn:     handoff.usageTurn,
+		label:         fmt.Sprintf("%d/%d — writing handoff", handoff.iteration, params.projectConfig.Loop.MaxIterations),
+		mode:          handoff.mode,
+		request:       implementerRequest(params, composeHandoffTurnPrompt(handoffPath)),
+		sessionID:     handoff.sessionID,
+		sessionPolicy: resumeImplementerSessionOnly,
 	}
 	written := false
 	execution, operationErr := runImplementerActivityTurn(ctx, params, turn, runrecord.HandingOff,

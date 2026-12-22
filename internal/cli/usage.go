@@ -163,8 +163,12 @@ func renderUsageIteration(renderer *ui.Renderer, iteration int, rows []ui.Row, s
 }
 
 func usageRow(entry usage.Entry) ui.Row {
+	key := fmt.Sprintf("%s (%s, %s):", entry.Role, entry.Harness, entry.Model)
+	if entry.Role == "implement" {
+		key = fmt.Sprintf("%s turn %d (%s, %s):", entry.Role, entry.Turn, entry.Harness, entry.Model)
+	}
 	return ui.Row{
-		Key:   fmt.Sprintf("%s (%s, %s):", entry.Role, entry.Harness, entry.Model),
+		Key:   key,
 		Value: usageValue(entry),
 	}
 }

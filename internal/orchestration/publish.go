@@ -505,7 +505,7 @@ func pullRequestWithBase(request tracker.PullRequest, base string) tracker.PullR
 }
 
 func parseCommitgenPullRequest(output string) (string, string, bool) {
-	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	lines := strings.Split(normalizeLineEndings(output), "\n")
 	for index, line := range lines {
 		title := strings.TrimSpace(line)
 		if title == "" {
@@ -803,7 +803,7 @@ func prWorthyEvidenceImages(directory, contents string) ([]tracker.PullRequestEv
 		notices []string
 	)
 	insideCodeBlock := false
-	for _, line := range strings.Split(strings.ReplaceAll(contents, "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(normalizeLineEndings(contents), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if isCodeFenceDelimiter(trimmed) {
 			insideCodeBlock = !insideCodeBlock
@@ -953,7 +953,7 @@ func validateEvidenceImage(path string) error {
 }
 
 func summarizeEvidenceText(contents string) string {
-	contents = strings.ReplaceAll(contents, "\r\n", "\n")
+	contents = normalizeLineEndings(contents)
 	contents = rewriteEvidenceLinks(contents)
 	contents = markdownImagePattern.ReplaceAllStringFunc(contents, markdownImageSummary)
 	contents = htmlImagePattern.ReplaceAllString(contents, "[Image omitted]")

@@ -35,12 +35,16 @@ _Avoid_: review result, approval
 The maximum number of nit findings an approve Verdict may carry while still ending a Run as approved. An approve Verdict over the budget sends its findings into another iteration.
 
 **Gate**:
-One automated check a change must pass (format, vet, style, complexity, coverage, tests, architecture), run through the project's single entry point. syl runs the Gates itself after each implementer turn, out of the agent's reach; a red Gate sends the work back to the implementer before any review.
+One automated check a change must pass (format, vet, style, complexity, coverage, tests, architecture), run through the project's single entry point. syl runs the Gates itself when an implementer turn ends without an unfinished-work block, or when the continuation limit is reached; the Gates are out of the agent's reach, and a red Gate sends the work back to the implementer before any review.
 _Avoid_: CI, checks, quality check
 
 **Gate attempt**:
-One run of the Gates within an iteration. Counted separately from iterations — an iteration is one implementer turn plus one reviewer turn, and a red Gate consumes no iteration. The count resets when the Gates go green.
+One run of the Gates after the implementer finishes its work, including any continuation turns. Counted separately from iterations — an iteration is one implementer turn plus one reviewer turn, and a red Gate consumes no iteration. The count resets when the Gates go green.
 _Avoid_: retry, gate iteration
+
+**Continuation turn**:
+An implementer turn that resumes the same implementer session after the previous turn ended with a complete `INCOMPLETE:` block. It carries the remaining work into the prompt and does not consume a Gate attempt or an iteration. syl allows at most two continuation turns before running the Gates; the count restarts after each Gate run.
+_Avoid_: retry, iteration
 
 **Evidence**:
 What the implementer records after exercising its change in the running software — what it exercised, how, what it observed, and the outcome — plus supporting files such as screenshots and logs. Kept per iteration in the Run record, never committed to the branch, and judged by the reviewer alongside the diff. Only images marked PR-worthy leave the Run record.

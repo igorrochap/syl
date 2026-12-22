@@ -18,7 +18,6 @@ import (
 	claudetranscript "github.com/igorrochap/syl/internal/harness/claude/transcript"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
-	"github.com/igorrochap/syl/internal/usage"
 	"github.com/igorrochap/syl/internal/verdict"
 )
 
@@ -556,7 +555,7 @@ func TestImplementerUsageSplitsAtTheRollover(t *testing.T) {
 		},
 		writeHandoff: true,
 		// The handoff turn grows the cumulative total of the iteration 1 session.
-		handoffHook: func() { writeCodexRollout(t, home, "implement-1", 100) },
+		handoffHook: func() { appendRolloverCodexRollout(t, home, "implement-1", 100) },
 	}
 
 	outcome := runRolloverScenario(t, rolloverScenario{
@@ -567,20 +566,39 @@ func TestImplementerUsageSplitsAtTheRollover(t *testing.T) {
 	if outcome.err != nil {
 		t.Fatalf("runImplementIterations() error = %v", outcome.err)
 	}
-	inputTokens := implementInputTokensByIteration(t, outcome.recorder)
-	if inputTokens[1] != 100 || inputTokens[2] != 30 {
-		t.Fatalf("implement input tokens by iteration = %v, want iteration 1 to include the handoff turn (100) and iteration 2 only its fresh session (30)", inputTokens)
+	inputTokens := implementInputTokensByTurn(t, outcome.recorder)
+	if inputTokens["1/0"] != 80 || inputTokens["1/9"] != 20 || inputTokens["1/0"]+inputTokens["1/9"] != 100 {
+		t.Fatalf("implement input tokens by iteration/turn = %v, want Gate turn 0 to record 80 and handoff turn 9 to record its own 20-token window", inputTokens)
 	}
 }
 
 func writeCodexRollout(t *testing.T, home, sessionID string, inputTokens int) {
+	t.Helper()
+	writeCodexRolloutWithMode(t, home, sessionID, inputTokens, os.O_TRUNC)
+}
+
+func appendRolloverCodexRollout(t *testing.T, home, sessionID string, inputTokens int) {
+	t.Helper()
+	writeCodexRolloutWithMode(t, home, sessionID, inputTokens, os.O_APPEND)
+}
+
+func writeCodexRolloutWithMode(t *testing.T, home, sessionID string, inputTokens int, mode int) {
 	t.Helper()
 	directory := filepath.Join(home, ".codex", "sessions", "2026", "11", "25")
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	line := fmt.Sprintf(`{"timestamp":%q,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%d,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":%d}}}}`+"\n", time.Now().UTC().Format(time.RFC3339Nano), inputTokens, inputTokens+1)
-	if err := os.WriteFile(filepath.Join(directory, "rollout-20261125T000000-"+sessionID+".jsonl"), []byte(line), 0o644); err != nil {
+	path := filepath.Join(directory, "rollout-20261125T000000-"+sessionID+".jsonl")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|mode, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(line); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -710,29 +728,23 @@ func TestClaudeImplementerUsageSplitsAtTheRollover(t *testing.T) {
 	if outcome.err != nil {
 		t.Fatalf("runImplementIterations() error = %v", outcome.err)
 	}
-	inputTokens := implementInputTokensByIteration(t, outcome.recorder)
-	if inputTokens[1] != 30 || inputTokens[2] != 5 {
-		t.Fatalf("implement input tokens by iteration = %v, want iteration 1 to include its turn and the handoff turn (30) and iteration 2 only its fresh session (5)", inputTokens)
+	inputTokens := implementInputTokensByTurn(t, outcome.recorder)
+	if inputTokens["1/0"] != 10 || inputTokens["1/9"] != 20 || inputTokens["2/0"] != 5 {
+		t.Fatalf("implement input tokens by iteration/turn = %v, want Gate turn 0 to record 10, handoff turn 9 to record 20, and next iteration turn 0 to record 5", inputTokens)
 	}
 }
 
-// implementInputTokensByIteration folds the recorded usage the way the Run's
-// usage artifact does, keeping the last entry per iteration and Role.
-func implementInputTokensByIteration(t *testing.T, recorder *memoryRunRecorder) map[int]int64 {
+func implementInputTokensByTurn(t *testing.T, recorder *memoryRunRecorder) map[string]int64 {
 	t.Helper()
-	artifact := usage.NewArtifact()
+	inputTokens := map[string]int64{}
 	for _, entry := range recorder.usage {
-		artifact.Upsert(entry)
-	}
-	inputTokens := map[int]int64{}
-	for _, entry := range artifact.Entries {
 		if entry.Role != "implement" {
 			continue
 		}
 		if entry.Metrics == nil {
-			t.Fatalf("implement usage for iteration %d is untracked: %s", entry.Iteration, entry.Reason)
+			t.Fatalf("implement usage turn %d is untracked: %s", entry.Turn, entry.Reason)
 		}
-		inputTokens[entry.Iteration] = entry.Metrics.InputTokens
+		inputTokens[fmt.Sprintf("%d/%d", entry.Iteration, entry.Turn)] = entry.Metrics.InputTokens
 	}
 	return inputTokens
 }

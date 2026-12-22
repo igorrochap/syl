@@ -217,6 +217,13 @@ func (r *memoryRunRecorder) RecordImplementTurn(iteration int, feed, transcript 
 	return nil
 }
 
+func (r *memoryRunRecorder) RecordImplementContinuationTurn(iteration, turn int, feed, transcript string) error {
+	base := fmt.Sprintf("iteration-%02d-implement-continuation-%02d", iteration, turn)
+	r.files[base+".feed"] = feed
+	r.files[base+".transcript"] = transcript
+	return nil
+}
+
 func (r *memoryRunRecorder) RecordImplementReviewFeed(iteration, turn int, feed string) (string, error) {
 	name := fmt.Sprintf("iteration-%02d-implement-turn-%02d.feed", iteration, turn)
 	r.files[name] = feed
@@ -297,6 +304,10 @@ func (r *failingRoleArtifactRecorder) RecordImplementTurn(iteration int, feed, t
 		return r.err
 	}
 	return r.memoryRunRecorder.RecordImplementTurn(iteration, feed, transcript)
+}
+
+func (r *failingRoleArtifactRecorder) RecordImplementContinuationTurn(iteration, turn int, feed, transcript string) error {
+	return r.memoryRunRecorder.RecordImplementContinuationTurn(iteration, turn, feed, transcript)
 }
 
 func (r *failingRoleArtifactRecorder) RecordReviewOutput(iteration int, review ReviewExecution) error {
@@ -2462,6 +2473,23 @@ func TestDiskRunRecorderFlushesSessionsAfterEachRole(t *testing.T) {
 			"iteration 1 review: review-1\n"+
 			"iteration 2 implement: implement-2\n",
 	)
+}
+
+func TestDiskRunRecorderPreservesImplementContinuationTurn(t *testing.T) {
+	runDir := t.TempDir()
+	recorder := &diskRunRecorder{dir: runDir, writer: runrecord.NewWriter(runDir)}
+	if err := recorder.RecordImplementContinuationTurn(1, 1, "feed", "transcript"); err != nil {
+		t.Fatalf("RecordImplementContinuationTurn() error = %v", err)
+	}
+	for path, want := range map[string]string{
+		"iteration-01-implement-continuation-01.feed":       "feed",
+		"iteration-01-implement-continuation-01.transcript": "transcript",
+	} {
+		contents, err := os.ReadFile(filepath.Join(runDir, path))
+		if err != nil || string(contents) != want {
+			t.Errorf("%s = %q, error = %v; want %q", path, contents, err, want)
+		}
+	}
 }
 
 func assertSessionsArtifact(t *testing.T, runDir, want string) {

@@ -44,9 +44,13 @@ type Metrics struct {
 	TotalTokens           int64   `json:"total_tokens"`
 }
 
-// Entry is one role invocation in one implement iteration.
+// Entry is one role invocation in an iteration. Turn distinguishes invocations
+// of the same role. Implementer Gate attempt n starts at 3*(n-1), with the
+// next two keys reserved for continuations. The rollover handoff uses
+// 3*max_gate_attempts.
 type Entry struct {
 	Iteration int      `json:"iteration"`
+	Turn      int      `json:"turn,omitempty"`
 	Role      string   `json:"role"`
 	Harness   string   `json:"harness"`
 	Model     string   `json:"model"`
@@ -71,10 +75,10 @@ func NewArtifact() Artifact {
 	}
 }
 
-// Upsert replaces the entry for a role in an iteration and keeps output stable.
+// Upsert replaces the entry for the same iteration, role, and turn.
 func (a *Artifact) Upsert(entry Entry) {
 	for index := range a.Entries {
-		if a.Entries[index].Iteration == entry.Iteration && a.Entries[index].Role == entry.Role {
+		if a.Entries[index].Iteration == entry.Iteration && a.Entries[index].Role == entry.Role && a.Entries[index].Turn == entry.Turn {
 			a.Entries[index] = entry
 			sortEntries(a.Entries)
 			return
@@ -89,7 +93,10 @@ func sortEntries(entries []Entry) {
 		if entries[i].Iteration != entries[j].Iteration {
 			return entries[i].Iteration < entries[j].Iteration
 		}
-		return entries[i].Role < entries[j].Role
+		if entries[i].Role != entries[j].Role {
+			return entries[i].Role < entries[j].Role
+		}
+		return entries[i].Turn < entries[j].Turn
 	})
 }
 
@@ -154,6 +161,7 @@ func ParseArtifact(path string, contents []byte) (Artifact, error) {
 // is recorded at run time so resumed sessions can be split correctly.
 type Invocation struct {
 	Iteration  int
+	Turn       int
 	Role       string
 	Harness    string
 	Model      string
@@ -217,6 +225,7 @@ func CollectTranscriptInvocation(invocation Invocation, projectRoot, homeDir, cl
 func newInvocationEntry(invocation Invocation) Entry {
 	return Entry{
 		Iteration: invocation.Iteration,
+		Turn:      invocation.Turn,
 		Role:      invocation.Role,
 		Harness:   invocation.Harness,
 		Model:     invocation.Model,

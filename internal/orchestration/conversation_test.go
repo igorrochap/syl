@@ -1186,6 +1186,35 @@ func TestQuestionAnswerSupportsBackslashContinuation(t *testing.T) {
 	}
 }
 
+func TestRunHarnessConversationContinuesIncompleteWorkAfterQuestionAnswer(t *testing.T) {
+	adapter := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "implement-session"},
+			{Type: harness.EventAssistantText, Text: "QUESTION:\nWhich database?\nEND QUESTION"},
+		}},
+		resumes: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "implement-session"},
+			{Type: harness.EventAssistantText, Text: "INCOMPLETE:\nfinish the migration\nEND INCOMPLETE"},
+		}},
+	}
+	questions := NewQuestionHandler(strings.NewReader("Use SQLite.\n"), io.Discard, "#42", nil, nil)
+
+	result, err := runHarnessConversation(context.Background(), adapter, func(ctx context.Context) (harness.Stream, error) {
+		return adapter.Run(ctx, harness.Request{})
+	}, conversationOptions{
+		output: io.Discard, mode: ParsedHarnessOutput, questions: questions, role: implementRole,
+	})
+	if err != nil {
+		t.Fatalf("runHarnessConversation() error = %v", err)
+	}
+	if len(adapter.resumeCalls) != 1 || adapter.resumeCalls[0].prompt != "Use SQLite." {
+		t.Fatalf("resume calls = %#v, want answered question before continuation marker", adapter.resumeCalls)
+	}
+	if remaining, found := incompleteImplementerTurn(implementExecution{Transcript: result.Transcript}); !found || remaining != "finish the migration" {
+		t.Fatalf("incompleteImplementerTurn() = (%q, %t), want answered question followed by incomplete work", remaining, found)
+	}
+}
+
 func TestQuestionAnswerRepromptsAfterEmptyLine(t *testing.T) {
 	adapter := &scriptedConversationAdapter{
 		runs: [][]harness.Event{{
