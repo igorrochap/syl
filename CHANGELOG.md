@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.63.1 (2026-12-22)
+
+### Bug Fixes
+
+- **scripts**: Fix race condition in concurrent quality test trap
+  ([#428](https://github.com/igorrochap/syl/pull/428),
+  [`d7c0a1f`](https://github.com/igorrochap/syl/commit/d7c0a1fba4bfc361b7ea742b0315f3af30ec5eec))
+
+
 ## v1.63.0 (2026-12-22)
 
 ### Documentation
