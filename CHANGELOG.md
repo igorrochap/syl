@@ -2,6 +2,39 @@
 
 <!-- version list -->
 
+## v1.61.0 (2026-12-22)
+
+### Bug Fixes
+
+- **orchestration**: Improve PR format and evidence summary handling
+  ([#408](https://github.com/igorrochap/syl/pull/408),
+  [`3774016`](https://github.com/igorrochap/syl/commit/37740162a0bc9580008c7966e30bca5888efc257))
+
+- **orchestration**: Preserve code spans in evidence field values
+  ([#408](https://github.com/igorrochap/syl/pull/408),
+  [`3774016`](https://github.com/igorrochap/syl/commit/37740162a0bc9580008c7966e30bca5888efc257))
+
+- **orchestration**: Preserve line and list structure in evidence summary
+  ([#408](https://github.com/igorrochap/syl/pull/408),
+  [`3774016`](https://github.com/igorrochap/syl/commit/37740162a0bc9580008c7966e30bca5888efc257))
+
+### Features
+
+- **orchestration**: Append referenced local files to evidence summary
+  ([#408](https://github.com/igorrochap/syl/pull/408),
+  [`3774016`](https://github.com/igorrochap/syl/commit/37740162a0bc9580008c7966e30bca5888efc257))
+
+- **orchestration**: Render non-blocking findings under a headed section
+  ([#408](https://github.com/igorrochap/syl/pull/408),
+  [`3774016`](https://github.com/igorrochap/syl/commit/37740162a0bc9580008c7966e30bca5888efc257))
+
+### Refactoring
+
+- **orchestration**: Enhance evidence summary formatting and truncation
+  ([#408](https://github.com/igorrochap/syl/pull/408),
+  [`3774016`](https://github.com/igorrochap/syl/commit/37740162a0bc9580008c7966e30bca5888efc257))
+
+
 ## v1.60.0 (2026-12-21)
 
 ### Features
