@@ -27,6 +27,7 @@ type RunRecorder interface {
 	AppendSpanTranscript(spanID string, contents []byte) error
 	RecordUsage(entry usage.Entry) error
 	RecordImplementTurn(iteration int, feed, transcript string) error
+	RecordImplementContinuationTurn(iteration, turn int, feed, transcript string) error
 	RecordImplementReviewFeed(iteration, turn int, feed string) (string, error)
 	RecordFailure(iteration int, role, summary string) error
 	RecordReviewDiff(iteration int, diff string) (string, error)
@@ -242,6 +243,10 @@ func (recorder *diskRunRecorder) RecordWorktreeSetupOutput(contents []byte) erro
 
 func (recorder *diskRunRecorder) RecordImplementTurn(iteration int, feed, transcript string) error {
 	return recorder.writer.WriteImplementTurn(iteration, feed, transcript)
+}
+
+func (recorder *diskRunRecorder) RecordImplementContinuationTurn(iteration, turn int, feed, transcript string) error {
+	return recorder.writer.WriteImplementContinuationTurn(iteration, turn, feed, transcript)
 }
 
 func (recorder *diskRunRecorder) RecordImplementReviewFeed(iteration, turn int, feed string) (string, error) {

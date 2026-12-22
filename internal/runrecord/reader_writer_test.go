@@ -21,6 +21,22 @@ func newRunDirectory(t *testing.T) (originRoot, runDir string) {
 	return originRoot, runDir
 }
 
+func TestWriteImplementContinuationTurn(t *testing.T) {
+	writer := NewWriter(t.TempDir())
+	if err := writer.WriteImplementContinuationTurn(2, 1, "continuation feed", "continuation transcript"); err != nil {
+		t.Fatalf("WriteImplementContinuationTurn() error = %v", err)
+	}
+	for path, want := range map[string]string{
+		"iteration-02-implement-continuation-01.feed":       "continuation feed",
+		"iteration-02-implement-continuation-01.transcript": "continuation transcript",
+	} {
+		contents, err := os.ReadFile(filepath.Join(writer.Directory(), path))
+		if err != nil || string(contents) != want {
+			t.Errorf("%s = %q, error = %v; want %q", path, contents, err, want)
+		}
+	}
+}
+
 func writeRunFile(t *testing.T, runDir, name, contents string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(runDir, name), []byte(contents), 0o644); err != nil {

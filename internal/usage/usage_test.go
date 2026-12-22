@@ -13,6 +13,16 @@ import (
 	"github.com/igorrochap/syl/internal/testutil"
 )
 
+func TestUsageArtifactKeepsEachImplementerTurn(t *testing.T) {
+	artifact := NewArtifact()
+	artifact.Upsert(Entry{Iteration: 1, Role: "implement", Turn: 1, Reason: "first continuation"})
+	artifact.Upsert(Entry{Iteration: 1, Role: "implement", Turn: 2, Reason: "second continuation"})
+	artifact.Upsert(Entry{Iteration: 1, Role: "implement", Turn: 1, Reason: "updated first continuation"})
+	if len(artifact.Entries) != 2 || artifact.Entries[0].Turn != 1 || artifact.Entries[0].Reason != "updated first continuation" || artifact.Entries[1].Turn != 2 {
+		t.Fatalf("continuation usage entries = %#v, want distinct ordered turn entries", artifact.Entries)
+	}
+}
+
 func TestCollectClaudeKeepsLastSnapshotIncludesSubagentsAndSplitsWindows(t *testing.T) {
 	projectRoot := t.TempDir()
 	home := t.TempDir()

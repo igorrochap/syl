@@ -25,6 +25,11 @@ Ambiguity should have been resolved during planning, and trivial choices should 
 
 	implementerEvidenceInstruction = `Before ending this implementer turn, use the vendored verify skill to exercise the change in the running software and save Evidence to %s. Do not commit Evidence; it stays with this Run.`
 	gateWaitInstruction            = `When the project has scripts/quality.sh, run it before ending this turn. Wait until the script exits; silence does not mean the script failed or stopped. Repair every reported failure and run the script again. You may end this turn with a QUESTION: block using the required format.`
+	incompleteTurnInstruction      = `If you have unfinished work at the end of this turn, end with exactly this block:
+
+INCOMPLETE:
+<the remaining work, one or more lines>
+END INCOMPLETE`
 
 	implementPrompt = `/implement
 
@@ -35,6 +40,8 @@ Implement the ticket below in the current project. Use the vendored implement sk
 ` + implementerEvidenceInstruction + `
 
 ` + gateWaitInstruction + `
+
+` + incompleteTurnInstruction + `
 
 Ticket: %s
 Title: %s
@@ -52,6 +59,8 @@ Fix every [blocking] finding; you cannot decline a [blocking] finding. Fix every
 
 ` + gateWaitInstruction + `
 
+` + incompleteTurnInstruction + `
+
 Ticket: %s
 
 Blocking findings:
@@ -68,6 +77,8 @@ Nits:
 
 ` + gateWaitInstruction + `
 
+` + incompleteTurnInstruction + `
+
 Ticket: %s
 Title: %s
 
@@ -75,6 +86,25 @@ Ticket body (including acceptance criteria):
 %s
 
 Gate attempt result:
+%s`
+
+	continuationImplementPrompt = `Continue the ticket below and complete it. Resume the existing implementer session. Finish the remaining work listed here, then complete any other unfinished ticket work. Leave the working tree with the changes for review and do not commit or push changes.
+
+` + questionProtocolInstruction + `
+
+` + implementerEvidenceInstruction + `
+
+` + gateWaitInstruction + `
+
+` + incompleteTurnInstruction + `
+
+Ticket: %s
+Title: %s
+
+Ticket body (including acceptance criteria):
+%s
+
+Remaining work:
 %s`
 
 	rolloverSeedPrompt = `Before doing any work, read the Rollover handoff document at %s. It supplements the ticket and all carried-over findings in this prompt; it does not replace them.
@@ -158,6 +188,11 @@ func composeGateAttemptPrompt(
 		"#"+strconv.Itoa(ticket.Number), ticket.Title, ticket.Body, gateAttemptResult,
 	)
 	return appendPromptContext(prompt, options.additionalContext)
+}
+
+func composeContinuationPrompt(ticket tracker.Ticket, remainingWork, evidenceDirectory, additionalContext string) string {
+	prompt := fmt.Sprintf(continuationImplementPrompt, evidenceDirectory, "#"+strconv.Itoa(ticket.Number), ticket.Title, ticket.Body, remainingWork)
+	return appendPromptContext(prompt, additionalContext)
 }
 
 func composeHandoffTurnPrompt(handoffPath string) string {

@@ -564,7 +564,7 @@ func TestImplementReviewUsageUsesClaudeConfigDir(t *testing.T) {
 		t.Fatalf("successful reviewer usage = %#v, want tracked alternate-root usage", recorder.usage)
 	}
 	now := time.Now()
-	implementerUsage := implementUsage(params, 1, implementExecution{SessionIDs: []string{sessionID}},
+	implementerUsage := implementUsage(params, 1, 0, implementExecution{SessionIDs: []string{sessionID}},
 		now.Add(-time.Second), now.Add(time.Second))
 	if !implementerUsage.Tracked || implementerUsage.Metrics == nil || implementerUsage.Metrics.InputTokens != 10 {
 		t.Fatalf("implementer usage = %#v, want tracked alternate-root usage", implementerUsage)

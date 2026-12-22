@@ -14,6 +14,10 @@ type streamMarkerParser struct {
 	hidden bool
 }
 
+func normalizeLineEndings(value string) string {
+	return strings.ReplaceAll(value, "\r\n", "\n")
+}
+
 // streamMarkerParser follows questionParser's chunk-buffering pattern. The
 // review contract puts the structured verdict at the end of each turn, so the
 // live feed can treat everything from the canonical marker onward as opaque;

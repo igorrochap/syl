@@ -48,5 +48,8 @@ check the agent finds inconvenient.
 - Red Gates are counted as **Gate attempts**, separately from iterations
   (`loop.max_gate_attempts`, default 3). Reaching the limit ends the Run as
   `exhausted`, and the Run record names which limit was reached.
+- A continuation turn resumes the same implementer session after a complete
+  `INCOMPLETE:` block. It does not use a Gate attempt; syl runs the Gates only
+  after the continuation limit is reached or a turn ends without the block.
 - A project without `scripts/quality.sh` records "no gate" and proceeds to review;
   the PR's Verification section states "none".

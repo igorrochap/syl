@@ -111,7 +111,7 @@ type parsedGateSummary struct {
 var gateOrder = []string{"format", "vet", "style", "complexity", "coverage", "tests", "architecture"}
 
 func parseGateSummary(output string) parsedGateSummary {
-	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	lines := strings.Split(normalizeLineEndings(output), "\n")
 	headerIndex := -1
 	headerCount := 0
 	for index, line := range lines {

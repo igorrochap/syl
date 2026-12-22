@@ -799,9 +799,12 @@ type implementReviewParams struct {
 }
 
 type implementTurnParams struct {
-	iteration       int
-	findings        []verdict.Finding
-	previousSession string
+	iteration             int
+	findings              []verdict.Finding
+	previousSession       string
+	continuationRemaining string
+	continuationNumber    int
+	usageTurn             int
 	// recoverySessionTurn marks the first implementer turn carried from the Predecessor.
 	recoverySessionTurn bool
 	evidenceDirectory   string
@@ -810,6 +813,8 @@ type implementTurnParams struct {
 	mode                HarnessOutputMode
 	usageStartedAt      time.Time
 }
+
+const maxImplementContinuationTurns = 2
 
 func runImplementIterations(
 	ctx context.Context,
@@ -828,11 +833,10 @@ func runImplementIterations(
 	for iteration := startIteration; iteration <= params.projectConfig.Loop.MaxIterations; iteration++ {
 		iterations = iteration
 		mode := harnessOutputMode(params.verbose, params.raw)
-		iterationStartedAt := spanNow(params.clock)
 		cycle := implementGateCycleParams{
 			iteration: iteration, findings: findings, previousSession: previousImplementerSession,
 			previousReviewerSession: previousReviewerSession, rolloverSeedPath: rolloverSeedPath,
-			usageStartedAt: iterationStartedAt, mode: mode,
+			mode: mode,
 		}
 		iterationResult, err := runOneImplementIteration(ctx, params, cycle, &branchGate)
 		if err != nil {
@@ -854,7 +858,7 @@ func runImplementIterations(
 		}
 		previousImplementerSession, rolloverSeedPath, err = rollOverImplementer(ctx, params, iterationHandoff{
 			iteration: iteration, sessionID: previousImplementerSession,
-			usageStartedAt: iterationStartedAt, mode: mode,
+			usageTurn: params.projectConfig.Loop.MaxGateAttempts * (maxImplementContinuationTurns + 1), mode: mode,
 		})
 		if err != nil {
 			return 0, verdict.Verdict{}, nil, publicationGateVerification{}, err
@@ -1035,6 +1039,9 @@ func recoveryImplementRequest(
 	turn implementTurnParams,
 ) (harness.Request, implementerSessionPolicy, error) {
 	request := implementerRequest(params, implementTurnPrompt(params, turn))
+	if turn.continuationNumber > 0 {
+		return request, resumeImplementerSessionOnly, nil
+	}
 	if !turn.recoverySessionTurn {
 		if turn.gateAttemptFeedback != nil {
 			return request, resumeImplementerSessionOnly, nil
@@ -1127,7 +1134,6 @@ type implementGateCycleParams struct {
 	previousSession           string
 	previousReviewerSession   string
 	rolloverSeedPath          string
-	usageStartedAt            time.Time
 	mode                      HarnessOutputMode
 	previousGateAttempts      int
 	previousGateAttemptResult *implementGateTurnResult
@@ -1219,14 +1225,20 @@ func runImplementerGateTurn(
 	if previousGateAttemptFeedback != nil {
 		turnFindings = nil
 	}
+	usageTurn := (attemptNumber - 1) * (maxImplementContinuationTurns + 1)
 	implementResult, err := runImplementTurn(ctx, params, implementTurnParams{
 		iteration: iteration, findings: turnFindings, previousSession: previousSession,
 		evidenceDirectory:   params.recorder.EvidenceDirectory(iteration),
 		rolloverSeedPath:    cycle.rolloverSeedPath,
 		gateAttemptFeedback: previousGateAttemptFeedback, mode: cycle.mode,
 		recoverySessionTurn: recoverySessionTurn,
-		usageStartedAt:      cycle.usageStartedAt,
+		usageStartedAt:      spanNow(params.clock),
+		usageTurn:           usageTurn,
 	})
+	if err != nil {
+		return implementGateTurnResult{}, err
+	}
+	implementResult, err = continueIncompleteImplementerTurns(ctx, params, cycle, attemptNumber, implementResult)
 	if err != nil {
 		return implementGateTurnResult{}, err
 	}
@@ -1258,6 +1270,52 @@ func runImplementerGateTurn(
 		ran: true, feedback: result.gateFeedback,
 	}
 	return result, nil
+}
+
+func continueIncompleteImplementerTurns(
+	ctx context.Context,
+	params implementIterationsParams,
+	cycle implementGateCycleParams,
+	gateAttempt int,
+	implementResult implementExecution,
+) (implementExecution, error) {
+	iteration := cycle.iteration
+	continuationTurns := 0
+	continuationNumber := (gateAttempt - 1) * maxImplementContinuationTurns
+	var err error
+	for remainingWork, shouldContinue := shouldContinueImplementerTurn(implementResult, continuationTurns); shouldContinue; remainingWork, shouldContinue = shouldContinueImplementerTurn(implementResult, continuationTurns) {
+		sessionID := lastUsableSessionID(implementResult.SessionIDs)
+		if sessionID == "" {
+			break
+		}
+		continuationTurns++
+		continuationNumber++
+		usageTurn := (gateAttempt-1)*(maxImplementContinuationTurns+1) + continuationTurns
+		implementResult, err = runImplementTurn(ctx, params, implementTurnParams{
+			iteration: iteration, previousSession: sessionID, continuationRemaining: remainingWork,
+			continuationNumber: continuationNumber, evidenceDirectory: params.recorder.EvidenceDirectory(iteration),
+			usageTurn: usageTurn,
+			mode:      cycle.mode,
+		})
+		if err != nil {
+			return implementExecution{}, err
+		}
+		if err := params.recorder.RecordImplementContinuationTurn(iteration, continuationNumber, implementResult.Feed, implementResult.Transcript); err != nil {
+			return implementExecution{}, fmt.Errorf("record implementer continuation turn: %w", err)
+		}
+	}
+	return implementResult, nil
+}
+
+func incompleteImplementerTurn(execution implementExecution) (string, bool) {
+	return incompleteWork(execution.Transcript)
+}
+
+func shouldContinueImplementerTurn(execution implementExecution, continuationTurns int) (string, bool) {
+	if continuationTurns >= maxImplementContinuationTurns {
+		return "", false
+	}
+	return incompleteImplementerTurn(execution)
 }
 
 func resolveBranchGate(ctx context.Context, params implementIterationsParams, branchGate *branchGateSource) error {
@@ -1501,6 +1559,7 @@ func runImplementTurn(
 			}
 		}(),
 		usageStartedAt: turn.usageStartedAt,
+		usageTurn:      turn.usageTurn,
 	})
 	if err != nil {
 		failure := recordFailedImplementExecution(params.recorder, turn.iteration, execution, err)
@@ -1536,9 +1595,10 @@ type implementerHarnessTurn struct {
 	sessionID            string
 	sessionPolicy        implementerSessionPolicy
 	freshRecoveryRequest func(context.Context) (harness.Request, error)
-	// usageStartedAt opens the usage window of the whole iteration, so the
-	// iteration's single usage entry covers every implementer turn in it.
+	// usageStartedAt opens this Harness turn's usage window. Gate-attempt turns
+	// and their continuations use a distinct usage key for each Harness turn.
 	usageStartedAt time.Time
+	usageTurn      int
 }
 
 // runImplementerHarnessTurn runs one implementer turn inside its Activity span
@@ -1573,7 +1633,7 @@ func runImplementerActivityTurn(
 	if usageStartedAt.IsZero() {
 		usageStartedAt = span.start.StartedAt
 	}
-	recordRoleUsage(params.recorder, implementUsage(params, turn.iteration, execution, usageStartedAt, spanNow(params.clock)))
+	recordRoleUsage(params.recorder, implementUsage(params, turn.iteration, turn.usageTurn, execution, usageStartedAt, spanNow(params.clock)))
 	return execution, spanErr
 }
 
@@ -1608,9 +1668,12 @@ func runImplementerRoleInSpan(
 
 func implementActivityLabel(params implementIterationsParams, turn implementTurnParams) string {
 	label := "implementing"
-	if turn.gateAttemptFeedback != nil {
+	switch {
+	case turn.continuationNumber > 0:
+		label = fmt.Sprintf("continuing implementation (%d)", turn.continuationNumber)
+	case turn.gateAttemptFeedback != nil:
 		label = "addressing Gate failure"
-	} else if turn.iteration > 1 {
+	case turn.iteration > 1:
 		label = fmt.Sprintf("revising %d finding(s)", len(turn.findings))
 	}
 	if annotation := rolloverSessionAnnotation(params, turn); annotation != "" {
@@ -1623,6 +1686,9 @@ func implementTurnPrompt(params implementIterationsParams, turn implementTurnPar
 	options := implementPromptOptions{
 		evidenceDirectory: turn.evidenceDirectory,
 		rolloverSeedPath:  turn.rolloverSeedPath, additionalContext: params.additionalContext,
+	}
+	if turn.continuationNumber > 0 {
+		return composeContinuationPrompt(params.ticket, turn.continuationRemaining, turn.evidenceDirectory, params.additionalContext)
 	}
 	if turn.gateAttemptFeedback != nil {
 		return composeGateAttemptPrompt(params.ticket, options, formatGateAttemptFeedback(*turn.gateAttemptFeedback))
@@ -1651,11 +1717,13 @@ func implementerRequest(params implementIterationsParams, prompt string) harness
 func implementUsage(
 	params implementIterationsParams,
 	iteration int,
+	turn int,
 	execution implementExecution,
 	startedAt, endedAt time.Time,
 ) usage.Entry {
 	return usage.CollectInvocation(usage.Invocation{
 		Iteration:  iteration,
+		Turn:       turn,
 		Role:       implementRole,
 		Harness:    string(params.projectConfig.Roles.Implement.Harness),
 		Model:      params.projectConfig.Roles.Implement.Model,

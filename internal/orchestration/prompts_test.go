@@ -35,6 +35,12 @@ Before ending this implementer turn, use the vendored verify skill to exercise t
 
 When the project has scripts/quality.sh, run it before ending this turn. Wait until the script exits; silence does not mean the script failed or stopped. Repair every reported failure and run the script again. You may end this turn with a QUESTION: block using the required format.
 
+If you have unfinished work at the end of this turn, end with exactly this block:
+
+INCOMPLETE:
+<the remaining work, one or more lines>
+END INCOMPLETE
+
 Ticket: #42
 Title: Concentrate prompts
 
@@ -260,10 +266,22 @@ func TestImplementerWorkPromptsContainGateWaitInstructionOnce(t *testing.T) {
 		if got := strings.Count(prompt, gateWaitInstruction); got != 1 {
 			t.Errorf("%s prompt contains Gate wait instruction %d times, want once", name, got)
 		}
+		if !strings.Contains(prompt, incompleteTurnInstruction) {
+			t.Errorf("%s prompt lacks unfinished work instruction", name)
+		}
 	}
 
 	if strings.Contains(composeHandoffTurnPrompt("/tmp/handoff.md"), gateWaitInstruction) {
 		t.Fatal("handoff prompt contains the Gate wait instruction")
+	}
+}
+
+func TestComposeContinuationPromptIncludesRemainingWorkAndCompletionRequest(t *testing.T) {
+	got := composeContinuationPrompt(tracker.Ticket{Number: 404, Title: "Continue", Body: "Ticket body"}, "finish parser", "/tmp/evidence-1", "Use the configured API")
+	for _, want := range []string{"complete it", "Ticket: #404", "Ticket body", "Remaining work:\nfinish parser", "Resume the existing implementer session", incompleteTurnInstruction, "Use the configured API"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("continuation prompt lacks %q: %s", want, got)
+		}
 	}
 }
 

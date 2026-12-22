@@ -264,6 +264,9 @@ func TestUsageRendersLatestAndNamedRunWithoutCrossHarnessTotal(t *testing.T) {
 				CacheWriteInputTokens: 10, OutputTokens: 24_200, ReasoningOutputTokens: 13_700,
 				TotalTokens: 2_024_200, WeightedEstimate: 999,
 			}},
+			{Iteration: 1, Turn: 1, Role: "implement", Harness: "codex", Model: "gpt-5.6-luna", Tracked: true, Metrics: &usage.Metrics{
+				InputTokens: 5, OutputTokens: 2, TotalTokens: 7,
+			}},
 			{Iteration: 1, Role: "review", Harness: "claude", Model: "claude-sonnet-5", Tracked: true, Metrics: &usage.Metrics{
 				InputTokens: 20, OutputTokens: 3, CacheWriteTokens: 8, CacheReadTokens: 10, WeightedEstimate: 34,
 			}},
@@ -280,8 +283,10 @@ func TestUsageRendersLatestAndNamedRunWithoutCrossHarnessTotal(t *testing.T) {
 	output := stdout.String()
 	for _, expected := range []string{
 		"iteration 1",
-		"implement (codex, gpt-5.6-luna):   input 2.0M (96% cached) · output 24.2k (13.7k reasoning)",
-		"review (claude, claude-sonnet-5):  weighted_estimate=34.00",
+		"implement turn 0 (codex, gpt-5.6-luna):  input 2.0M (96% cached) · output 24.2k (13.7k reasoning)",
+		"implement turn 1 (codex, gpt-5.6-luna):  input 5 (0% cached) · output 2 (0 reasoning)",
+		"review (claude, claude-sonnet-5):",
+		"weighted_estimate=34.00",
 		"input_tokens=20",
 		"cache_write_tokens=8",
 		"cache_read_tokens=10",
@@ -320,6 +325,9 @@ func TestUsageOutputMatchesPlainAndStyledGoldens(t *testing.T) {
 		Entries: []usage.Entry{
 			{Iteration: 1, Role: "implement", Harness: "codex", Model: "gpt-5.6-luna", Tracked: true, Metrics: &usage.Metrics{
 				InputTokens: 2_000, CachedInputTokens: 1_000, OutputTokens: 80, ReasoningOutputTokens: 40,
+			}},
+			{Iteration: 1, Turn: 1, Role: "implement", Harness: "codex", Model: "gpt-5.6-luna", Tracked: true, Metrics: &usage.Metrics{
+				InputTokens: 5, OutputTokens: 2,
 			}},
 			{Iteration: 1, Role: "review", Harness: "claude", Model: "claude-sonnet-5", Reason: "Claude transcript is missing"},
 			{Iteration: 2, Role: "review", Harness: "claude", Model: "claude-sonnet-5", Tracked: true, Metrics: &usage.Metrics{
@@ -571,8 +579,9 @@ func TestUsageReportsUnavailableFallbackRolesWithoutFailing(t *testing.T) {
 	}
 	output := stdout.String()
 	for _, expected := range []string{
-		"implement (codex, gpt-5.6-luna):   usage unavailable",
-		"review (claude, claude-sonnet-5):  usage unavailable",
+		"implement turn 0 (codex, gpt-5.6-luna):  usage unavailable",
+		"review (claude, claude-sonnet-5):",
+		"usage unavailable",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("unavailable usage output = %q, want %q", output, expected)
@@ -598,7 +607,7 @@ func TestUsageRecomputesCodexRolloutWhenArtifactIsMissing(t *testing.T) {
 	if code := fixture.app.Run(context.Background(), []string{"usage", filepath.Base(runDir)}, &stdout, &stderr); code != 0 {
 		t.Fatalf("Codex fallback code = %d, stderr = %q", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "implement (codex, gpt-5.6-luna):  input 1.0k (90% cached) · output 80 (40 reasoning)") {
+	if !strings.Contains(stdout.String(), "implement turn 0 (codex, gpt-5.6-luna):  input 1.0k (90% cached) · output 80 (40 reasoning)") {
 		t.Fatalf("Codex fallback output = %q, want rollout usage", stdout.String())
 	}
 }

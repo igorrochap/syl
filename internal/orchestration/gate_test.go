@@ -16,6 +16,7 @@ import (
 	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
+	"github.com/igorrochap/syl/internal/usage"
 	"github.com/igorrochap/syl/internal/verdict"
 )
 
@@ -142,6 +143,245 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 	if !strings.Contains(recorder.files["iteration-01-gate-attempt-01.txt"], "tests: FAIL") ||
 		!strings.Contains(recorder.files["iteration-01-gate-attempt-01.output.txt"], "QUALITY GATE") {
 		t.Errorf("first Gate attempt was not fully recorded: %#v", recorder.files)
+	}
+}
+
+func TestIncompleteImplementerTurnsContinueTwiceBeforeGateAndRecordEachTurn(t *testing.T) {
+	repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho branch-point gate\n", true)
+	implementer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "implement-same"},
+			{Type: harness.EventAssistantText, Text: "INCOMPLETE:\nfirst remaining task\nEND INCOMPLETE"},
+		}},
+		resumes: [][]harness.Event{
+			{{Type: harness.EventSession, SessionID: "implement-same"}, {Type: harness.EventAssistantText, Text: "INCOMPLETE:\nsecond remaining task\nEND INCOMPLETE"}},
+			{{Type: harness.EventSession, SessionID: "implement-same"}, {Type: harness.EventAssistantText, Text: "INCOMPLETE:\nthird remaining task\nEND INCOMPLETE"}},
+		},
+	}
+	recorder := newMemoryRunRecorder()
+	recorder.dir = t.TempDir()
+	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{{ExitStatus: 0, Output: qualitySummary("PASS")}}, wantScript: "#!/bin/sh\necho branch-point gate\n"}
+	reviewer := gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n")
+	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer, reviewer: reviewer,
+		projectConfig: gateTestConfig(1), ticket: tracker.Ticket{Number: 404, Title: "Continue", Body: "Complete ticket."},
+		branchPoint: branchPoint, recorder: recorder, gateRunner: gateRunner, output: io.Discard,
+	})
+	if err != nil || final.Status != verdict.Approve {
+		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+	}
+	if implementer.runCalls != 1 || len(implementer.resumeCalls) != 2 || gateRunner.calls != 1 {
+		t.Fatalf("runs=%d resumes=%d Gates=%d, want one initial turn, two continuations, then one Gate", implementer.runCalls, len(implementer.resumeCalls), gateRunner.calls)
+	}
+	if iterations != 1 {
+		t.Fatalf("iterations = %d, want one iteration despite two continuation turns", iterations)
+	}
+	for index, call := range implementer.resumeCalls {
+		if call.sessionID != "implement-same" || !strings.Contains(call.prompt, []string{"first remaining task", "second remaining task"}[index]) || !strings.Contains(call.prompt, "complete it") {
+			t.Errorf("continuation %d = %#v, want same session and remaining work", index+1, call)
+		}
+	}
+	for _, test := range []struct {
+		name string
+		want string
+	}{
+		{name: "iteration-01-implement-continuation-01.transcript", want: "second remaining task"},
+		{name: "iteration-01-implement-continuation-02.transcript", want: "third remaining task"},
+	} {
+		if !strings.Contains(recorder.files[test.name], test.want) {
+			t.Errorf("continuation transcript %s = %q, want %q", test.name, recorder.files[test.name], test.want)
+		}
+	}
+	implementerUsageEntries := 0
+	for _, entry := range recorder.usage {
+		if entry.Role == implementRole {
+			implementerUsageEntries++
+		}
+	}
+	if implementerUsageEntries != 3 {
+		t.Fatalf("implementer usage entries = %d, want one for each implementer turn", implementerUsageEntries)
+	}
+	var usageTurns []int
+	for _, entry := range recorder.usage {
+		if entry.Role == implementRole && entry.Turn > 0 {
+			usageTurns = append(usageTurns, entry.Turn)
+		}
+	}
+	if fmt.Sprint(usageTurns) != "[1 2]" {
+		t.Fatalf("continuation usage turn IDs = %v, want [1 2]", usageTurns)
+	}
+	continuationLabels := 0
+	for _, event := range recorder.activities {
+		if event.Start != nil && strings.Contains(event.Start.Label, "continuing implementation") {
+			continuationLabels++
+		}
+	}
+	if continuationLabels != 2 {
+		t.Fatalf("continuation Activity labels = %d, want 2", continuationLabels)
+	}
+}
+
+func TestIncompleteTurnWithoutSessionRunsGateWithoutContinuation(t *testing.T) {
+	repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho branch-point gate\n", true)
+	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{{
+		{Type: harness.EventAssistantText, Text: "INCOMPLETE:\nfinish work\nEND INCOMPLETE"},
+	}}}
+	recorder := newMemoryRunRecorder()
+	recorder.dir = t.TempDir()
+	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{{ExitStatus: 0, Output: qualitySummary("PASS")}}, wantScript: "#!/bin/sh\necho branch-point gate\n"}
+	_, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer,
+		reviewer: gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"), projectConfig: gateTestConfig(1),
+		ticket: tracker.Ticket{Number: 404, Title: "Continue"}, branchPoint: branchPoint,
+		recorder: recorder, gateRunner: gateRunner, output: io.Discard,
+	})
+	if err != nil || final.Status != verdict.Approve {
+		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+	}
+	if len(implementer.resumeCalls) != 0 || gateRunner.calls != 1 {
+		t.Fatalf("resumes=%d Gates=%d, want no continuation and one Gate", len(implementer.resumeCalls), gateRunner.calls)
+	}
+}
+
+func TestRedGateStartsAnotherPairOfContinuationTurns(t *testing.T) {
+	repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho branch-point gate\n", true)
+	implementer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{{Type: harness.EventSession, SessionID: "implement-same"}, {Type: harness.EventAssistantText, Text: "INCOMPLETE:\nfirst task\nEND INCOMPLETE"}}},
+		resumes: [][]harness.Event{
+			{{Type: harness.EventSession, SessionID: "implement-same"}, {Type: harness.EventAssistantText, Text: "first task done"}},
+			{{Type: harness.EventSession, SessionID: "implement-same"}, {Type: harness.EventAssistantText, Text: "INCOMPLETE:\nrepair Gate failure\nEND INCOMPLETE"}},
+			{{Type: harness.EventSession, SessionID: "implement-same"}, {Type: harness.EventAssistantText, Text: "INCOMPLETE:\nfinish second Gate repair\nEND INCOMPLETE"}},
+			{{Type: harness.EventSession, SessionID: "implement-same"}, {Type: harness.EventAssistantText, Text: "Gate repair done"}},
+		},
+	}
+	recorder := newMemoryRunRecorder()
+	recorder.dir = t.TempDir()
+	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{
+		{ExitStatus: 1, Output: qualitySummary("FAIL")}, {ExitStatus: 0, Output: qualitySummary("PASS")},
+	}, wantScript: "#!/bin/sh\necho branch-point gate\n"}
+	_, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer,
+		reviewer: gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"), projectConfig: gateTestConfig(1),
+		ticket: tracker.Ticket{Number: 404, Title: "Continue"}, branchPoint: branchPoint,
+		recorder: recorder, gateRunner: gateRunner, output: io.Discard,
+	})
+	if err != nil || final.Status != verdict.Approve {
+		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+	}
+	if len(implementer.resumeCalls) != 4 || gateRunner.calls != 2 {
+		t.Fatalf("resumes=%d Gates=%d, want one continuation before Gate 1 and two before Gate 2", len(implementer.resumeCalls), gateRunner.calls)
+	}
+	for _, name := range []string{
+		"iteration-01-implement-continuation-01.transcript",
+		"iteration-01-implement-continuation-03.transcript",
+		"iteration-01-implement-continuation-04.transcript",
+	} {
+		if recorder.files[name] == "" {
+			t.Errorf("continuation transcript %s was not retained", name)
+		}
+	}
+	if !strings.Contains(implementer.resumeCalls[2].prompt, "repair Gate failure") {
+		t.Fatalf("post-red-Gate continuation prompt = %q, want remaining Gate repair", implementer.resumeCalls[2].prompt)
+	}
+	if !strings.Contains(implementer.resumeCalls[3].prompt, "finish second Gate repair") {
+		t.Fatalf("second post-red-Gate continuation prompt = %q, want second remaining task", implementer.resumeCalls[3].prompt)
+	}
+	implementerEntries := 0
+	continuationTurns := map[int]bool{}
+	for _, entry := range recorder.usage {
+		if entry.Role != implementRole {
+			continue
+		}
+		implementerEntries++
+		if entry.Turn > 0 {
+			continuationTurns[entry.Turn] = true
+		}
+	}
+	if implementerEntries != 5 || fmt.Sprint(continuationTurns) != "map[1:true 3:true 4:true 5:true]" {
+		t.Fatalf("implementer usage entries=%d turns=%v, want Gate-attempt turns 0 and 3 plus continuation turns 1, 4, and 5", implementerEntries, continuationTurns)
+	}
+}
+
+func TestRedGateUsageWindowsDoNotCountContinuationTokensTwice(t *testing.T) {
+	repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho branch-point gate\n", true)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	implementer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "implement-same"},
+			{Type: harness.EventAssistantText, Text: "INCOMPLETE:\nfinish first work\nEND INCOMPLETE"},
+		}},
+		resumes: [][]harness.Event{
+			{{Type: harness.EventSession, SessionID: "implement-same"}, {Type: harness.EventAssistantText, Text: "first work complete"}},
+			{{Type: harness.EventSession, SessionID: "implement-same"}, {Type: harness.EventAssistantText, Text: "Gate repair complete"}},
+		},
+		runHooks: []func(harness.Request){
+			func(harness.Request) { appendCodexRollout(t, home, "implement-same", 10) },
+		},
+		resumeHooks: []func(harness.Request){
+			func(harness.Request) { appendCodexRollout(t, home, "implement-same", 30) },
+			func(harness.Request) { appendCodexRollout(t, home, "implement-same", 60) },
+		},
+	}
+	originRoot := t.TempDir()
+	recorder, err := openDiskRecorder(originRoot, RunSpec{Kind: runrecord.Implement, TicketRef: "#404", MaxIterations: 1, WorkRoot: repo})
+	if err != nil {
+		t.Fatalf("open disk recorder: %v", err)
+	}
+	stateRecorder := newMemoryRunRecorder()
+	gateRunner := &scriptedGateRunner{t: t, recorder: stateRecorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{
+		{ExitStatus: 1, Output: qualitySummary("FAIL")}, {ExitStatus: 0, Output: qualitySummary("PASS")},
+	}}
+	runState := newRunStateTracker(stateRecorder, runrecord.New(runrecord.Implement, "#404", 1, 1, testNow()))
+	_, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer,
+		reviewer: gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"), projectConfig: gateTestConfig(1),
+		ticket: tracker.Ticket{Number: 404, Title: "Continue"}, branchPoint: branchPoint,
+		recorder: recorder, runState: runState, gateRunner: gateRunner, output: io.Discard,
+	})
+	if err != nil || final.Status != verdict.Approve {
+		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+	}
+	artifact, err := usage.ReadArtifact(filepath.Join(recorder.dir, "usage.json"))
+	if err != nil {
+		t.Fatalf("read disk usage artifact: %v", err)
+	}
+	got := make(map[int]int64)
+	var total int64
+	for _, entry := range artifact.Entries {
+		if entry.Role != implementRole {
+			continue
+		}
+		if !entry.Tracked || entry.Metrics == nil {
+			t.Fatalf("implementer usage turn %d is untracked: %#v", entry.Turn, entry)
+		}
+		got[entry.Turn] = entry.Metrics.TotalTokens
+		total += entry.Metrics.TotalTokens
+	}
+	if fmt.Sprint(got) != "map[0:11 1:20 3:30]" || total != 61 {
+		t.Fatalf("persisted implementer usage = %v (total %d), want per-turn totals 11, 20, 30 and aggregate 61", got, total)
+	}
+}
+
+func appendCodexRollout(t *testing.T, home, sessionID string, inputTokens int) {
+	t.Helper()
+	directory := filepath.Join(home, ".codex", "sessions", "2026", "12", "22")
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf(`{"timestamp":%q,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%d,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":%d}}}}`+"\n", time.Now().UTC().Format(time.RFC3339Nano), inputTokens, inputTokens+1)
+	path := filepath.Join(directory, "rollout-20261222T000000-"+sessionID+".jsonl")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString(line)
+	closeErr := file.Close()
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
 	}
 }
 

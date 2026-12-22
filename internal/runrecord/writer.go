@@ -232,6 +232,18 @@ func (writer *Writer) WriteImplementReviewFeed(iteration, turn int, feed string)
 	return filepath.Join(writer.directory, name), nil
 }
 
+// WriteImplementContinuationTurn preserves one continuation turn's feed and transcript.
+func (writer *Writer) WriteImplementContinuationTurn(iteration, turn int, feed, transcript string) error {
+	if iteration < 1 || turn < 1 {
+		return fmt.Errorf("invalid implementer continuation turn %d/%d", iteration, turn)
+	}
+	base := fmt.Sprintf("iteration-%02d-implement-continuation-%02d", iteration, turn)
+	if err := writer.writeFile(base+".feed", []byte(feed)); err != nil {
+		return err
+	}
+	return writer.writeFile(base+".transcript", []byte(transcript))
+}
+
 // WriteReviewDiff writes a review diff and returns its path.
 func (writer *Writer) WriteReviewDiff(iteration int, diff string) (string, error) {
 	if err := writer.WriteArtifact(ReviewDiff, iteration, []byte(diff)); err != nil {

@@ -2,6 +2,39 @@ package orchestration
 
 import "testing"
 
+func TestIncompleteWorkRequiresCompleteOwnLineBlock(t *testing.T) {
+	for _, test := range []struct {
+		feed string
+		want string
+	}{
+		{"INCOMPLETE:\nfinish tests\nEND INCOMPLETE", "finish tests"},
+		{"INCOMPLETE:\r\nfinish tests\r\nEND INCOMPLETE", "finish tests"},
+		{"text INCOMPLETE:\nfinish tests\nEND INCOMPLETE", ""},
+		{"INCOMPLETE:\nfinish tests", ""},
+		{"INCOMPLETE:\n\nEND INCOMPLETE", ""},
+	} {
+		got, found := incompleteWork(test.feed)
+		if (test.want != "") != found || got != test.want {
+			t.Errorf("incompleteWork(%q) = (%q, %t), want (%q, %t)", test.feed, got, found, test.want, test.want != "")
+		}
+	}
+}
+
+func TestIncompleteWorkSkipsMalformedBlockAndUsesTranscript(t *testing.T) {
+	got, found := incompleteWork("INCOMPLETE:\nmissing end\nINCOMPLETE:\nfinish tests\nEND INCOMPLETE")
+	if !found || got != "finish tests" {
+		t.Fatalf("incompleteWork() = (%q, %t), want later complete block", got, found)
+	}
+
+	remaining, found := incompleteImplementerTurn(implementExecution{
+		Feed:       `{"text":"INCOMPLETE:\\nwrong feed"}`,
+		Transcript: "INCOMPLETE:\nfinish the parser\nEND INCOMPLETE",
+	})
+	if !found || remaining != "finish the parser" {
+		t.Fatalf("incompleteImplementerTurn() = (%q, %t), want transcript work", remaining, found)
+	}
+}
+
 func TestQuestionParser(t *testing.T) {
 	tests := []struct {
 		name            string
