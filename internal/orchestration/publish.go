@@ -485,7 +485,7 @@ func commitgenPullRequest(
 	description = appendVerificationSection(description, summary.verification)
 	return tracker.PullRequest{
 		Title: title,
-		Body:  appendNitChecklist(description, summary.nits),
+		Body:  insertNitFindingsInVerification(description, summary.nits),
 		Head:  setup.branch,
 		Base:  base,
 	}, ""
@@ -565,16 +565,46 @@ func closingReferenceIndex(description, reference string, start int) int {
 	return -1
 }
 
-func appendNitChecklist(description string, nits []verdict.Finding) string {
-	var body strings.Builder
-	body.WriteString(strings.TrimSpace(description))
-	for _, finding := range nits {
-		if body.Len() > 0 {
-			body.WriteString("\n\n")
-		}
-		fmt.Fprintf(&body, "- [ ] %s — %s", finding.Location, finding.Issue)
+func insertNitFindingsInVerification(description string, nits []verdict.Finding) string {
+	if len(nits) == 0 {
+		return strings.TrimSpace(description)
 	}
-	return body.String()
+	description = strings.TrimSpace(description)
+	end, found := verificationSectionEnd(description)
+	if !found {
+		return appendNitFindingsAtEnd(description, nits)
+	}
+	prefix := strings.TrimSpace(description[:end])
+	suffix := strings.TrimSpace(description[end:])
+	body := prefix + "\n\n" + renderNitFindings(nits)
+	if suffix != "" {
+		body += "\n\n" + suffix
+	}
+	return body
+}
+
+func appendNitFindingsAtEnd(description string, nits []verdict.Finding) string {
+	findings := renderNitFindings(nits)
+	if description == "" {
+		return findings
+	}
+	return description + "\n\n" + findings
+}
+
+func renderNitFindings(nits []verdict.Finding) string {
+	var findings strings.Builder
+	findings.WriteString("### Non-blocking findings (accepted)\n\n")
+	for index, finding := range nits {
+		if index > 0 {
+			findings.WriteByte('\n')
+		}
+		if strings.TrimSpace(finding.Location) == "" {
+			fmt.Fprintf(&findings, "- %s", finding.Issue)
+			continue
+		}
+		fmt.Fprintf(&findings, "- `%s` — %s", finding.Location, finding.Issue)
+	}
+	return findings.String()
 }
 
 func appendVerificationSection(description string, verification publicationVerification) string {
@@ -1931,5 +1961,5 @@ func pullRequestBody(ticketNumber int, summary implementSummary) string {
 	body := fmt.Sprintf("Closes #%d\n\n%s", ticketNumber, summary.final.Summary)
 	body = ensureClosingReference(body, ticketNumber)
 	body = appendVerificationSection(body, summary.verification)
-	return appendNitChecklist(body, summary.nits)
+	return insertNitFindingsInVerification(body, summary.nits)
 }

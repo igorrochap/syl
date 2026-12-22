@@ -1015,8 +1015,8 @@ func TestRunImplementPublishesApprovedDiffAndSkipsEmptyDiff(t *testing.T) {
 				if publisher.request == nil || publisher.request.Head != "feat/add-resilient-workflow" || publisher.request.Base != "main" {
 					t.Fatalf("pull request = %#v, want branch head and start branch base", publisher.request)
 				}
-				if publisher.request.Body != "Closes #42\n\nReviewed implementation.\n\n## Verification\n\nGates: none (no Gate ran).\n\nEvidence: none (no evidence.md was recorded).\n\n- [ ] internal/example.go (location unverified) — Rename this helper." {
-					t.Fatalf("pull request body = %q, want summary, verification section, and nit task", publisher.request.Body)
+				if publisher.request.Body != "Closes #42\n\nReviewed implementation.\n\n## Verification\n\nGates: none (no Gate ran).\n\nEvidence: none (no evidence.md was recorded).\n\n### Non-blocking findings (accepted)\n\n- `internal/example.go (location unverified)` — Rename this helper." {
+					t.Fatalf("pull request body = %q, want summary, verification section, and accepted nit", publisher.request.Body)
 				}
 				if !strings.Contains(recorder.files[artifactFilename(verdictArtifact, 1)], "internal/example.go (location unverified)") {
 					t.Fatalf("verdict artifact = %q, want checked location", recorder.files[artifactFilename(verdictArtifact, 1)])
@@ -1136,7 +1136,8 @@ func TestRunImplementUsesCommitgenForPublication(t *testing.T) {
 		"Evidence summary:", "Exercised: the published body includes its Gate results.",
 		"How: RunImplement used fake commitgen and Tracker adapters.",
 		"Outcome: pass.", "Stale commitgen verification.",
-		"- [ ] internal/example.go (location unverified) — Rename this helper.")
+		"### Non-blocking findings (accepted)",
+		"- `internal/example.go (location unverified)` — Rename this helper.")
 	if strings.Count(publisher.request.Body, "## Verification") != 1 ||
 		!strings.Contains(publisher.request.Body, "Stale commitgen verification") ||
 		strings.Contains(publisher.request.Body, "tests: FAIL") ||
