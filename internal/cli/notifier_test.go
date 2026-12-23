@@ -16,6 +16,7 @@ import (
 )
 
 func TestSelectNotificationBackendByPlatform(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
 		goos          string
@@ -38,6 +39,7 @@ func TestSelectNotificationBackendByPlatform(t *testing.T) {
 }
 
 func TestImplementDoesNotNotifyWhenNotificationsAreDisabled(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	configPath := filepath.Join(fixture.root, ".syl", "config.toml")
 	configContents, err := os.ReadFile(configPath)
@@ -79,6 +81,7 @@ func TestImplementDoesNotNotifyWhenNotificationsAreDisabled(t *testing.T) {
 }
 
 func TestImplementCompletionNotificationIdentifiesProjectAndActiveBranch(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	notifier := &recordingNotifier{}
 	loop := &loopHarness{
@@ -105,6 +108,7 @@ func TestImplementCompletionNotificationIdentifiesProjectAndActiveBranch(t *test
 }
 
 func TestImplementCompletionNotificationUsesUnknownBranchWhenGitBranchIsUnavailable(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		branchValue string

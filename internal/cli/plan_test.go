@@ -17,6 +17,7 @@ import (
 )
 
 func TestPlanComposesInteractivePromptForFlags(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		args []string
@@ -82,6 +83,7 @@ func TestPlanComposesInteractivePromptForFlags(t *testing.T) {
 }
 
 func TestPlanRejectsWithDocsWithoutStartingSession(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	adapter := &planHarness{}
 	fixture.harnesses["claude"] = adapter
@@ -96,6 +98,7 @@ func TestPlanRejectsWithDocsWithoutStartingSession(t *testing.T) {
 }
 
 func TestPlanFailsBeforeAttachWhenReferencedSkillIsMissing(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	adapter := &planHarness{}
 	fixture.harnesses["claude"] = adapter
@@ -113,6 +116,7 @@ func TestPlanFailsBeforeAttachWhenReferencedSkillIsMissing(t *testing.T) {
 }
 
 func TestPlanReportsTicketsCreatedOnLocalTracker(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	setIssueTracker(t, fixture.root, config.TrackerLocal)
 	writePlanTicket(t, fixture.root, "existing", 13, "Existing", "None — can start immediately")
@@ -135,6 +139,7 @@ func TestPlanReportsTicketsCreatedOnLocalTracker(t *testing.T) {
 }
 
 func TestPlanReportsTicketsCreatedOnGitHubTracker(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	github := fixture.app.deps.GH(fixture.app.originRoot).(*planGHRunner)
 	github.after = `[` +
@@ -154,6 +159,7 @@ func TestPlanReportsTicketsCreatedOnGitHubTracker(t *testing.T) {
 }
 
 func TestPlanWithoutNoRemoteKeepsGitHubMissingRemoteError(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	runner := &planGHRunner{
 		beforeErr:    errors.New("repository lookup failed"),
@@ -173,6 +179,7 @@ func TestPlanWithoutNoRemoteKeepsGitHubMissingRemoteError(t *testing.T) {
 }
 
 func TestPlanNoRemoteAttachesAfterMissingGitHubRemoteAtStart(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		output string
@@ -201,6 +208,7 @@ func TestPlanNoRemoteAttachesAfterMissingGitHubRemoteAtStart(t *testing.T) {
 }
 
 func TestPlanNoRemoteStillFailsForGitHubAuthenticationAndInstallationErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		runnerErr  error
@@ -230,6 +238,7 @@ func TestPlanNoRemoteStillFailsForGitHubAuthenticationAndInstallationErrors(t *t
 }
 
 func TestPlanNoRemoteReportsMissingOriginAfterGitHubSession(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	fixture.app.deps.GH = fixedGH(&planGHRunner{
 		afterErr:    errors.New("repository lookup failed"),
@@ -251,6 +260,7 @@ func TestPlanNoRemoteReportsMissingOriginAfterGitHubSession(t *testing.T) {
 }
 
 func TestPlanNoRemoteReportsEveryTicketWhenGitHubOriginAppears(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	runner := &planGHRunner{
 		beforeErr:    errors.New("repository lookup failed"),
@@ -273,6 +283,7 @@ func TestPlanNoRemoteReportsEveryTicketWhenGitHubOriginAppears(t *testing.T) {
 }
 
 func TestPlanNoRemoteLeavesExistingGitHubRemoteOutputUnchanged(t *testing.T) {
+	t.Parallel()
 	outputs := make([]string, 0, 2)
 	codes := make([]int, 0, 2)
 	for _, args := range [][]string{
@@ -291,6 +302,7 @@ func TestPlanNoRemoteLeavesExistingGitHubRemoteOutputUnchanged(t *testing.T) {
 }
 
 func TestPlanNoRemoteHasNoEffectOnLocalTracker(t *testing.T) {
+	t.Parallel()
 	outputs := make([]string, 0, 2)
 	codes := make([]int, 0, 2)
 	for _, args := range [][]string{
@@ -309,6 +321,7 @@ func TestPlanNoRemoteHasNoEffectOnLocalTracker(t *testing.T) {
 }
 
 func TestPlanNoRemoteSupportsGitLabTracker(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		labels []planGLabResult
@@ -359,6 +372,7 @@ func TestPlanNoRemoteSupportsGitLabTracker(t *testing.T) {
 }
 
 func TestPlanHelpDescribesNoRemoteFlag(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	code := fixture.app.Run(context.Background(), []string{"plan", "--help"}, &fixture.stdout, &fixture.stderr)
 	if code != 0 {

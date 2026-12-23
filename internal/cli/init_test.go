@@ -26,6 +26,7 @@ import (
 const defaultInitPromptCount = 16
 
 func TestInitUsesInjectedProbeResultsOnce(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	probeCalls := 0
 	probe := initializer.ProbeResults{
@@ -58,6 +59,7 @@ func TestInitUsesInjectedProbeResultsOnce(t *testing.T) {
 }
 
 func TestInitSummaryReportsWrittenFilesEnvironmentAndNextSteps(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	probe := initializer.ProbeResults{
 		HarnessUnavailable: map[string]string{"claude": "not on PATH", "codex": "not on PATH"},
@@ -101,6 +103,7 @@ func TestInitSummaryReportsWrittenFilesEnvironmentAndNextSteps(t *testing.T) {
 }
 
 func TestInitWritesSylLockAndLeavesExternalRootLockUntouched(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	rootLock := legacySkillsLock(t, 2, `{"legacy-extra":"retain-me","code-review":{"source":"external/source","sourceType":"github","computedHash":"external-hash"}}`)
 	if err := os.Remove(sylLockPath(root)); err != nil {
@@ -131,6 +134,7 @@ func TestInitWritesSylLockAndLeavesExternalRootLockUntouched(t *testing.T) {
 }
 
 func TestInitCleansLegacyRootLockWhenProjectNeedsNoOtherChange(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		rootLock   []byte
@@ -186,6 +190,7 @@ func TestInitCleansLegacyRootLockWhenProjectNeedsNoOtherChange(t *testing.T) {
 }
 
 func TestInitSummaryWithOriginOmitsNoRemoteStep(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{
 		InitProbe: func(string) initializer.ProbeResults {
@@ -202,6 +207,7 @@ func TestInitSummaryWithOriginOmitsNoRemoteStep(t *testing.T) {
 }
 
 func TestInitSummaryOmitsQualityStepWhenScriptExists(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
 		t.Fatal(err)
@@ -224,6 +230,7 @@ func TestInitSummaryOmitsQualityStepWhenScriptExists(t *testing.T) {
 }
 
 func TestInitSummaryWroteListsOnlyFilesChangedByPartialRerun(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	first := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
 	var firstOutput, firstError strings.Builder
@@ -261,6 +268,7 @@ func initInputWithConfirmation(answer string) *strings.Reader {
 }
 
 func TestInitBlankDirectoryScaffoldsProject(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	input := strings.NewReader(strings.Join([]string{
 		"go-style",
@@ -363,6 +371,7 @@ func TestInitBlankDirectoryScaffoldsProject(t *testing.T) {
 }
 
 func TestInitYesUsesDefaultsWithoutReadingInput(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
 	var stdout, stderr strings.Builder
@@ -407,6 +416,7 @@ func TestInitYesUsesDefaultsWithoutReadingInput(t *testing.T) {
 }
 
 func TestInitYesSeedsConfigAndAppliesOverrides(t *testing.T) {
+	t.Parallel()
 	seed := config.DefaultConfig()
 	seed.Tracker = config.TrackerConfig{Issues: config.TrackerGitLab, Reviews: config.TrackerGitHub}
 	seed.Roles.Plan = config.RoleConfig{Harness: config.HarnessOpenCode, Model: "custom-plan", Effort: config.EffortLow, MCP: false}
@@ -452,6 +462,7 @@ func TestInitYesSeedsConfigAndAppliesOverrides(t *testing.T) {
 }
 
 func TestInitConfigSeedErrorsBeforePromptOrWrite(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		seedPath  func(*testing.T) string
@@ -505,6 +516,7 @@ func writeInitSeedConfig(t *testing.T, seed config.Config) string {
 }
 
 func TestInitDryRunYesPrintsPlanWithoutChangingDirectoryOrRegistry(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sylHome := t.TempDir()
 	app := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
@@ -531,6 +543,7 @@ func TestInitDryRunYesPrintsPlanWithoutChangingDirectoryOrRegistry(t *testing.T)
 }
 
 func TestInitDryRunWizardSkipsConfirmationAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sylHome := t.TempDir()
 	setup := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
@@ -568,6 +581,7 @@ func TestInitDryRunWizardSkipsConfirmationAndWritesNothing(t *testing.T) {
 }
 
 func TestInitDryRunWizardConfirmationWithPTY(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sylHome := t.TempDir()
 	setup := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
@@ -683,6 +697,7 @@ func TestInitDryRunWizardConfirmationWithPTY(t *testing.T) {
 }
 
 func TestInitDryRunFullyInitializedProjectReportsNoChanges(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sylHome := t.TempDir()
 	setup := New(root, root, testSylHome(t, sylHome), Dependencies{Input: strings.NewReader("")})
@@ -704,6 +719,7 @@ func TestInitDryRunFullyInitializedProjectReportsNoChanges(t *testing.T) {
 }
 
 func TestInitRerunWithNoChangesPrintsNoSummary(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for iteration := 0; iteration < 2; iteration++ {
 		app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
@@ -736,6 +752,7 @@ func initSummaryText(output string) string {
 }
 
 func TestInitDryRunShowsOnlyChangedConfigKeys(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		model     string
@@ -843,6 +860,7 @@ func optionalInitSkills(t *testing.T) []string {
 }
 
 func TestInitYesTrackerAndSkillOverrides(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: strings.NewReader("")})
 	var stdout, stderr strings.Builder
@@ -869,6 +887,7 @@ func TestInitYesTrackerAndSkillOverrides(t *testing.T) {
 }
 
 func TestInitYesRejectsUnknownOverridesBeforeWriting(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		args       []string
@@ -902,6 +921,7 @@ func TestInitYesRejectsUnknownOverridesBeforeWriting(t *testing.T) {
 }
 
 func TestInitYesOverwritesExistingConfig(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".syl"), 0o755); err != nil {
 		t.Fatal(err)
@@ -924,6 +944,7 @@ func TestInitYesOverwritesExistingConfig(t *testing.T) {
 }
 
 func TestInitYesReplacesExistingClaudeSymlink(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	linkPath := filepath.Join(root, ".claude")
 	if err := os.Symlink("old-target", linkPath); err != nil {
@@ -941,6 +962,7 @@ func TestInitYesReplacesExistingClaudeSymlink(t *testing.T) {
 }
 
 func TestInitOverrideRequiresYes(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		args []string
@@ -972,6 +994,7 @@ func TestInitOverrideRequiresYes(t *testing.T) {
 }
 
 func TestInitReturnsConfigLoadError(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	input := strings.NewReader(strings.Join([]string{
 		"",
@@ -1001,6 +1024,7 @@ func TestInitReturnsConfigLoadError(t *testing.T) {
 }
 
 func TestInitQualityScriptDispatchesGates(t *testing.T) {
+	t.Parallel()
 	root := initQualityScriptProject(t)
 	gateNames := []string{"format", "vet", "style", "complexity", "coverage", "tests", "architecture"}
 
@@ -1049,6 +1073,7 @@ func TestInitQualityScriptDispatchesGates(t *testing.T) {
 }
 
 func TestInitQualityScriptRunsGatesSequentiallyByDefault(t *testing.T) {
+	t.Parallel()
 	root := initQualityScriptProject(t)
 	configureQualityGate(t, root, "format", `
   touch format.finished
@@ -1075,6 +1100,7 @@ func TestInitQualityScriptRunsGatesSequentiallyByDefault(t *testing.T) {
 }
 
 func TestInitQualityScriptRunsDeclaredGatesConcurrentlyInFixedOrder(t *testing.T) {
+	t.Parallel()
 	root := initQualityScriptProject(t)
 	declareConcurrentGates(t, root, "format", "vet")
 	barrierPath := filepath.Join(root, "vet.finished")
@@ -1126,6 +1152,7 @@ func TestInitQualityScriptRunsDeclaredGatesConcurrentlyInFixedOrder(t *testing.T
 }
 
 func TestInitQualityScriptDoesNotPassCallerStdinToConcurrentGates(t *testing.T) {
+	t.Parallel()
 	root := initQualityScriptProject(t)
 	qualityPath := filepath.Join(root, "scripts", "quality.sh")
 	declareConcurrentGates(t, root, "format", "vet")
@@ -1330,6 +1357,7 @@ func configureQualityGate(t *testing.T, root, gate, body string) {
 }
 
 func TestQualityScriptContinuesAfterFailureAndWritesGitHubSummary(t *testing.T) {
+	t.Parallel()
 	root := initQualityScriptProject(t)
 	qualityPath := filepath.Join(root, "scripts", "quality.sh")
 	contents, err := os.ReadFile(qualityPath)
@@ -1417,6 +1445,7 @@ func runQualityScriptWithEnvironment(t *testing.T, root string, environment []st
 }
 
 func TestInitKeyboardTUIAcceptsDefaultsAndTogglesSelections(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	input := strings.NewReader(" \n\n\x1b[A\n" + strings.Repeat("\n", 9))
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: input})
@@ -1439,6 +1468,7 @@ func TestInitKeyboardTUIAcceptsDefaultsAndTogglesSelections(t *testing.T) {
 }
 
 func TestInitAbortsWithoutChangesWhenClaudeDirectoryExists(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".claude"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1461,6 +1491,7 @@ func TestInitAbortsWithoutChangesWhenClaudeDirectoryExists(t *testing.T) {
 }
 
 func TestInitCompletesInNonGitDirectoryWithoutGitignore(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: defaultInitInput()})
 	var stdout, stderr strings.Builder
@@ -1475,6 +1506,7 @@ func TestInitCompletesInNonGitDirectoryWithoutGitignore(t *testing.T) {
 }
 
 func TestInitDoesNotReplaceExistingQualityScript(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	qualityPath := filepath.Join(root, "scripts", "quality.sh")
 	if err := os.MkdirAll(filepath.Dir(qualityPath), 0o755); err != nil {
@@ -1503,6 +1535,7 @@ func TestInitDoesNotReplaceExistingQualityScript(t *testing.T) {
 }
 
 func TestInitRerunAddsMissingQualityScript(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	first := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: defaultInitInput()})
 	var firstOut, firstErr strings.Builder
@@ -1526,6 +1559,7 @@ func TestInitRerunAddsMissingQualityScript(t *testing.T) {
 }
 
 func TestInitRerunShowsChangesAndDoesNotModifyWithoutConfirmation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	first := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: defaultInitInput()})
 	var firstOut, firstErr strings.Builder
@@ -1560,6 +1594,7 @@ func TestInitRerunShowsChangesAndDoesNotModifyWithoutConfirmation(t *testing.T) 
 }
 
 func TestInitRerunConfirmsSkillOverwriteBeforeChangingIt(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	first := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: defaultInitInput()})
 	var firstOut, firstErr strings.Builder
@@ -1593,6 +1628,7 @@ func TestInitRerunConfirmsSkillOverwriteBeforeChangingIt(t *testing.T) {
 }
 
 func TestInitEnsuresRunsAreGitignoredExactlyOnce(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)

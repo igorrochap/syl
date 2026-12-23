@@ -88,6 +88,7 @@ func TestReviewDefaultOutputMatchesPlainAndStyledGolden(t *testing.T) {
 }
 
 func TestReviewTopSeamApprovePrintsFeedAndWritesLog(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "session-approve"},
 		{Type: harness.EventAssistantText, Text: "Reviewing the diff...\n"},
@@ -249,6 +250,7 @@ func runCompletedClaudeReview(t *testing.T) completedClaudeReview {
 }
 
 func TestReviewRejectsRemovedPTYFlag(t *testing.T) {
+	t.Parallel()
 	fixture := newReviewFixture(t, &scriptedHarness{})
 
 	code := fixture.app.Run(
@@ -283,6 +285,7 @@ func writePTYReviewTranscriptFixture(t *testing.T, home, projectRoot, sessionID 
 }
 
 func TestReviewPrecomputesAuthoritativeDiffOnceAndPassesArtifactPath(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "session-diff"},
 		{Type: harness.EventAssistantText, Text: approveVerdictText},
@@ -426,6 +429,7 @@ func TestStandaloneReviewRecordsUsageDuringRun(t *testing.T) {
 }
 
 func TestReviewRejectsEmptyPrecomputedDiffBeforeRunningHarness(t *testing.T) {
+	t.Parallel()
 	fixture := newReviewFixture(t, &scriptedHarness{})
 	fixture.app.deps.Git(fixture.app.workRoot).(*reviewGitRunner).diff = "  \n"
 
@@ -439,6 +443,7 @@ func TestReviewRejectsEmptyPrecomputedDiffBeforeRunningHarness(t *testing.T) {
 }
 
 func TestReviewReportsDiffComputationFailureBeforeRunningHarness(t *testing.T) {
+	t.Parallel()
 	fixture := newReviewFixture(t, &scriptedHarness{})
 	fixture.app.deps.Git(fixture.app.workRoot).(*reviewGitRunner).diffErr = errors.New("git unavailable")
 
@@ -452,6 +457,7 @@ func TestReviewReportsDiffComputationFailureBeforeRunningHarness(t *testing.T) {
 }
 
 func TestReviewDefaultShowsActivitySpansWithoutProseOrTools(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "session-quiet"},
 		{Type: harness.EventAssistantText, Text: "Reviewer internal prose.\n"},
@@ -478,6 +484,7 @@ func TestReviewDefaultShowsActivitySpansWithoutProseOrTools(t *testing.T) {
 }
 
 func TestReviewRawAndVerboseAreMutuallyExclusive(t *testing.T) {
+	t.Parallel()
 	fixture := newReviewFixture(t, &scriptedHarness{})
 
 	code := fixture.app.Run(context.Background(), []string{"review", "--raw", "--verbose"}, &fixture.stdout, &fixture.stderr)
@@ -490,6 +497,7 @@ func TestReviewRawAndVerboseAreMutuallyExclusive(t *testing.T) {
 }
 
 func TestReviewWithTicketIncludesTicketInPromptAndReviewLog(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "session-ticket"},
 		{Type: harness.EventAssistantText, Text: approveVerdictText},
@@ -517,6 +525,7 @@ func TestReviewWithTicketIncludesTicketInPromptAndReviewLog(t *testing.T) {
 }
 
 func TestReviewWithContextAppendsContextAfterTicket(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "session-context"},
 		{Type: harness.EventAssistantText, Text: approveVerdictText},
@@ -548,6 +557,7 @@ func TestReviewWithContextAppendsContextAfterTicket(t *testing.T) {
 }
 
 func TestReviewWithMissingTicketFailsClearlyBeforeRunningHarness(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{}
 	fixture := newReviewFixture(t, harness)
 	configureLocalIssues(t, fixture.root)
@@ -562,6 +572,7 @@ func TestReviewWithMissingTicketFailsClearlyBeforeRunningHarness(t *testing.T) {
 }
 
 func TestReviewWithGitHubReviewLogPostsFencedVerdictWithoutClosingIssue(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "github-review"},
 		{Type: harness.EventAssistantText, Text: approveVerdictText},
@@ -584,6 +595,7 @@ func TestReviewWithGitHubReviewLogPostsFencedVerdictWithoutClosingIssue(t *testi
 }
 
 func TestReviewWithLocalIssuesAndGitHubReviewLogIsRejectedBeforeReview(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "local-issues-github-review"},
 		{Type: harness.EventAssistantText, Text: approveVerdictText},
@@ -620,6 +632,7 @@ func TestReviewWithLocalIssuesAndGitHubReviewLogIsRejectedBeforeReview(t *testin
 }
 
 func TestReviewWithGitLabReviewLogPostsVerdictAsNote(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "gitlab-review"},
 		{Type: harness.EventAssistantText, Text: approveVerdictText},
@@ -642,6 +655,7 @@ func TestReviewWithGitLabReviewLogPostsVerdictAsNote(t *testing.T) {
 }
 
 func TestReviewWithGitHubReviewLogRequiresIssueNumber(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{}
 	fixture := newReviewFixture(t, harness)
 	configureGitHubReviewLog(t, fixture.root)
@@ -656,6 +670,7 @@ func TestReviewWithGitHubReviewLogRequiresIssueNumber(t *testing.T) {
 }
 
 func TestReviewWithGitHubIssueWritesLocalReviewLog(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "github-issue-local-log"},
 		{Type: harness.EventAssistantText, Text: approveVerdictText},
@@ -677,6 +692,7 @@ func TestReviewWithGitHubIssueWritesLocalReviewLog(t *testing.T) {
 }
 
 func TestReviewTopSeamRevisePrintsVerdictAndExitsNonZero(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "session-revise"},
 		{Type: harness.EventAssistantText, Text: reviseVerdictText},
@@ -696,6 +712,7 @@ func TestReviewTopSeamRevisePrintsVerdictAndExitsNonZero(t *testing.T) {
 }
 
 func TestReviewUnparseableVerdictIsReaskedOnceInSameSession(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{
 		first: []harness.Event{
 			{Type: harness.EventSession, SessionID: "same-session"},
@@ -720,6 +737,7 @@ func TestReviewUnparseableVerdictIsReaskedOnceInSameSession(t *testing.T) {
 }
 
 func TestReviewUnparseableVerdictFailsAfterOneReaskWithoutWritingReviewLog(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{
 		first: []harness.Event{
 			{Type: harness.EventSession, SessionID: "fallback-session"},
@@ -755,6 +773,7 @@ func TestReviewUnparseableVerdictFailsAfterOneReaskWithoutWritingReviewLog(t *te
 }
 
 func TestGitHubReviewUnparseableVerdictDoesNotPostComment(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{
 		first: []harness.Event{
 			{Type: harness.EventSession, SessionID: "github-fallback-session"},
@@ -779,6 +798,7 @@ func TestGitHubReviewUnparseableVerdictDoesNotPostComment(t *testing.T) {
 }
 
 func TestReviewUnparseableVerdictWithoutSessionFailsWithoutWritingReviewLog(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventAssistantText, Text: "not a verdict and no session"},
 	}}
@@ -800,6 +820,7 @@ func TestReviewUnparseableVerdictWithoutSessionFailsWithoutWritingReviewLog(t *t
 }
 
 func TestReviewRawPassesHarnessOutputWithoutFeedRendering(t *testing.T) {
+	t.Parallel()
 	rawLine := "{\"type\":\"assistant\",\"message\":\"raw\"}\n"
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventAssistantText, Text: approveVerdictText, Raw: rawLine},

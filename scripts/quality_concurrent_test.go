@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -94,7 +95,8 @@ func TestQualityReportsFailingGateDetailsAndReturnsNonzero(t *testing.T) {
 }
 
 func TestQualityInstallerFailureOnlyFailsTestsGate(t *testing.T) {
-	root, events := newQualityFixture(t)
+	t.Parallel()
+	root, events := newQualityFixtureForGates(t, "tests", "coverage")
 	writeQualityFixtureFile(t, root, "scripts/install_test.sh", "#!/usr/bin/env bash\necho 'synthetic installer failure'\nexit 1\n")
 	if err := os.Chmod(filepath.Join(root, "scripts/install_test.sh"), 0o755); err != nil {
 		t.Fatalf("make installer test executable: %v", err)
@@ -110,6 +112,7 @@ func TestQualityInstallerFailureOnlyFailsTestsGate(t *testing.T) {
 }
 
 func TestQualityTestsGateUsesRace(t *testing.T) {
+	t.Parallel()
 	root, events := newQualityFixture(t)
 	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"), "tests")
 	command.Dir = root
@@ -147,7 +150,8 @@ func TestQualityExplainsSequentialFallbackWhenTempDirectoryCannotBeCreated(t *te
 }
 
 func TestQualityFallsBackWhenCoverageProfileCannotBeCreated(t *testing.T) {
-	root, events := newQualityFixture(t)
+	t.Parallel()
+	root, events := newQualityFixtureForGates(t, "tests", "coverage")
 	output, code := runQualityWithEnv(t, root, events, false, map[string]string{"QUALITY_FAIL_COVERAGE_MKTEMP": "1"})
 	if code != 0 {
 		t.Fatalf("quality gate code = %d, output = %q; want fallback to pass", code, output)
@@ -165,7 +169,8 @@ func TestQualityFallsBackWhenCoverageProfileCannotBeCreated(t *testing.T) {
 }
 
 func TestQualityFallsBackWhenSharedTestOutputCannotBeCreated(t *testing.T) {
-	root, events := newQualityFixture(t)
+	t.Parallel()
+	root, events := newQualityFixtureForGates(t, "tests", "coverage")
 	output, code := runQualityWithEnv(t, root, events, false, map[string]string{"QUALITY_FAIL_TEST_OUTPUT_MKTEMP": "1"})
 	if code != 0 {
 		t.Fatalf("quality gate code = %d, output = %q; want fallback to pass", code, output)
@@ -183,6 +188,7 @@ func TestQualityFallsBackWhenSharedTestOutputCannotBeCreated(t *testing.T) {
 }
 
 func TestQualityCoverageGateReportsTestOutputCreationFailure(t *testing.T) {
+	t.Parallel()
 	root, events := newQualityFixture(t)
 	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"), "coverage")
 	command.Dir = root
@@ -212,10 +218,13 @@ func TestQualityTestCommandsDoNotInheritPrivateIndex(t *testing.T) {
 }
 
 func TestQualityStopsConcurrentGatesOnTermination(t *testing.T) {
-	root, events := newQualityFixture(t)
+	root, events := newQualityFixtureForGates(t, "format", "vet")
 	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"))
 	command.Dir = root
 	command.Env = qualityEnvironment(root, events, false, map[string]string{"QUALITY_STALL_VET": "1"})
+	var output bytes.Buffer
+	command.Stdout = &output
+	command.Stderr = &output
 	if err := command.Start(); err != nil {
 		t.Fatalf("start quality script: %v", err)
 	}
@@ -241,10 +250,12 @@ func TestQualityStopsConcurrentGatesOnTermination(t *testing.T) {
 }
 
 func TestQualityRemovesSharedCoverageProfileOnTermination(t *testing.T) {
-	root, events := newQualityFixture(t)
+	root, events := newQualityFixtureForGates(t, "tests", "coverage")
 	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"))
 	command.Dir = root
-	command.Env = qualityEnvironment(root, events, false, map[string]string{"QUALITY_STALL_TEST": "1"})
+	command.Env = qualityEnvironment(root, events, false, map[string]string{
+		"QUALITY_STALL_TEST": "1",
+	})
 	var output bytes.Buffer
 	command.Stdout = &output
 	command.Stderr = &output
@@ -318,6 +329,26 @@ func TestQualityRemovesCoverageOnlyProfileOnInterrupt(t *testing.T) {
 }
 
 func newQualityFixture(t *testing.T) (string, string) {
+	return newQualityFixtureWithStubbedGates(t)
+}
+
+func newQualityFixtureForGates(t *testing.T, gates ...string) (string, string) {
+	allGates := []string{"format", "vet", "style", "complexity", "coverage", "tests", "architecture"}
+	var stubbedGates []string
+	for _, gate := range allGates {
+		if !slices.Contains(gates, gate) {
+			stubbedGates = append(stubbedGates, gate)
+		}
+	}
+	for _, gate := range gates {
+		if !slices.Contains(allGates, gate) {
+			t.Fatalf("unsupported quality fixture gate: %s", gate)
+		}
+	}
+	return newQualityFixtureWithStubbedGates(t, stubbedGates...)
+}
+
+func newQualityFixtureWithStubbedGates(t *testing.T, stubbedGates ...string) (string, string) {
 	t.Helper()
 
 	root := t.TempDir()
@@ -329,7 +360,7 @@ func newQualityFixture(t *testing.T) (string, string) {
 	writeQualityFixtureFile(t, root, "main.go", "package fixture\n\nfunc Value() int { return 1 }\n")
 	writeQualityFixtureFile(t, root, "main_test.go", "package fixture\n\nimport \"testing\"\n\nfunc TestValue(t *testing.T) {\n\tif Value() != 1 {\n\t\tt.Fatal(\"wrong value\")\n\t}\n}\n")
 	writeQualityFixtureFile(t, root, "scripts/install_test.sh", "#!/usr/bin/env bash\necho 'installer test report detail'\n")
-	writeQualityFixtureFile(t, root, "scripts/quality.sh", qualityScriptSource(t))
+	writeQualityFixtureFile(t, root, "scripts/quality.sh", qualityScriptSource(t, stubbedGates))
 	if err := os.Chmod(filepath.Join(root, "scripts/quality.sh"), 0o755); err != nil {
 		t.Fatalf("make quality script executable: %v", err)
 	}
@@ -469,7 +500,7 @@ exec %q "$@"
 	return root, events
 }
 
-func qualityScriptSource(t *testing.T) string {
+func qualityScriptSource(t *testing.T, stubbedGates []string) string {
 	t.Helper()
 
 	_, sourceFile, _, ok := runtime.Caller(0)
@@ -480,7 +511,19 @@ func qualityScriptSource(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("read quality script: %v", err)
 	}
-	return string(contents)
+	if len(stubbedGates) == 0 {
+		return string(contents)
+	}
+	const invocation = "if (( $# == 0 )); then\n  run_all_gates_concurrently"
+	stubs := make([]string, 0, len(stubbedGates))
+	for _, gate := range stubbedGates {
+		stubs = append(stubs, gate+"() { return 0; }")
+	}
+	insert := strings.Join(stubs, "\n") + "\n\n" + invocation
+	if !strings.Contains(string(contents), invocation) {
+		t.Fatal("find all-gates entry point in quality.sh")
+	}
+	return strings.Replace(string(contents), invocation, insert, 1)
 }
 
 func writeQualityFixtureFile(t *testing.T, root, name, contents string) {

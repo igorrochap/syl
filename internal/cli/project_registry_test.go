@@ -13,6 +13,7 @@ import (
 )
 
 func TestPlanRegistersProjectAfterLoadingConfig(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	fixture.harnesses["claude"] = &planHarness{}
 
@@ -30,6 +31,7 @@ func TestPlanRegistersProjectAfterLoadingConfig(t *testing.T) {
 }
 
 func TestProjectRegistryUpsertKeepsFirstSeenAndOneEntry(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	fixture.harnesses["claude"] = &planHarness{}
 
@@ -57,6 +59,7 @@ func TestProjectRegistryUpsertKeepsFirstSeenAndOneEntry(t *testing.T) {
 }
 
 func TestProjectRegistryResolvesProjectSymlink(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	projectLink := filepath.Join(t.TempDir(), "project-link")
 	if err := os.Symlink(fixture.root, projectLink); err != nil {
@@ -75,6 +78,7 @@ func TestProjectRegistryResolvesProjectSymlink(t *testing.T) {
 }
 
 func TestInitRegistersNewProject(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sylHome := t.TempDir()
 	app := New(root, root, testSylHome(t, sylHome), Dependencies{Input: defaultInitInput()})
@@ -90,6 +94,7 @@ func TestInitRegistersNewProject(t *testing.T) {
 }
 
 func TestNonConfigCommandsLeaveProjectRegistryUntouched(t *testing.T) {
+	t.Parallel()
 	fixture := newTopSeamFixture(t)
 	fixture.app.deps.Updater = &fakeUpdater{result: updater.Result{LatestVersion: "v1.0.0"}}
 
@@ -106,6 +111,7 @@ func TestNonConfigCommandsLeaveProjectRegistryUntouched(t *testing.T) {
 }
 
 func TestConfigLoadFailureDoesNotRegisterProject(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".syl"), 0o755); err != nil {
 		t.Fatal(err)
@@ -126,6 +132,7 @@ func TestConfigLoadFailureDoesNotRegisterProject(t *testing.T) {
 }
 
 func TestResumeConfigLoadFailureDoesNotRegisterProject(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sylHome := t.TempDir()
 	app := New(root, root, testSylHome(t, sylHome), Dependencies{})
@@ -140,6 +147,7 @@ func TestResumeConfigLoadFailureDoesNotRegisterProject(t *testing.T) {
 }
 
 func TestProjectRegistryWriteFailureWarnsWithoutChangingCommandResult(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	badSylHome := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(badSylHome, []byte("file"), 0o644); err != nil {
@@ -160,6 +168,7 @@ func TestProjectRegistryWriteFailureWarnsWithoutChangingCommandResult(t *testing
 }
 
 func TestProjectRegistryReadFailureWarnsWithoutChangingCommandResult(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 	if err := os.WriteFile(filepath.Join(fixture.sylHome, "projects.json"), []byte("not json\n"), 0o644); err != nil {
 		t.Fatal(err)

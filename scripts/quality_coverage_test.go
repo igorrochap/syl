@@ -12,6 +12,7 @@ import (
 )
 
 func TestCoveragePassesForChangedFunctionWithTest(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	writeCoverageFixtureFile(t, root, "feature.go", `package fixture
@@ -58,6 +59,7 @@ func TestAdded(t *testing.T) {
 }
 
 func TestCoverageFailsForChangedFunctionWithoutTest(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	writeCoverageFixtureFile(t, root, "feature.go", `package fixture
@@ -92,6 +94,7 @@ func Added() int {
 }
 
 func TestCoverageRemovesProfileWhenTestSuiteFails(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 	writeCoverageFixtureFile(t, root, "failing_test.go", `package fixture
 
@@ -113,6 +116,7 @@ func TestFailure(t *testing.T) {
 }
 
 func TestCoverageExaminesUntrackedFilesWithoutStagingThem(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	writeCoverageFixtureFile(t, root, "added.go", `package fixture
@@ -144,6 +148,7 @@ func Added() int {
 }
 
 func TestCoveragePassesForCommentOnlyChange(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	writeCoverageFixtureFile(t, root, "feature.go", `package fixture
@@ -166,6 +171,7 @@ func Existing() int {
 }
 
 func TestCoveragePassesForEmptyLineOnlyChange(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	writeCoverageFixtureFile(t, root, "feature.go", `package fixture
@@ -187,6 +193,7 @@ func Existing() int {
 }
 
 func TestCoveragePassesForClosingBraceOnlyChange(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	writeCoverageFixtureFile(t, root, "feature.go", `package fixture
@@ -224,6 +231,7 @@ func Untested() int {
 }
 
 func TestCoveragePassesForTestFileOnlyChange(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	writeCoverageFixtureFile(t, root, "feature_test.go", `package fixture
@@ -254,6 +262,7 @@ func TestExistingAgain(t *testing.T) {
 }
 
 func TestCoverageUsesMergeBaseForConfiguredBaseRef(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	runGit(t, root, "checkout", "-b", "release")
@@ -285,6 +294,7 @@ func ReleaseOnly() int {
 }
 
 func TestCoverageFailsWhenChangedGoFileHasNoChangedLines(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	writeCoverageFixtureFile(t, root, "feature.go", `package fixture
@@ -321,6 +331,7 @@ func Existing() int {
 }
 
 func TestCoverageFailsWhenChangedCodeHasNoCoverageProfileEntry(t *testing.T) {
+	t.Parallel()
 	root := newCoverageFixture(t)
 
 	writeCoverageFixtureFile(t, root, filepath.Join("untested", "go.mod"), "module example.com/untested\n\ngo 1.23.0\n")

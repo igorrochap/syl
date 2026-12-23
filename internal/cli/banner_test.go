@@ -12,6 +12,7 @@ import (
 )
 
 func TestImplementPrintsIdentificationBannerWithResolvedConfigAndArtifacts(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	configureBannerRole(t, fixture.root, "implement", "custom-implementer", "high")
 	configureBannerRole(t, fixture.root, "review", "claude-custom-reviewer", "low")
@@ -56,6 +57,7 @@ func TestImplementPrintsIdentificationBannerWithResolvedConfigAndArtifacts(t *te
 }
 
 func TestImplementBannerShowsContextForEachRole(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &loopHarness{
 		root: fixture.root,
@@ -87,6 +89,7 @@ func TestImplementBannerShowsContextForEachRole(t *testing.T) {
 }
 
 func TestReviewPrintsTicketIdentificationBannerBeforeVerdict(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "review-session"},
 		{Type: harness.EventAssistantText, Text: approveVerdictText},
@@ -110,6 +113,7 @@ func TestReviewPrintsTicketIdentificationBannerBeforeVerdict(t *testing.T) {
 }
 
 func TestReviewBannerShowsContext(t *testing.T) {
+	t.Parallel()
 	harness := &scriptedHarness{first: []harness.Event{
 		{Type: harness.EventSession, SessionID: "review-session"},
 		{Type: harness.EventAssistantText, Text: approveVerdictText},
@@ -127,6 +131,7 @@ func TestReviewBannerShowsContext(t *testing.T) {
 }
 
 func TestPlanPrintsIdentificationBannerForInvokedTarget(t *testing.T) {
+	t.Parallel()
 	fixture := newPlanFixture(t)
 
 	code := fixture.app.Run(context.Background(), []string{"plan", "#42"}, &fixture.stdout, &fixture.stderr)
@@ -144,6 +149,7 @@ func TestPlanPrintsIdentificationBannerForInvokedTarget(t *testing.T) {
 }
 
 func TestReviewValidationFailurePrintsNoIdentificationBanner(t *testing.T) {
+	t.Parallel()
 	fixture := newReviewFixture(t, &scriptedHarness{})
 	if err := os.WriteFile(filepath.Join(fixture.root, ".syl", "config.toml"), []byte("[roles.review]\nharness = \"claude\"\nmodel = \"invalid\"\neffort = \"medium\"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -159,6 +165,7 @@ func TestReviewValidationFailurePrintsNoIdentificationBanner(t *testing.T) {
 }
 
 func TestReviewUnconfiguredHarnessPrintsNoIdentificationBanner(t *testing.T) {
+	t.Parallel()
 	fixture := newReviewFixture(t, &scriptedHarness{})
 	fixture.app.deps.Harnesses = nil
 

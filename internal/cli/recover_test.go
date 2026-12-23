@@ -20,6 +20,7 @@ import (
 )
 
 func TestRecoverContinuesFailedImplementRun(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	predecessorName := "20261208T150000.000000000Z-1"
 	gitOutput(t, fixture.root, "switch", "-c", "feat/add-resilient-workflow")
@@ -133,6 +134,7 @@ type interruptedRecoveryScenario struct {
 }
 
 func TestRecoverReentersGating(t *testing.T) {
+	t.Parallel()
 	exerciseInterruptedRecovery(t, interruptedRecoveryScenario{
 		activity: runrecord.Gating, iteration: 3,
 		prepareGit: func(t *testing.T, fixture *implementLoopFixture) { addBranchPointGate(t, fixture.root) },
@@ -167,6 +169,7 @@ func TestRecoverReentersGating(t *testing.T) {
 }
 
 func TestRecoverReentersReviewing(t *testing.T) {
+	t.Parallel()
 	exerciseInterruptedRecovery(t, interruptedRecoveryScenario{
 		activity: runrecord.Reviewing, iteration: 3,
 		prepareRun: func(t *testing.T, predecessor *runrecord.Writer) {
@@ -184,6 +187,7 @@ func TestRecoverReentersReviewing(t *testing.T) {
 }
 
 func TestRecoverReentersAwaitingAnswerFromImplementer(t *testing.T) {
+	t.Parallel()
 	exerciseInterruptedRecovery(t, interruptedRecoveryScenario{
 		activity: runrecord.AwaitingAnswer, iteration: 3, question: "Which design should I use?",
 		prepareRun: func(t *testing.T, predecessor *runrecord.Writer) {
@@ -207,6 +211,7 @@ func TestRecoverReentersAwaitingAnswerFromImplementer(t *testing.T) {
 }
 
 func TestRecoverReentersAwaitingAnswerFromReviewer(t *testing.T) {
+	t.Parallel()
 	exerciseInterruptedRecovery(t, interruptedRecoveryScenario{
 		activity: runrecord.AwaitingAnswer, iteration: 3, question: "Which design should I use?",
 		interruptedRole: runrecord.Reviewing,
@@ -233,6 +238,7 @@ func TestRecoverReentersAwaitingAnswerFromReviewer(t *testing.T) {
 }
 
 func TestRecoverReentersPreparing(t *testing.T) {
+	t.Parallel()
 	exerciseInterruptedRecovery(t, interruptedRecoveryScenario{
 		activity: runrecord.Preparing, iteration: 0,
 		prepareApp: func(_ *testing.T, _ *implementLoopFixture, adapter *resumingLoopHarness, check func() error) {
@@ -311,6 +317,7 @@ func recordRecoverySessions(t *testing.T, predecessor *runrecord.Writer, iterati
 }
 
 func TestRecoveryQuestionRequiresRecordedTextAndRole(t *testing.T) {
+	t.Parallel()
 	recovery := &orchestration.RecoveryOptions{}
 	record := runrecord.Record{State: runrecord.State{Iteration: 3, Activity: runrecord.AwaitingAnswer}}
 	if recoveryQuestionFromRecord(record, recovery, runrecord.AwaitingAnswer, runrecord.Gating) {
@@ -338,6 +345,7 @@ func TestRecoveryQuestionRequiresRecordedTextAndRole(t *testing.T) {
 }
 
 func TestRecoveryOptionsKeepPredecessorImplementerHarness(t *testing.T) {
+	t.Parallel()
 	record := runrecord.Record{
 		Directory: "/runs/predecessor",
 		Metadata:  runrecord.Metadata{ImplementerHarness: "codex"},
@@ -355,6 +363,7 @@ func TestRecoveryOptionsKeepPredecessorImplementerHarness(t *testing.T) {
 }
 
 func TestPublicationRecoveryUsesPredecessorApproveVerdict(t *testing.T) {
+	t.Parallel()
 	for _, activity := range []runrecord.Activity{runrecord.Committing, runrecord.Pushing, runrecord.Publishing} {
 		t.Run(string(activity), func(t *testing.T) {
 			record := runrecord.Record{
@@ -376,6 +385,7 @@ func TestPublicationRecoveryUsesPredecessorApproveVerdict(t *testing.T) {
 }
 
 func TestRecoverableActivityRejectsUnknownActivity(t *testing.T) {
+	t.Parallel()
 	if recoverableActivity(runrecord.Activity("unknown")) {
 		t.Fatal("recoverableActivity() accepted an unknown Activity")
 	}
@@ -441,6 +451,7 @@ func readGateAttempt(t *testing.T, record runrecord.Record, iteration, number in
 }
 
 func TestRecoveryEligibility(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		status    runrecord.Status
@@ -496,6 +507,7 @@ func TestRecoveryEligibility(t *testing.T) {
 }
 
 func TestRecoverRefusalsHaveNoSideEffects(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name              string
 		status            runrecord.Status
@@ -616,6 +628,7 @@ func hostname(t *testing.T) string {
 }
 
 func TestRecoverRejectsTicketWithoutPredecessor(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	if err := os.MkdirAll(runrecord.RunsDirectory(fixture.root), 0o755); err != nil {
 		t.Fatal(err)
@@ -630,6 +643,7 @@ func TestRecoverRejectsTicketWithoutPredecessor(t *testing.T) {
 }
 
 func TestRecoverSelectsLatestRunInTicketChain(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	first := writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150000.000000000Z-1", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#7"})
 	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150001.000000000Z-2", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#7", predecessor: filepath.Base(first.Directory())})
@@ -649,6 +663,7 @@ func TestRecoverSelectsLatestRunInTicketChain(t *testing.T) {
 }
 
 func TestRecoverTicketDoesNotFallBackFromLatestImplementRun(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		status    runrecord.Status
@@ -687,6 +702,7 @@ func TestRecoverTicketDoesNotFallBackFromLatestImplementRun(t *testing.T) {
 }
 
 func TestMatchesRecoveryTicketUsesRunIDSuffixWhenTicketDataIsMissing(t *testing.T) {
+	t.Parallel()
 	record := runrecord.Record{Directory: filepath.Join("runs", "20261208T150001.000000000Z-42")}
 	if record.Metadata.TicketRef != "" || record.State.TicketRef != "" {
 		t.Fatal("fixture unexpectedly has a ticket reference")
@@ -700,6 +716,7 @@ func TestMatchesRecoveryTicketUsesRunIDSuffixWhenTicketDataIsMissing(t *testing.
 }
 
 func TestRecoverTargetSelection(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name        string
 		selection   recoverySelection
@@ -744,6 +761,7 @@ func TestRecoverTargetSelection(t *testing.T) {
 }
 
 func TestRecoverWithoutTicketSelectsLatestRecoverableRun(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150000.000000000Z-1", kind: runrecord.Implement, status: runrecord.Failed, ticketRef: "#42"})
 	writeRecoverySelectionRun(t, fixture.root, recoverySelectionRun{id: "20261208T150001.000000000Z-2", kind: runrecord.Implement, status: runrecord.Cancelled, ticketRef: "#42"})
@@ -761,6 +779,7 @@ func TestRecoverWithoutTicketSelectsLatestRecoverableRun(t *testing.T) {
 }
 
 func TestRecoverWithoutCandidatesRefusesCLI(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	if code := fixture.app.Run(context.Background(), []string{"recover"}, &fixture.stdout, &fixture.stderr); code == 0 {
 		t.Fatal("recover exit = 0, want no-candidate refusal")
@@ -771,6 +790,7 @@ func TestRecoverWithoutCandidatesRefusesCLI(t *testing.T) {
 }
 
 func TestRecoverRunFlagCLI(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		args    []string
@@ -891,6 +911,7 @@ func countRecoveryRecords(t *testing.T, root string) int {
 }
 
 func TestRecoverySharesIterationBudget(t *testing.T) {
+	t.Parallel()
 	for _, limit := range []int{5, 6} {
 		t.Run(fmt.Sprintf("max_%d", limit), func(t *testing.T) {
 			fixture := newImplementLoopFixture(t)

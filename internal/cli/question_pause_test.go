@@ -16,6 +16,7 @@ import (
 )
 
 func TestImplementQuestionPausesAndResumesTheSameSession(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	notifier := &recordingNotifier{}
 	loop := &questionHarness{
@@ -58,6 +59,7 @@ func TestImplementQuestionPausesAndResumesTheSameSession(t *testing.T) {
 }
 
 func TestImplementVerboseQuestionKeepsExistingFraming(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &questionHarness{
 		root: fixture.root,
@@ -99,6 +101,7 @@ func TestImplementVerboseQuestionKeepsExistingFraming(t *testing.T) {
 }
 
 func TestReviewerQuestionPausesAndResumesTheSameSession(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	notifier := &recordingNotifier{}
 	loop := &questionHarness{
@@ -131,6 +134,7 @@ func TestReviewerQuestionPausesAndResumesTheSameSession(t *testing.T) {
 }
 
 func TestTwoQuestionsPauseTwiceWithoutRestartingTheIteration(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &questionHarness{
 		root: fixture.root,
@@ -166,6 +170,7 @@ func TestTwoQuestionsPauseTwiceWithoutRestartingTheIteration(t *testing.T) {
 }
 
 func TestOneShotReviewHonorsQuestionProtocol(t *testing.T) {
+	t.Parallel()
 	notifier := &recordingNotifier{}
 	loop := &questionHarness{
 		runs: [][]harness.Event{{
@@ -198,6 +203,7 @@ func TestOneShotReviewHonorsQuestionProtocol(t *testing.T) {
 }
 
 func TestOneShotReviewRawQuestionRendersWithoutProtocolMarkers(t *testing.T) {
+	t.Parallel()
 	loop := &questionHarness{
 		runs: [][]harness.Event{{
 			{Type: harness.EventSession, SessionID: "review-session"},
@@ -227,6 +233,7 @@ func TestOneShotReviewRawQuestionRendersWithoutProtocolMarkers(t *testing.T) {
 }
 
 func TestQuestionDoesNotCancelHarnessContextBeforeResume(t *testing.T) {
+	t.Parallel()
 	adapter := &contextAwareQuestionHarness{}
 	questions := orchestration.NewQuestionHandler(strings.NewReader("Use the existing schema.\n"), io.Discard, "review", nil, nil)
 

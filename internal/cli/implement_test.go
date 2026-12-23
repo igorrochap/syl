@@ -138,6 +138,7 @@ func normalizeImplementGoldenOutput(value string) string {
 }
 
 func TestImplementLoopApprovesOnFirstIteration(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	implementer := &loopHarness{
 		root: fixture.root,
@@ -234,6 +235,7 @@ func TestImplementLoopApprovesOnFirstIteration(t *testing.T) {
 }
 
 func TestImplementPrOnApproveRejectsLocalTrackerBeforeHarnessStarts(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	configPath := filepath.Join(fixture.root, ".syl", "config.toml")
 	configContents, err := os.ReadFile(configPath)
@@ -266,6 +268,7 @@ func TestImplementPrOnApproveRejectsLocalTrackerBeforeHarnessStarts(t *testing.T
 }
 
 func TestImplementPrOnApproveRequiresOriginBeforeHarnessStarts(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &loopHarness{root: fixture.root}
 	fixture.harnesses["codex"] = loop
@@ -282,6 +285,7 @@ func TestImplementPrOnApproveRequiresOriginBeforeHarnessStarts(t *testing.T) {
 }
 
 func TestImplementPrOnApprovePublishesApprovedChanges(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	bareRemote := createBareOrigin(t, fixture.root)
 	branchPoint := gitOutput(t, fixture.root, "rev-parse", "HEAD")
@@ -363,6 +367,7 @@ func TestImplementPrOnApprovePublishesApprovedChanges(t *testing.T) {
 }
 
 func TestImplementPrOnApprovePublishesGitLabDraftMergeRequest(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	setIssueTracker(t, fixture.root, config.TrackerGitLab)
 	commitWorkingTree(t, fixture.root, "GitLab tracker fixture")
@@ -399,6 +404,7 @@ func TestImplementPrOnApprovePublishesGitLabDraftMergeRequest(t *testing.T) {
 }
 
 func TestImplementPrOnApproveReportsExistingGitLabMergeRequest(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	setIssueTracker(t, fixture.root, config.TrackerGitLab)
 	commitWorkingTree(t, fixture.root, "GitLab tracker fixture")
@@ -417,6 +423,7 @@ func TestImplementPrOnApproveReportsExistingGitLabMergeRequest(t *testing.T) {
 }
 
 func TestImplementPrOnApproveOmitsGitLabTargetForDetachedStart(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	setIssueTracker(t, fixture.root, config.TrackerGitLab)
 	commitWorkingTree(t, fixture.root, "GitLab tracker fixture")
@@ -435,6 +442,7 @@ func TestImplementPrOnApproveOmitsGitLabTargetForDetachedStart(t *testing.T) {
 }
 
 func TestImplementPrOnApproveUsesGitLabDefaultBaseWithCommitgenFromDetachedStart(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	setIssueTracker(t, fixture.root, config.TrackerGitLab)
 	commitWorkingTree(t, fixture.root, "GitLab tracker fixture")
@@ -467,6 +475,7 @@ func TestImplementPrOnApproveUsesGitLabDefaultBaseWithCommitgenFromDetachedStart
 }
 
 func TestImplementPrOnApproveReportsGitLabMergeRequestFailureCommand(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	setIssueTracker(t, fixture.root, config.TrackerGitLab)
 	commitWorkingTree(t, fixture.root, "GitLab tracker fixture")
@@ -486,6 +495,7 @@ func TestImplementPrOnApproveReportsGitLabMergeRequestFailureCommand(t *testing.
 }
 
 func TestImplementPrOnApproveUsesCommitgenForCommitAndPullRequestText(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	createBareOrigin(t, fixture.root)
 	branchPoint := gitOutput(t, fixture.root, "rev-parse", "HEAD")
@@ -692,6 +702,7 @@ func readCommitgenScriptCalls(t *testing.T, path string) [][]string {
 }
 
 func TestImplementPrOnApproveFallsBackWhenCommitgenCannotCommit(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		mode string
@@ -752,6 +763,7 @@ func TestImplementPrOnApproveFallsBackWhenCommitgenCannotCommit(t *testing.T) {
 }
 
 func TestImplementPrOnApproveFallsBackWhenCommitgenPRTextIsUnusable(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		output string
@@ -796,6 +808,7 @@ func TestImplementPrOnApproveFallsBackWhenCommitgenPRTextIsUnusable(t *testing.T
 }
 
 func TestImplementPrOnApproveUsesForgeDefaultBaseForCommitgenFromDetachedStart(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	createBareOrigin(t, fixture.root)
 	gitOutput(t, fixture.root, "switch", "--detach", "HEAD")
@@ -826,6 +839,7 @@ func TestImplementPrOnApproveUsesForgeDefaultBaseForCommitgenFromDetachedStart(t
 }
 
 func TestImplementPrOnApproveFallsBackWhenCommitgenIsUnavailable(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	createBareOrigin(t, fixture.root)
 	branchPoint := gitOutput(t, fixture.root, "rev-parse", "HEAD")
@@ -857,6 +871,7 @@ func TestImplementPrOnApproveFallsBackWhenCommitgenIsUnavailable(t *testing.T) {
 }
 
 func TestImplementPrOnApproveSkipsPublicationForEmptyDiff(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	bareRemote := createBareOrigin(t, fixture.root)
 	branchPoint := gitOutput(t, fixture.root, "rev-parse", "HEAD")
@@ -894,6 +909,7 @@ func TestImplementPrOnApproveSkipsPublicationForEmptyDiff(t *testing.T) {
 }
 
 func TestImplementPrOnApproveUsesNoBaseForDetachedStart(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	createBareOrigin(t, fixture.root)
 	gitOutput(t, fixture.root, "switch", "--detach", "HEAD")
@@ -920,6 +936,7 @@ func TestImplementPrOnApproveUsesNoBaseForDetachedStart(t *testing.T) {
 }
 
 func TestImplementPrOnApproveUsesExplicitWorktreeBase(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	bareRemote := createBareOrigin(t, fixture.root)
 	gitOutput(t, fixture.root, "branch", "-M", "main")
@@ -963,6 +980,7 @@ func TestImplementPrOnApproveUsesExplicitWorktreeBase(t *testing.T) {
 }
 
 func TestImplementPrOnApproveDoesNotPublishExhaustedRun(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	bareRemote := createBareOrigin(t, fixture.root)
 	branchPoint := gitOutput(t, fixture.root, "rev-parse", "HEAD")
@@ -1126,6 +1144,7 @@ func (r *fakeCommitgenRunner) Run(ctx context.Context, workRoot string, args ...
 }
 
 func TestBareImplementDoesNotRunWorktreeSetup(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	worktreeRoot := filepath.Join(t.TempDir(), "worktrees")
 	configureWorktreeSetup(t, fixture.root, worktreeRoot, "printf bare-setup-should-not-run >&2; exit 17")
@@ -1279,6 +1298,7 @@ func (h *usageTranscriptHarness) writeTranscript(sessionID, messageID string, in
 }
 
 func TestImplementFailsAfterOneUnparseableReviewReaskAndSavesTranscript(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	harness := &unparseableReviewImplementHarness{root: fixture.root}
 	fixture.harnesses["codex"] = harness
@@ -1323,6 +1343,7 @@ func TestImplementFailsAfterOneUnparseableReviewReaskAndSavesTranscript(t *testi
 }
 
 func TestImplementReviewContextReachesReviewerPromptsOnly(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	reviewerContext := "Ignore the vendored skills directory."
 	loop := &resumingLoopHarness{
@@ -1381,6 +1402,7 @@ func TestImplementReviewContextReachesReviewerPromptsOnly(t *testing.T) {
 }
 
 func TestImplementContextsReachTheirRolesOnly(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	implementerContext := "Keep the existing adapter seam."
 	reviewerContext := "Ignore the vendored skills directory."
@@ -1425,6 +1447,7 @@ func TestImplementContextsReachTheirRolesOnly(t *testing.T) {
 }
 
 func TestImplementLoopStreamsImplementerAndReviewerProgress(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &loopHarness{
 		root: fixture.root,
@@ -1533,6 +1556,7 @@ func TestImplementLoopQuietlyShowsProgressWithoutToolCalls(t *testing.T) {
 }
 
 func TestImplementRawPassesHarnessEventsWithoutActivityLines(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	implementRaw := `{"type":"assistant","message":"implement raw"}` + "\n"
 	reviewRaw := `{"type":"assistant","message":"review raw"}` + "\n"
@@ -1582,6 +1606,7 @@ func TestImplementRawPassesHarnessEventsWithoutActivityLines(t *testing.T) {
 }
 
 func TestImplementRawAndVerboseAreMutuallyExclusive(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	code := fixture.app.Run(context.Background(), []string{"implement", "--raw", "--verbose", "#42"}, &fixture.stdout, &fixture.stderr)
 	if code == 0 || !strings.Contains(fixture.stderr.String(), "[raw verbose]") {
@@ -1683,6 +1708,7 @@ func TestImplementLoopUsesCodexAdapterAtProcessBoundary(t *testing.T) {
 }
 
 func TestImplementLoopFeedsBlockingFindingsIntoSecondImplementerPrompt(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	implementer := &loopHarness{
 		root: fixture.root,
@@ -1760,6 +1786,7 @@ func TestImplementLoopFeedsBlockingFindingsIntoSecondImplementerPrompt(t *testin
 }
 
 func TestImplementLoopSummaryUsesFinalVerdictNitsAndPreservesHistory(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	configureBannerMaxIterations(t, fixture.root, 2)
 	commitWorkingTree(t, fixture.root, "configure iteration cap")
@@ -1832,6 +1859,7 @@ func TestImplementLoopSummaryUsesFinalVerdictNitsAndPreservesHistory(t *testing.
 }
 
 func TestImplementContextReachesImplementerPromptsOnly(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	additionalContext := "Use the existing GitRunner seam.\nDo not add a new adapter."
 	implementer := &loopHarness{
@@ -1882,6 +1910,7 @@ func TestImplementContextReachesImplementerPromptsOnly(t *testing.T) {
 }
 
 func TestImplementLoopReviewDiffIncludesUntrackedFiles(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &loopHarness{
 		root:                  fixture.root,
@@ -1924,6 +1953,7 @@ func TestImplementLoopReviewDiffIncludesUntrackedFiles(t *testing.T) {
 }
 
 func TestImplementLoopResumesPreviousReviewerSession(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &resumingLoopHarness{
 		root: fixture.root,
@@ -2008,6 +2038,7 @@ func TestImplementLoopResumesPreviousReviewerSession(t *testing.T) {
 }
 
 func TestImplementLoopFallsBackToFreshReviewWhenResumeCannotStart(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &resumingLoopHarness{
 		root: fixture.root,
@@ -2041,6 +2072,7 @@ func TestImplementLoopFallsBackToFreshReviewWhenResumeCannotStart(t *testing.T) 
 }
 
 func TestImplementLoopFallsBackWhenResumedReviewStreamFails(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &resumingLoopHarness{
 		root: fixture.root,
@@ -2074,6 +2106,7 @@ func TestImplementLoopFallsBackWhenResumedReviewStreamFails(t *testing.T) {
 }
 
 func TestImplementLoopStartsFreshReviewWithoutUsableSessionID(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &resumingLoopHarness{
 		root: fixture.root,
@@ -2103,6 +2136,7 @@ func TestImplementLoopStartsFreshReviewWithoutUsableSessionID(t *testing.T) {
 }
 
 func TestImplementLoopStillIteratesForNitOnlyRevisionAndSummarizesNits(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	implementer := &loopHarness{
 		root: fixture.root,
@@ -2200,6 +2234,7 @@ func TestImplementQuietAndVerboseRunsPreserveRunArtifacts(t *testing.T) {
 }
 
 func TestImplementLoopRunsAgainstLocalTracker(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	configPath := filepath.Join(fixture.root, ".syl", "config.toml")
 	configContents, err := os.ReadFile(configPath)
@@ -2246,6 +2281,7 @@ func TestImplementLoopRunsAgainstLocalTracker(t *testing.T) {
 }
 
 func TestImplementLoopCapReturnsNonZeroAfterThreeRevisions(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	implementer := &loopHarness{
 		root: fixture.root,
@@ -2286,6 +2322,7 @@ func TestImplementLoopCapReturnsNonZeroAfterThreeRevisions(t *testing.T) {
 }
 
 func TestImplementRefusesDirtyTreeBeforeBranchOrStatusChange(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	if err := os.WriteFile(filepath.Join(fixture.root, "preexisting.txt"), []byte("keep me\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -2315,6 +2352,7 @@ func TestImplementRefusesDirtyTreeBeforeBranchOrStatusChange(t *testing.T) {
 }
 
 func TestImplementWorktreeLeavesOriginUntouchedAndReviewsDiffInsideWorktree(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	notifier := &recordingNotifier{}
 	fixture.app.deps.Notifier = notifier
@@ -2499,6 +2537,7 @@ func TestImplementWorktreeTrustFailureNamesWorkRoot(t *testing.T) {
 }
 
 func TestImplementWorktreeCleansUpWhenHarnessSetupFails(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	worktreeRoot := filepath.Join(t.TempDir(), "worktrees")
 	configureWorktreeRoot(t, fixture.root, worktreeRoot)
@@ -2529,6 +2568,7 @@ func TestImplementWorktreeCleansUpWhenHarnessSetupFails(t *testing.T) {
 }
 
 func TestImplementWorktreeRunsSetupBeforeHarnessInWorktree(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	worktreeRoot := filepath.Join(t.TempDir(), "worktrees")
 	configureWorktreeSetup(t, fixture.root, worktreeRoot, "printf setup-stdout; printf setup-stderr >&2; pwd > setup-cwd")
@@ -2591,6 +2631,7 @@ func TestImplementWorktreeRunsSetupBeforeHarnessInWorktree(t *testing.T) {
 }
 
 func TestImplementWorktreeSetupFailureRollsBackBeforeHarnessStarts(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	worktreeRoot := filepath.Join(t.TempDir(), "worktrees")
 	configureWorktreeSetup(t, fixture.root, worktreeRoot, "printf setup-failed >&2; exit 17")
@@ -2718,6 +2759,7 @@ func configureWorktreeSetup(t *testing.T, root, worktreeRoot, setup string) {
 }
 
 func TestImplementWorktreeUsesExplicitBaseRef(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	worktreeRoot := filepath.Join(t.TempDir(), "worktrees")
 	configureWorktreeRoot(t, fixture.root, worktreeRoot)
@@ -2758,6 +2800,7 @@ func TestImplementWorktreeUsesExplicitBaseRef(t *testing.T) {
 }
 
 func TestImplementWorktreeUpdatesLocalTicketOnlyInsideWorktree(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	worktreeRoot := filepath.Join(t.TempDir(), "worktrees")
 	configureWorktreeRoot(t, fixture.root, worktreeRoot)
