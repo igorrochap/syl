@@ -13,6 +13,7 @@ import (
 type harnessStreamStarter func(context.Context) (harness.Stream, error)
 
 type harnessTranscript struct {
+	Feed        string
 	Transcript  string
 	FailureTail string
 	SessionIDs  []string
