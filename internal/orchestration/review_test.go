@@ -556,12 +556,12 @@ func TestRunImplementReviewUsageUsesClaudeConfigDir(t *testing.T) {
 		t.Fatalf("review usage = %#v, want tracked alternate-root usage", recorder.usage[1])
 	}
 	now := time.Now()
-	implementerUsage := implementUsage(implementIterationsParams{
+	implementerUsage := implementImplementerTurn(implementIterationsParams{
 		claudeConfigDir: configDir, workRoot: projectRoot,
 		projectConfig: config.Config{Roles: config.RolesConfig{
 			Implement: config.RoleConfig{Harness: config.HarnessClaude},
 		}},
-	}, 1, 0, implementExecution{harnessTranscript: harnessTranscript{SessionIDs: []string{sessionID}}},
+	}).usageEntry(1, 0, implementExecution{harnessTranscript: harnessTranscript{SessionIDs: []string{sessionID}}},
 		now.Add(-time.Second), now.Add(time.Second))
 	if !implementerUsage.Tracked || implementerUsage.Metrics == nil || implementerUsage.Metrics.InputTokens != 10 {
 		t.Fatalf("implementer usage = %#v, want tracked alternate-root usage", implementerUsage)

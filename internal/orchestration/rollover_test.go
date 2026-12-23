@@ -126,7 +126,7 @@ func runRolloverScenario(t *testing.T, scenario rolloverScenario) rolloverOutcom
 	return outcome
 }
 
-func implementerTurn(sessionID string) []harness.Event {
+func implementerTurnEvents(sessionID string) []harness.Event {
 	return []harness.Event{
 		{Type: harness.EventSession, SessionID: sessionID},
 		{Type: harness.EventAssistantText, Text: "Implementation turn."},
@@ -143,8 +143,8 @@ func passingGates(count int) []GateExecution {
 
 func TestGateAttemptTurnsResumeThePreviousTurnSession(t *testing.T) {
 	implementer := &scriptedConversationAdapter{
-		runs:    [][]harness.Event{implementerTurn("implement-1")},
-		resumes: [][]harness.Event{implementerTurn("implement-2"), implementerTurn("implement-3"), implementerTurn("implement-4")},
+		runs:    [][]harness.Event{implementerTurnEvents("implement-1")},
+		resumes: [][]harness.Event{implementerTurnEvents("implement-2"), implementerTurnEvents("implement-3"), implementerTurnEvents("implement-4")},
 	}
 	red := GateExecution{ExitStatus: 1, Output: qualitySummary("FAIL")}
 
@@ -200,8 +200,8 @@ func assertNoGateAttemptHandoff(t *testing.T, recorder *memoryRunRecorder, imple
 
 func TestReviseVerdictRollsOverIntoFreshSeededSession(t *testing.T) {
 	implementer := &scriptedConversationAdapter{
-		runs:         [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
-		resumes:      [][]harness.Event{implementerTurn("implement-1-gate")},
+		runs:         [][]harness.Event{implementerTurnEvents("implement-1"), implementerTurnEvents("implement-fresh")},
+		resumes:      [][]harness.Event{implementerTurnEvents("implement-1-gate")},
 		writeHandoff: true,
 	}
 
@@ -248,7 +248,7 @@ func TestReviseVerdictRollsOverIntoFreshSeededSession(t *testing.T) {
 
 func TestRolloverActivityLogRecordsHandoffAndNextSessionAnnotation(t *testing.T) {
 	implementer := &scriptedConversationAdapter{
-		runs:         [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
+		runs:         [][]harness.Event{implementerTurnEvents("implement-1"), implementerTurnEvents("implement-fresh")},
 		writeHandoff: true,
 	}
 	outcome := runRolloverScenario(t, rolloverScenario{
@@ -269,8 +269,8 @@ func TestRolloverActivityLogRecordsHandoffAndNextSessionAnnotation(t *testing.T)
 func TestRolloverAnnotationAppearsOnlyOnTheFirstImplementerTurn(t *testing.T) {
 	red := GateExecution{ExitStatus: 1, Output: qualitySummary("FAIL")}
 	implementer := &scriptedConversationAdapter{
-		runs:         [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
-		resumes:      [][]harness.Event{implementerTurn("implement-fresh-gate")},
+		runs:         [][]harness.Event{implementerTurnEvents("implement-1"), implementerTurnEvents("implement-fresh")},
+		resumes:      [][]harness.Event{implementerTurnEvents("implement-fresh-gate")},
 		writeHandoff: true,
 	}
 	outcome := runRolloverScenario(t, rolloverScenario{
@@ -289,8 +289,8 @@ func TestFailedHandoffDoesNotFailRunStatus(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	recorder.dir = t.TempDir()
 	implementer := &scriptedConversationAdapter{
-		runs:       [][]harness.Event{implementerTurn("implement-1")},
-		resumes:    [][]harness.Event{implementerTurn("implement-2")},
+		runs:       [][]harness.Event{implementerTurnEvents("implement-1")},
+		resumes:    [][]harness.Event{implementerTurnEvents("implement-2")},
 		handoffErr: &scriptedConversationError{message: "harness crashed"},
 	}
 	reviewer := &scriptedConversationAdapter{
@@ -367,8 +367,8 @@ func assertSpanEnd(t *testing.T, events []runrecord.ActivityEvent, activity runr
 
 func TestRolloverOffResumesTheSameSessionWithoutHandoffTurn(t *testing.T) {
 	implementer := &scriptedConversationAdapter{
-		runs:         [][]harness.Event{implementerTurn("implement-1")},
-		resumes:      [][]harness.Event{implementerTurn("implement-1-gate"), implementerTurn("implement-2")},
+		runs:         [][]harness.Event{implementerTurnEvents("implement-1")},
+		resumes:      [][]harness.Event{implementerTurnEvents("implement-1-gate"), implementerTurnEvents("implement-2")},
 		writeHandoff: true,
 	}
 
@@ -405,7 +405,7 @@ func TestRolloverOffResumesTheSameSessionWithoutHandoffTurn(t *testing.T) {
 
 func TestApproveVerdictOverNitBudgetRunsHandoffTurn(t *testing.T) {
 	implementer := &scriptedConversationAdapter{
-		runs:         [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
+		runs:         [][]harness.Event{implementerTurnEvents("implement-1"), implementerTurnEvents("implement-fresh")},
 		writeHandoff: true,
 	}
 
@@ -436,8 +436,8 @@ func TestNoHandoffTurnWhenTheLoopEnds(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			implementer := &scriptedConversationAdapter{
-				runs:         [][]harness.Event{implementerTurn("implement-1")},
-				resumes:      [][]harness.Event{implementerTurn("implement-2"), implementerTurn("implement-3")},
+				runs:         [][]harness.Event{implementerTurnEvents("implement-1")},
+				resumes:      [][]harness.Event{implementerTurnEvents("implement-2"), implementerTurnEvents("implement-3")},
 				writeHandoff: true,
 			}
 
@@ -472,8 +472,8 @@ func TestFailedOrEmptyHandoffTurnKeepsTheSession(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			implementer := &scriptedConversationAdapter{
-				runs:       [][]harness.Event{implementerTurn("implement-1")},
-				resumes:    [][]harness.Event{implementerTurn("implement-1")},
+				runs:       [][]harness.Event{implementerTurnEvents("implement-1")},
+				resumes:    [][]harness.Event{implementerTurnEvents("implement-1")},
 				handoffErr: test.handoffErr,
 			}
 
@@ -547,7 +547,7 @@ func TestImplementerUsageSplitsAtTheRollover(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	implementer := &scriptedConversationAdapter{
-		runs: [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
+		runs: [][]harness.Event{implementerTurnEvents("implement-1"), implementerTurnEvents("implement-fresh")},
 		// Each session reports its usage during its own turn.
 		runHooks: []func(harness.Request){
 			func(harness.Request) { writeCodexRollout(t, home, "implement-1", 80) },
@@ -606,7 +606,7 @@ func writeCodexRolloutWithMode(t *testing.T, home, sessionID string, inputTokens
 func TestHandoffTurnWithoutSessionStartsFreshUnseededIteration(t *testing.T) {
 	sessionless := []harness.Event{{Type: harness.EventAssistantText, Text: "Implementation turn."}}
 	implementer := &scriptedConversationAdapter{
-		runs:         [][]harness.Event{sessionless, implementerTurn("implement-fresh")},
+		runs:         [][]harness.Event{sessionless, implementerTurnEvents("implement-fresh")},
 		writeHandoff: true,
 	}
 
@@ -639,8 +639,8 @@ func TestCancelledHandoffTurnEndsTheRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	implementer := &scriptedConversationAdapter{
-		runs:        [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
-		resumes:     [][]harness.Event{implementerTurn("implement-1")},
+		runs:        [][]harness.Event{implementerTurnEvents("implement-1"), implementerTurnEvents("implement-fresh")},
+		resumes:     [][]harness.Event{implementerTurnEvents("implement-1")},
 		handoffErr:  context.Canceled,
 		handoffHook: cancel,
 	}
@@ -671,7 +671,7 @@ func TestGateAttemptTurnNeverStartsAFreshSession(t *testing.T) {
 		{
 			name: "resume fails",
 			implementer: &scriptedConversationAdapter{
-				runs:              [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
+				runs:              [][]harness.Event{implementerTurnEvents("implement-1"), implementerTurnEvents("implement-fresh")},
 				resumes:           [][]harness.Event{{}},
 				resumeStartErrors: []error{&scriptedConversationError{message: "session unavailable"}},
 			},
@@ -681,7 +681,7 @@ func TestGateAttemptTurnNeverStartsAFreshSession(t *testing.T) {
 			name: "no session reported",
 			implementer: &scriptedConversationAdapter{runs: [][]harness.Event{
 				{{Type: harness.EventAssistantText, Text: "Implementation turn."}},
-				implementerTurn("implement-fresh"),
+				implementerTurnEvents("implement-fresh"),
 			}},
 			wantError: "reported no session",
 		},
@@ -710,7 +710,7 @@ func TestClaudeImplementerUsageSplitsAtTheRollover(t *testing.T) {
 		appendClaudeUsage(t, home, workRoot, sessionID, inputTokens)
 	}
 	implementer := &scriptedConversationAdapter{
-		runs:         [][]harness.Event{implementerTurn("implement-1"), implementerTurn("implement-fresh")},
+		runs:         [][]harness.Event{implementerTurnEvents("implement-1"), implementerTurnEvents("implement-fresh")},
 		writeHandoff: true,
 		runHooks: []func(harness.Request){
 			func(harness.Request) { appendUsage("implement-1", 10) },

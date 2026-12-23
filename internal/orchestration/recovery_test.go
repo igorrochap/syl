@@ -74,7 +74,7 @@ func TestReviewRecoveryNextIterationDoesNotCallImplementerTurnInterrupted(t *tes
 			Iteration: 2, Activity: runrecord.Reviewing, ImplementSession: "implement-2",
 		},
 	}
-	got := implementTurnPrompt(params, implementTurnParams{iteration: 3, recoverySessionTurn: true})
+	got := implementImplementerTurn(params).prompt(implementTurnParams{iteration: 3, recoverySessionTurn: true})
 	if strings.Contains(got, "previous implementer turn was interrupted") {
 		t.Fatalf("next-iteration prompt = %q, want no interrupted implementer instructions", got)
 	}
@@ -135,7 +135,7 @@ func TestReviewQuestionAnswerIsSentWhenReviewerResumes(t *testing.T) {
 }
 
 func TestRecoveryStartsFreshClaudeSessionWhenHarnessChanged(t *testing.T) {
-	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{implementerTurn("fresh-claude")}}
+	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{implementerTurnEvents("fresh-claude")}}
 	outcome := runRolloverScenario(t, rolloverScenario{
 		maxIterations: 1, claude: true, implementer: implementer, verdicts: []string{approveVerdict},
 		gateResults: passingGates(1),
@@ -154,7 +154,7 @@ func TestRecoveryStartsFreshClaudeSessionWhenHarnessChanged(t *testing.T) {
 }
 
 func TestRecoveryResumesSameHarnessWithCurrentModelAndEffort(t *testing.T) {
-	implementer := &scriptedConversationAdapter{resumes: [][]harness.Event{implementerTurn("resumed-session")}}
+	implementer := &scriptedConversationAdapter{resumes: [][]harness.Event{implementerTurnEvents("resumed-session")}}
 	outcome := runRolloverScenario(t, rolloverScenario{
 		maxIterations: 1, implementer: implementer, verdicts: []string{approveVerdict}, gateResults: passingGates(1),
 		model: "gpt-new", effort: "low",
@@ -176,7 +176,7 @@ func TestRecoveryResumesSameHarnessWithCurrentModelAndEffort(t *testing.T) {
 
 func TestRecoveryFallsBackToSeededFreshSessionWhenResumeFails(t *testing.T) {
 	implementer := &scriptedConversationAdapter{
-		runs:              [][]harness.Event{implementerTurn("fresh-after-error")},
+		runs:              [][]harness.Event{implementerTurnEvents("fresh-after-error")},
 		resumes:           [][]harness.Event{{}},
 		resumeStartErrors: []error{errors.New("session unavailable")},
 	}
@@ -200,8 +200,8 @@ func TestRecoveryFallsBackToSeededFreshSessionWhenResumeFails(t *testing.T) {
 
 func TestRecoveryFallsBackWhenResumedStreamFails(t *testing.T) {
 	implementer := &scriptedConversationAdapter{
-		runs:             [][]harness.Event{implementerTurn("fresh-after-stream-error")},
-		resumes:          [][]harness.Event{implementerTurn("codex-session")},
+		runs:             [][]harness.Event{implementerTurnEvents("fresh-after-stream-error")},
+		resumes:          [][]harness.Event{implementerTurnEvents("codex-session")},
 		resumeWaitErrors: []error{errors.New("session no longer exists")},
 	}
 	outcome := runRolloverScenario(t, rolloverScenario{
@@ -227,10 +227,10 @@ func TestRecoveryFallsBackWhenStalledResumeRecoveryFails(t *testing.T) {
 		SessionID: "codex-session", Limit: harness.NoProgressLimit, StateSummary: "stalled-session retry failed",
 	}
 	implementer := &scriptedConversationAdapter{
-		runs: [][]harness.Event{implementerTurn("fresh-after-stalled-resume")},
+		runs: [][]harness.Event{implementerTurnEvents("fresh-after-stalled-resume")},
 		resumes: [][]harness.Event{
-			implementerTurn("codex-session"),
-			implementerTurn("codex-session"),
+			implementerTurnEvents("codex-session"),
+			implementerTurnEvents("codex-session"),
 		},
 		resumeWaitErrors: []error{firstStall, secondStall},
 	}
@@ -250,7 +250,7 @@ func TestRecoveryFallsBackWhenStalledResumeRecoveryFails(t *testing.T) {
 }
 
 func TestRecoveryWithoutRecordedSessionStartsSeededFreshSession(t *testing.T) {
-	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{implementerTurn("fresh-without-predecessor-session")}}
+	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{implementerTurnEvents("fresh-without-predecessor-session")}}
 	outcome := runRolloverScenario(t, rolloverScenario{
 		maxIterations: 1, implementer: implementer, verdicts: []string{approveVerdict}, gateResults: passingGates(1),
 		recovery:   &RecoveryOptions{Iteration: 1, Activity: runrecord.Implementing, ImplementHarness: "codex"},
@@ -267,7 +267,7 @@ func TestRecoveryWithoutRecordedSessionStartsSeededFreshSession(t *testing.T) {
 }
 
 func TestRecoveryAfterReviewUsesCurrentHarnessOnNextIteration(t *testing.T) {
-	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{implementerTurn("fresh-claude")}}
+	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{implementerTurnEvents("fresh-claude")}}
 	outcome := runRolloverScenario(t, rolloverScenario{
 		maxIterations: 2, claude: true, implementer: implementer,
 		verdicts: []string{reviseVerdict, approveVerdict}, gateResults: passingGates(2),
@@ -297,8 +297,8 @@ func TestRecoveryGateAttemptsResumeOnlyTheFirstRecoverySession(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			implementer := &scriptedConversationAdapter{
-				runs:    [][]harness.Event{implementerTurn("fresh-claude")},
-				resumes: [][]harness.Event{implementerTurn("codex-session"), implementerTurn("codex-session")},
+				runs:    [][]harness.Event{implementerTurnEvents("fresh-claude")},
+				resumes: [][]harness.Event{implementerTurnEvents("codex-session"), implementerTurnEvents("codex-session")},
 			}
 			outcome := runRolloverScenario(t, rolloverScenario{
 				maxIterations: 1, maxGateAttempts: 4, claude: test.claude, implementer: implementer,
