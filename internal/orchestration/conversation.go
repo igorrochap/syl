@@ -12,6 +12,12 @@ import (
 
 type harnessStreamStarter func(context.Context) (harness.Stream, error)
 
+type harnessTranscript struct {
+	Transcript  string
+	FailureTail string
+	SessionIDs  []string
+}
+
 type conversationOptions struct {
 	request    harness.Request
 	output     io.Writer
