@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/igorrochap/syl/internal/config"
-	"github.com/igorrochap/syl/internal/runrecord"
 )
 
 var errHandoffDocumentInspection = errors.New("handoff document inspection failed")
@@ -29,25 +28,6 @@ func rollsOverAtBoundary(params implementIterationsParams, iteration int) bool {
 	return loop.RolloverMode() == config.RolloverIterationBoundary && iteration < loop.MaxIterations
 }
 
-func rolloverSessionAnnotation(params implementIterationsParams, turn implementTurnParams) string {
-	if !isFirstRolloverImplementerTurn(params, turn) {
-		return ""
-	}
-	switch {
-	case turn.rolloverSeedPath != "":
-		return "fresh session, seeded from handoff"
-	case turn.previousSession != "":
-		return "resumed session"
-	default:
-		return ""
-	}
-}
-
-func isFirstRolloverImplementerTurn(params implementIterationsParams, turn implementTurnParams) bool {
-	return turn.gateAttemptFeedback == nil && params.recovery == nil && turn.iteration > 1 &&
-		params.projectConfig.Loop.RolloverMode() == config.RolloverIterationBoundary
-}
-
 // rollOverImplementer runs the handoff turn at an iteration boundary (ADR
 // 0008). It returns the session the next iteration resumes and the handoff
 // document that seeds it; at most one of them is set. A failed or empty
@@ -62,7 +42,7 @@ func rollOverImplementer(ctx context.Context, params implementIterationsParams, 
 			"no implementer session to resume", "starts a fresh implementer session without a handoff document")
 		return "", "", nil
 	}
-	written, err := runHandoffTurn(ctx, params, handoff, handoffPath)
+	written, err := implementerTurnFor(params).handoff(ctx, handoff, handoffPath)
 	if err != nil {
 		if !isNonFatalHandoffError(ctx, err) {
 			return "", "", err
@@ -79,34 +59,6 @@ func rollOverImplementer(ctx context.Context, params implementIterationsParams, 
 
 func isNonFatalHandoffError(ctx context.Context, err error) bool {
 	return err != nil && ctx.Err() == nil && !errors.Is(err, errHandoffDocumentInspection)
-}
-
-func runHandoffTurn(ctx context.Context, params implementIterationsParams, handoff iterationHandoff, handoffPath string) (bool, error) {
-	turn := implementerHarnessTurn{
-		iteration:     handoff.iteration,
-		usageTurn:     handoff.usageTurn,
-		label:         fmt.Sprintf("%d/%d — writing handoff", handoff.iteration, params.projectConfig.Loop.MaxIterations),
-		mode:          handoff.mode,
-		request:       implementerRequest(params, composeHandoffTurnPrompt(handoffPath)),
-		sessionID:     handoff.sessionID,
-		sessionPolicy: resumeImplementerSessionOnly,
-	}
-	written := false
-	execution, operationErr := runImplementerActivityTurn(ctx, params, turn, runrecord.HandingOff,
-		func(ctx context.Context, span *activitySpan, operationErr error) error {
-			if operationErr == nil {
-				written, operationErr = handoffExists(handoffPath)
-			}
-			return finishHandoffSpan(ctx, span, operationErr, written)
-		},
-	)
-	if operationErr != nil {
-		return false, operationErr
-	}
-	if err := params.recorder.RecordSessions(handoff.iteration, "implement", execution.SessionIDs); err != nil {
-		return false, fmt.Errorf("record implement sessions: %w", err)
-	}
-	return written, nil
 }
 
 func finishHandoffSpan(ctx context.Context, span *activitySpan, operationErr error, written bool) error {

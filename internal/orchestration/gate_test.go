@@ -517,6 +517,69 @@ func TestRunImplementPersistsGatingActivityWhileGateRuns(t *testing.T) {
 	assertActivitySpanOutcome(t, activities, "1/1 — running Gates (attempt 1)", string(activitySpanGreen))
 }
 
+func TestRunImplementPreservesUsageTurnKeysAcrossGateContinuationAndHandoff(t *testing.T) {
+	root, _, git := newPublicationTestRepository(t)
+	addPublicationGate(t, root, git)
+	recorder := newMemoryRunRecorder()
+	recorder.dir = t.TempDir()
+	implementer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{
+			{{Type: harness.EventSession, SessionID: "implement-1"}, {Type: harness.EventAssistantText, Text: "INCOMPLETE:\nfinish the first change\nEND INCOMPLETE"}},
+			{{Type: harness.EventSession, SessionID: "implement-2"}, {Type: harness.EventAssistantText, Text: "second iteration complete"}},
+		},
+		resumes: [][]harness.Event{
+			{{Type: harness.EventSession, SessionID: "implement-1"}, {Type: harness.EventAssistantText, Text: "first change complete"}},
+			{{Type: harness.EventSession, SessionID: "implement-1"}, {Type: harness.EventAssistantText, Text: "Gate repair complete"}},
+		},
+		writeHandoff: true,
+		runHooks: []func(harness.Request){
+			func(harness.Request) {
+				if err := os.WriteFile(filepath.Join(root, "change.txt"), []byte("implemented\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	reviewer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: "VERDICT: revise\nSUMMARY: Continue\nFINDINGS:\n- [blocking] change.txt:1 — finish the change\n"},
+		}},
+		resumes: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
+		}},
+	}
+	options := ImplementOptions{
+		OriginRoot: root, WorkRoot: root,
+		OpenRun: func(RunSpec) (RunRecorder, error) { return recorder, nil },
+		ProjectConfig: config.Config{
+			Roles: config.RolesConfig{Implement: config.RoleConfig{Harness: config.HarnessCodex}, Review: config.RoleConfig{Harness: config.HarnessClaude}},
+			Loop:  config.LoopConfig{MaxIterations: 2, MaxGateAttempts: 2, Rollover: config.RolloverIterationBoundary},
+		},
+		IssueTracker: branchSetupTracker{}, Ticket: tracker.Ticket{Number: 421, Title: "Preserve usage turn keys"},
+		Implementer: implementer, Reviewer: reviewer, Git: git, OriginGit: git,
+		Input: strings.NewReader(""), Output: io.Discard,
+		GateRunner: &staticPublicationGateRunner{results: []GateExecution{
+			{ExitStatus: 1, Output: qualitySummary("FAIL")},
+			{ExitStatus: 0, Output: qualitySummary("PASS")},
+			{ExitStatus: 0, Output: qualitySummary("PASS")},
+		}},
+	}
+	if err := RunImplement(context.Background(), options); err != nil {
+		t.Fatalf("RunImplement() error = %v", err)
+	}
+	var got []string
+	for _, entry := range recorder.usage {
+		if entry.Role == implementRole {
+			got = append(got, fmt.Sprintf("%d:%d", entry.Iteration, entry.Turn))
+		}
+	}
+	if want := []string{"1:0", "1:1", "1:3", "1:6", "2:0"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("implementer usage keys = %v, want %v", got, want)
+	}
+}
+
 type persistedActivityGateRunner struct {
 	t            *testing.T
 	runDirectory *string
