@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,7 @@ type interruptedRecoveryScenario struct {
 	activity        runrecord.Activity
 	interruptedRole runrecord.Activity
 	iteration       int
+	wantCode        int
 	question        string
 	prepareGit      func(*testing.T, *implementLoopFixture)
 	prepareRun      func(*testing.T, *runrecord.Writer)
@@ -139,7 +141,7 @@ func TestRecoverReentersGating(t *testing.T) {
 		activity: runrecord.Gating, iteration: 3,
 		prepareGit: func(t *testing.T, fixture *implementLoopFixture) { addBranchPointGate(t, fixture.root) },
 		prepareRun: func(t *testing.T, predecessor *runrecord.Writer) {
-			recordRecoverySessions(t, predecessor, 3, implementRoleName, "implement-3")
+			recordRecoverySessions(t, predecessor, 3, "implement", "implement-3")
 			recordRecoverySessions(t, predecessor, 2, reviewRoleName, "review-2")
 			if _, err := predecessor.WriteGateAttempt(3, runrecord.GateAttempt{Number: 1, ExitStatus: 1, Green: false, Output: "red attempt"}); err != nil {
 				t.Fatal(err)
@@ -163,6 +165,34 @@ func TestRecoverReentersGating(t *testing.T) {
 			attempt := readGateAttempt(t, latestRecoveryRecord(t, fixture.root), 3, 2)
 			if !strings.Contains(attempt, "Gate attempt: 2") {
 				t.Fatalf("first Recovery Gate attempt = %q, want attempt 2", attempt)
+			}
+		},
+	})
+}
+
+func TestRecoverGateAttemptsCountTowardLimit(t *testing.T) {
+	t.Parallel()
+	exerciseInterruptedRecovery(t, interruptedRecoveryScenario{
+		activity: runrecord.Gating, iteration: 3, wantCode: 1,
+		prepareGit: func(t *testing.T, fixture *implementLoopFixture) { addBranchPointGate(t, fixture.root) },
+		prepareRun: func(t *testing.T, predecessor *runrecord.Writer) {
+			recordRecoverySessions(t, predecessor, 3, "implement", "implement-3")
+			if _, err := predecessor.WriteGateAttempt(3, runrecord.GateAttempt{Number: 1, ExitStatus: 1, Green: false, Output: "Predecessor Gate attempt"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		prepareApp: func(t *testing.T, fixture *implementLoopFixture, adapter *resumingLoopHarness, _ func() error) {
+			configureMaxGateAttempts(t, fixture.root, 2)
+			adapter.streams = [][]harness.Event{{{Type: harness.EventSession, SessionID: "implement-4"}, {Type: harness.EventAssistantText, Text: "Implementation turn."}}}
+			configureRecoveryGateRunner(t, fixture, &recoveryTestGateRunner{result: orchestration.GateExecution{ExitStatus: 1, Output: recoveryGateSummary("FAIL")}})
+		},
+		assertRun: func(t *testing.T, fixture *implementLoopFixture, _ *resumingLoopHarness) {
+			recovery := latestRecoveryRecord(t, fixture.root)
+			if recovery.State.Status != runrecord.Exhausted {
+				t.Fatalf("Recovery status = %q, want exhausted at the combined Gate attempt limit; stderr = %s", recovery.State.Status, fixture.stderr.String())
+			}
+			if attempt := readGateAttempt(t, recovery, 3, 2); !strings.Contains(attempt, "Gate attempt: 2") {
+				t.Fatalf("Recovery Gate attempt = %q, want the Predecessor's attempt counted", attempt)
 			}
 		},
 	})
@@ -256,6 +286,56 @@ func TestRecoverReentersPreparing(t *testing.T) {
 	})
 }
 
+func TestRecoveryIterationBoundaryOmitsRolloverLabelsAndInterruptedNoteAfterEntry(t *testing.T) {
+	t.Parallel()
+	exerciseInterruptedRecovery(t, interruptedRecoveryScenario{
+		activity: runrecord.Implementing, iteration: 1,
+		prepareRun: func(t *testing.T, predecessor *runrecord.Writer) {
+			recordRecoverySessions(t, predecessor, 1, "implement", "implement-1")
+		},
+		prepareApp: func(t *testing.T, fixture *implementLoopFixture, adapter *resumingLoopHarness, _ func() error) {
+			configureLoopRollover(t, fixture.root, "iteration-boundary")
+			adapter.streams = [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-1"}, {Type: harness.EventAssistantText, Text: reviseVerdictText}}}
+			adapter.resumes = [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-1"}, {Type: harness.EventAssistantText, Text: approveVerdictText}}}
+		},
+		assertRun: func(t *testing.T, fixture *implementLoopFixture, adapter *resumingLoopHarness) {
+			if len(adapter.implementResumeCalls) < 2 {
+				t.Fatalf("implement resume calls = %d, want entry iteration and a later iteration", len(adapter.implementResumeCalls))
+			}
+			if prompt := adapter.implementResumeCalls[0].request.Prompt; !strings.Contains(prompt, "previous implementer turn was interrupted") {
+				t.Fatalf("entry Recovery prompt = %q, want interrupted-turn note", prompt)
+			}
+			for index, call := range adapter.implementResumeCalls[1:] {
+				if strings.Contains(call.request.Prompt, "previous implementer turn was interrupted") {
+					t.Fatalf("iteration after entry prompt %d = %q, want no interrupted-turn note", index+1, call.request.Prompt)
+				}
+			}
+			recovery := latestRecoveryRecord(t, fixture.root)
+			activities, err := runrecord.ReadActivities(recovery.Directory, nil)
+			if err != nil {
+				t.Fatalf("read Recovery Activities: %v", err)
+			}
+			implementingIterations := map[string]bool{}
+			wantLabels := map[string]string{
+				"1": "1/3 — implementing",
+				"2": "2/3 — revising 1 finding(s)",
+			}
+			for _, event := range activities {
+				if event.Start == nil || event.Start.Activity != runrecord.Implementing {
+					continue
+				}
+				implementingIterations[event.Start.Iteration] = true
+				if want, ok := wantLabels[event.Start.Iteration]; ok && event.Start.Label != want {
+					t.Errorf("Recovery Activity label for iteration %s = %q, want %q without a Rollover annotation", event.Start.Iteration, event.Start.Label, want)
+				}
+			}
+			if !implementingIterations["1"] || !implementingIterations["2"] {
+				t.Fatalf("Recovery implementer Activity iterations = %#v, want entry iteration 1 and later iteration 2", implementingIterations)
+			}
+		},
+	})
+}
+
 func exerciseInterruptedRecovery(t *testing.T, scenario interruptedRecoveryScenario) {
 	t.Helper()
 	fixture := newImplementLoopFixture(t)
@@ -298,8 +378,8 @@ func exerciseInterruptedRecovery(t *testing.T, scenario interruptedRecoveryScena
 	if scenario.prepareApp != nil {
 		scenario.prepareApp(t, fixture, adapter, checkUncommitted)
 	}
-	if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code != 0 {
-		t.Fatalf("recover exit = %d, stderr = %s", code, fixture.stderr.String())
+	if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code != scenario.wantCode {
+		t.Fatalf("recover exit = %d, want %d; stderr = %s", code, scenario.wantCode, fixture.stderr.String())
 	}
 	if scenario.assertRun != nil {
 		scenario.assertRun(t, fixture, adapter)
@@ -423,6 +503,80 @@ func addBranchPointGate(t *testing.T, root string) {
 	commitWorkingTree(t, root, "add fixture Gate")
 }
 
+func configureMaxGateAttempts(t *testing.T, root string, limit int) {
+	t.Helper()
+	configureRecoveryLoopSetting(t, root, "max_gate_attempts", strconv.Itoa(limit))
+}
+
+func configureLoopRollover(t *testing.T, root, rollover string) {
+	t.Helper()
+	configureRecoveryLoopSetting(t, root, "rollover", `"`+rollover+`"`)
+}
+
+func configureRecoveryLoopSetting(t *testing.T, root, key, value string) {
+	t.Helper()
+	path := filepath.Join(root, ".syl", "config.toml")
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setting := key + " = " + value
+	lines := strings.Split(strings.TrimRight(string(contents), "\n"), "\n")
+	loopStart, loopEnd := -1, len(lines)
+	for index, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			if trimmed == "[loop]" {
+				if loopStart >= 0 {
+					t.Fatalf("config has duplicate [loop] tables:\n%s", strings.Join(lines, "\n"))
+				}
+				loopStart = index
+			} else if loopStart >= 0 && loopEnd == len(lines) {
+				loopEnd = index
+			}
+		}
+	}
+	if loopStart < 0 {
+		lines = append(lines, "", "[loop]", setting)
+	} else {
+		settingLine := -1
+		for index := loopStart + 1; index < loopEnd; index++ {
+			line := strings.TrimSpace(strings.SplitN(lines[index], "#", 2)[0])
+			name, _, hasValue := strings.Cut(line, "=")
+			if !hasValue || strings.TrimSpace(name) != key {
+				continue
+			}
+			if settingLine >= 0 {
+				t.Fatalf("config has duplicate loop.%s settings:\n%s", key, strings.Join(lines, "\n"))
+			}
+			settingLine = index
+		}
+		switch {
+		case settingLine >= 0:
+			lines[settingLine] = setting
+		case loopEnd == len(lines):
+			lines = append(lines, setting)
+		default:
+			lines = append(lines, "", "")
+			copy(lines[loopEnd+1:], lines[loopEnd:])
+			lines[loopEnd] = setting
+		}
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func configureRecoveryGateRunner(t *testing.T, fixture *implementLoopFixture, runner orchestration.GateRunner) {
+	t.Helper()
+	fixture.app = New(fixture.root, fixture.root, testSylHome(t, t.TempDir()), Dependencies{
+		Harnesses:  harnessFactories(fixture.harnesses),
+		Notifier:   fakeNotifier{},
+		GH:         fixedGH(&loopGHRunner{}),
+		GateRunner: runner,
+	})
+}
+
 func writeInterruptedActivity(t *testing.T, runDir string, activity runrecord.Activity) {
 	t.Helper()
 	if activity == runrecord.AwaitingAnswer {
@@ -539,6 +693,7 @@ func TestRecoverRefusalsHaveNoSideEffects(t *testing.T) {
 		{name: "detached HEAD", status: runrecord.Failed, kind: runrecord.Implement, workRoot: func(root string) string { gitOutput(t, root, "switch", "--detach", "HEAD"); return root }, wantReason: "check out recorded branch \"feat/add-resilient-workflow\""},
 		{name: "already recovered", status: runrecord.Failed, kind: runrecord.Implement, recovered: true, wantReason: "Recovery 20261208T150001.000000000Z-2"},
 		{name: "outside recoverable loop activity", status: runrecord.Failed, kind: runrecord.Implement, activity: runrecord.Committing, wantReason: "use `syl implement` to start a new Run"},
+		{name: "handing-off Activity", status: runrecord.Failed, kind: runrecord.Implement, activity: runrecord.HandingOff, wantReason: "use `syl implement` to start a new Run"},
 		{name: "missing implement session", status: runrecord.Failed, kind: runrecord.Implement, missingSession: true, wantReason: "no recorded implement session at iteration 3; use `syl implement` to start a new Run"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
