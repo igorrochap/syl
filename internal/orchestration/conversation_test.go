@@ -1210,7 +1210,7 @@ func TestRunHarnessConversationContinuesIncompleteWorkAfterQuestionAnswer(t *tes
 	if len(adapter.resumeCalls) != 1 || adapter.resumeCalls[0].prompt != "Use SQLite." {
 		t.Fatalf("resume calls = %#v, want answered question before continuation marker", adapter.resumeCalls)
 	}
-	if remaining, found := incompleteImplementerTurn(implementExecution{Transcript: result.Transcript}); !found || remaining != "finish the migration" {
+	if remaining, found := incompleteImplementerTurn(implementExecution{harnessTranscript: harnessTranscript{Transcript: result.Transcript}}); !found || remaining != "finish the migration" {
 		t.Fatalf("incompleteImplementerTurn() = (%q, %t), want answered question followed by incomplete work", remaining, found)
 	}
 }

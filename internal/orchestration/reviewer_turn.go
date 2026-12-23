@@ -1,7 +1,6 @@
 package orchestration
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +20,7 @@ func RunReviewExecution(ctx context.Context, adapter harness.Adapter, request ha
 }
 
 func runReviewExecutionWithActivitySpan(ctx context.Context, adapter harness.Adapter, options reviewExecutionOptions) (ReviewExecution, error) {
-	visibleOutput := newLiveHarnessOutput(options.output, options.mode, "review", options.span)
+	visibleOutput := newLiveHarnessOutput(options.output, options.mode, reviewRole, options.span)
 	options.output = visibleOutput
 	if options.mode == RawHarnessOutput {
 		return runReviewExecution(ctx, adapter, options)
@@ -78,7 +77,7 @@ func runReviewExecutionWithResumeFallback(ctx context.Context, adapter harness.A
 		})
 	}
 
-	visibleOutput := newLiveHarnessOutput(options.output, options.mode, "review", options.span)
+	visibleOutput := newLiveHarnessOutput(options.output, options.mode, reviewRole, options.span)
 	progress := newReviewProgressWriter(visibleOutput, options.mode)
 	resumeRequest := options.request
 	resumeRequest.Prompt = options.resumePrompt
@@ -148,28 +147,23 @@ func (e *reviewResumeStartError) Error() string { return e.cause.Error() }
 func (e *reviewResumeStartError) Unwrap() error { return e.cause }
 
 func runReviewExecutionFrom(ctx context.Context, adapter harness.Adapter, options reviewExecutionOptions) (ReviewExecution, error) {
-	var feed bytes.Buffer
-	artifactOutput := newPlainHarnessOutput(&feed, options.mode)
-	first, err := runHarnessConversation(ctx, adapter, options.start, conversationOptions{
+	capture := &conversationCapture{}
+	first, err := captureConversation(ctx, adapter, options.start, conversationOptions{
 		request:    options.request,
 		output:     options.output,
-		artifact:   artifactOutput,
 		mode:       options.mode,
 		questions:  options.questions,
-		role:       "review",
+		role:       reviewRole,
 		sessionID:  options.initialSessionID,
 		childSpans: options.childSpans,
-	})
+	}, capture)
 	if err != nil {
-		return handleReviewConversationError(ctx, adapter, options, first, &feed, artifactOutput, err)
+		return handleReviewConversationError(ctx, adapter, options, first, capture, err)
 	}
 	if err := endReviewTurn(options.turnOutput); err != nil {
-		return ReviewExecution{
-			Transcript: first.Transcript, Feed: feed.String(), FailureTail: first.FailureTail,
-			SessionIDs: first.SessionIDs,
-		}, err
+		return reviewExecutionFromTranscript(first), err
 	}
-	return finishReviewExecution(ctx, adapter, options, first, &feed, artifactOutput)
+	return finishReviewExecution(ctx, adapter, options, first, capture)
 }
 
 func handleReviewConversationError(
@@ -177,16 +171,10 @@ func handleReviewConversationError(
 	adapter harness.Adapter,
 	options reviewExecutionOptions,
 	transcript harnessTranscript,
-	feed *bytes.Buffer,
-	artifact io.Writer,
+	capture *conversationCapture,
 	conversationErr error,
 ) (ReviewExecution, error) {
-	execution := ReviewExecution{
-		Transcript:  transcript.Transcript,
-		Feed:        feed.String(),
-		FailureTail: transcript.FailureTail,
-		SessionIDs:  transcript.SessionIDs,
-	}
+	execution := reviewExecutionFromTranscript(transcript)
 	var resumeStartErr *reviewResumeStartError
 	if errors.As(conversationErr, &resumeStartErr) {
 		return execution, &reviewResumeError{cause: resumeStartErr.cause, execution: execution}
@@ -200,7 +188,7 @@ func handleReviewConversationError(
 		if turnErr := endReviewTurn(options.turnOutput); turnErr != nil {
 			return execution, errors.Join(fmt.Errorf("run review harness: %w", conversationErr), turnErr)
 		}
-		return recoverStalledReview(ctx, adapter, options, execution, stalled, feed, artifact)
+		return recoverStalledReview(ctx, adapter, options, execution, stalled, capture)
 	}
 	reviewErr := fmt.Errorf("run review harness: %w", conversationErr)
 	if options.initialSessionID == "" {
@@ -214,40 +202,31 @@ func finishReviewExecution(
 	adapter harness.Adapter,
 	options reviewExecutionOptions,
 	first harnessTranscript,
-	feed *bytes.Buffer,
-	artifact io.Writer,
+	capture *conversationCapture,
 ) (ReviewExecution, error) {
 	reviewVerdict, parseErr := verdict.Parse(first.Transcript)
 	if parseErr == nil {
-		return ReviewExecution{
-			Verdict: reviewVerdict, Transcript: first.Transcript, Feed: feed.String(),
-			FailureTail: first.FailureTail, SessionIDs: first.SessionIDs,
-		}, nil
+		execution := reviewExecutionFromTranscript(first)
+		execution.Verdict = reviewVerdict
+		return execution, nil
 	}
 	if len(first.SessionIDs) == 0 {
-		execution := ReviewExecution{
-			Transcript: first.Transcript, Feed: feed.String(), FailureTail: first.FailureTail,
-			SessionIDs: first.SessionIDs,
-		}
+		execution := reviewExecutionFromTranscript(first)
 		return execution, &UnparseableVerdictError{Execution: execution, Cause: parseErr}
 	}
 
 	retryOptions := conversationOptions{
 		request:   options.request,
 		output:    options.output,
-		artifact:  artifact,
 		mode:      options.mode,
 		questions: options.questions,
-		role:      "review",
+		role:      reviewRole,
 		sessionID: first.SessionIDs[len(first.SessionIDs)-1],
 	}
 	retryOptions.request.Prompt = verdictRepairPrompt(parseErr)
-	retry, err := retryReviewDetails(ctx, adapter, retryOptions)
-	initial := ReviewExecution{
-		Transcript: first.Transcript, Feed: feed.String(), FailureTail: first.FailureTail,
-		SessionIDs: first.SessionIDs,
-	}
-	execution := mergeReviewExecution(initial, retry)
+	retry, err := retryReviewDetails(ctx, adapter, retryOptions, capture)
+	execution := reviewExecutionFromTranscript(joinConversations(first, retry))
+	execution.Feed = capture.feed.String()
 	if err != nil {
 		var stalled *harness.SessionStalledError
 		if !errors.As(err, &stalled) || options.disableRecovery {
@@ -257,7 +236,7 @@ func finishReviewExecution(
 		if turnErr := endReviewTurn(options.turnOutput); turnErr != nil {
 			return execution, errors.Join(err, turnErr)
 		}
-		return recoverStalledReview(ctx, adapter, options, execution, stalled, feed, artifact)
+		return recoverStalledReview(ctx, adapter, options, execution, stalled, capture)
 	}
 	if err := endReviewTurn(options.turnOutput); err != nil {
 		return execution, err
@@ -284,8 +263,7 @@ func recoverStalledReview(
 	options reviewExecutionOptions,
 	first ReviewExecution,
 	stalled *harness.SessionStalledError,
-	feed *bytes.Buffer,
-	artifact io.Writer,
+	capture *conversationCapture,
 ) (ReviewExecution, error) {
 	sessionID, ok := normalizeSessionID(stalled.SessionID)
 	if !ok {
@@ -300,22 +278,16 @@ func recoverStalledReview(
 	if err != nil {
 		return first, err
 	}
-	retryOptions := conversationOptions{
-		request:    request,
-		output:     options.output,
-		artifact:   artifact,
-		mode:       options.mode,
-		questions:  options.questions,
-		role:       "review",
-		sessionID:  sessionID,
+	retry, retryErr := retryReviewDetails(ctx, adapter, conversationOptions{
+		request: request, output: options.output, mode: options.mode,
+		questions: options.questions, role: reviewRole, sessionID: sessionID,
 		childSpans: options.childSpans,
-	}
-	retry, retryErr := retryReviewDetails(ctx, adapter, retryOptions)
+	}, capture)
 	recoverySpanErr := finishStalledSessionRecoveryChild(ctx, recoveryChild, retryErr)
 	retryErr = errors.Join(retryErr, recoverySpanErr)
 	turnErr := endReviewTurn(options.turnOutput)
-	combined := mergeReviewExecution(first, retry)
-	combined.Feed = feed.String()
+	combined := reviewExecutionFromTranscript(joinConversations(reviewTranscript(first), retry))
+	combined.Feed = capture.feed.String()
 	if retryErr != nil {
 		if turnErr != nil {
 			return combined, errors.Join(retryErr, turnErr)
@@ -366,12 +338,6 @@ func rerunStalledReviewInFreshSession(
 	return combined, err
 }
 
-func appendStalledReviewTurn(first ReviewExecution, retry harnessTranscript, feed string) ReviewExecution {
-	combined := mergeReviewExecution(first, retry)
-	combined.Feed = feed
-	return combined
-}
-
 func stalledReviewRecoveryPrompt(reports []harness.SubagentReport, limit harness.SessionStallLimit) string {
 	var prompt strings.Builder
 	if limit == harness.NoProgressLimit {
@@ -380,52 +346,32 @@ func stalledReviewRecoveryPrompt(reports []harness.SubagentReport, limit harness
 		prompt.WriteString("The reviewer session stalled after its subagents finished. ")
 	}
 	prompt.WriteString("Continue from the existing session transcript, merge the finished subagent reports when available, and end with the mandatory verdict block from the code-review skill.\n")
-	if len(reports) == 0 {
-		return prompt.String()
-	}
-	useReportPaths := false
-	var totalTextBytes int
-	for _, report := range reports {
-		totalTextBytes += len(report.Text)
-		if report.TooLarge || report.Text == "" {
-			useReportPaths = true
-		}
-	}
-	if totalTextBytes > harness.StalledSessionReportTextLimit {
-		useReportPaths = true
-	}
-	if useReportPaths {
-		prompt.WriteString("Read and merge the finished subagent reports at these paths:\n")
-		for _, report := range reports {
-			prompt.WriteString("- ")
-			prompt.WriteString(report.Path)
-			prompt.WriteByte('\n')
-		}
-		return prompt.String()
-	}
-
-	prompt.WriteString("Finished subagent reports:\n")
-	for index, report := range reports {
-		fmt.Fprintf(&prompt, "\n--- Report %d (%s) ---\n%s\n", index+1, report.Path, report.Text)
-	}
-	prompt.WriteString("Merge the reports into the review.")
-	return prompt.String()
+	return formatSubagentReports(
+		prompt.String(),
+		reports,
+		subagentReportWording{
+			paths:  "Read and merge the finished subagent reports at these paths:",
+			inline: "Merge the reports into the review.",
+		},
+	)
 }
 
 func appendReviewExecutions(first, next ReviewExecution) ReviewExecution {
-	combined := mergeReviewExecution(first, harnessTranscript{
-		Transcript: next.Transcript, FailureTail: next.FailureTail, SessionIDs: next.SessionIDs,
-	})
-	combined.Feed = appendReviewTranscript(first.Feed, next.Feed)
-	return combined
+	combined := joinConversations(reviewTranscript(first), reviewTranscript(next))
+	return reviewExecutionFromTranscript(combined)
 }
 
-func mergeReviewExecution(first ReviewExecution, next harnessTranscript) ReviewExecution {
+func reviewTranscript(execution ReviewExecution) harnessTranscript {
+	return harnessTranscript{
+		Transcript: execution.Transcript, Feed: execution.Feed,
+		FailureTail: execution.FailureTail, SessionIDs: execution.SessionIDs,
+	}
+}
+
+func reviewExecutionFromTranscript(transcript harnessTranscript) ReviewExecution {
 	return ReviewExecution{
-		Transcript:  appendReviewTranscript(first.Transcript, next.Transcript),
-		Feed:        first.Feed,
-		FailureTail: appendReviewTranscript(first.FailureTail, next.FailureTail),
-		SessionIDs:  append(append([]string(nil), first.SessionIDs...), next.SessionIDs...),
+		Transcript: transcript.Transcript, Feed: transcript.Feed,
+		FailureTail: transcript.FailureTail, SessionIDs: transcript.SessionIDs,
 	}
 }
 
@@ -433,10 +379,10 @@ func recordFailedReviewTurn(recorder RunRecorder, iteration int, execution Revie
 	if err := recorder.RecordReviewOutput(iteration, execution); err != nil {
 		return err
 	}
-	if err := recorder.RecordFailure(iteration, "review", failure.Error()); err != nil {
+	if err := recorder.RecordFailure(iteration, reviewRole, failure.Error()); err != nil {
 		return err
 	}
-	return recorder.RecordSessions(iteration, "review", execution.SessionIDs)
+	return recorder.RecordSessions(iteration, reviewRole, execution.SessionIDs)
 }
 
 func reviewTranscriptSavedError(err error, dir string) error {
@@ -462,25 +408,16 @@ func lastUsableSessionID(sessionIDs []string) string {
 	return ""
 }
 
-func retryReviewDetails(ctx context.Context, adapter harness.Adapter, options conversationOptions) (harnessTranscript, error) {
-	transcript, err := runHarnessConversation(ctx, adapter, func(resumeContext context.Context) (harness.Stream, error) {
+func retryReviewDetails(ctx context.Context, adapter harness.Adapter, options conversationOptions, capture *conversationCapture) (harnessTranscript, error) {
+	transcript, err := captureConversation(ctx, adapter, func(resumeContext context.Context) (harness.Stream, error) {
 		stream, resumeErr := adapter.Resume(resumeContext, options.sessionID, options.request)
 		if resumeErr != nil {
 			return nil, &reviewResumeStartError{cause: resumeErr}
 		}
 		return stream, nil
-	}, options)
+	}, options, capture)
 	if err != nil {
 		return transcript, fmt.Errorf("re-ask reviewer for verdict: %w", err)
 	}
 	return transcript, nil
-}
-
-func appendReviewTranscript(first, retry string) string {
-	// Keep both turns so the parser's last-block rule can select the retry's
-	// corrected verdict while retaining the complete review transcript.
-	if first != "" && retry != "" && !strings.HasSuffix(first, "\n") {
-		first += "\n"
-	}
-	return first + retry
 }

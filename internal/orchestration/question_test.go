@@ -27,8 +27,10 @@ func TestIncompleteWorkSkipsMalformedBlockAndUsesTranscript(t *testing.T) {
 	}
 
 	remaining, found := incompleteImplementerTurn(implementExecution{
-		Feed:       `{"text":"INCOMPLETE:\\nwrong feed"}`,
-		Transcript: "INCOMPLETE:\nfinish the parser\nEND INCOMPLETE",
+		harnessTranscript: harnessTranscript{
+			Feed:       `{"text":"INCOMPLETE:\\nwrong feed"}`,
+			Transcript: "INCOMPLETE:\nfinish the parser\nEND INCOMPLETE",
+		},
 	})
 	if !found || remaining != "finish the parser" {
 		t.Fatalf("incompleteImplementerTurn() = (%q, %t), want transcript work", remaining, found)
