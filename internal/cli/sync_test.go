@@ -28,6 +28,7 @@ func (unreadableInput) Read([]byte) (int, error) {
 }
 
 func TestSyncCheckExitStatusAndReadOnlyBehavior(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		wantCode   int
@@ -119,6 +120,7 @@ func TestSyncCheckExitStatusAndReadOnlyBehavior(t *testing.T) {
 }
 
 func TestSyncCheckPreservesLockErrorsAndRejectsAll(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	if err := os.Remove(sylLockPath(root)); err != nil {
 		t.Fatal(err)
@@ -139,6 +141,7 @@ func TestSyncCheckPreservesLockErrorsAndRejectsAll(t *testing.T) {
 }
 
 func TestSyncImportsLegacySylHashesWithoutExternalRecords(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	legacyPath := filepath.Join(root, "skills-lock.json")
 	lockPath := sylLockPath(root)
@@ -178,6 +181,7 @@ func TestSyncImportsLegacySylHashesWithoutExternalRecords(t *testing.T) {
 }
 
 func TestSyncAllWritesSylLockWhenSkillsAreAlreadyUpToDate(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	lock := readTestSkillsLock(t, root)
 	records := make(map[string]any, len(lock.Skills)+1)
@@ -212,6 +216,7 @@ func TestSyncAllWritesSylLockWhenSkillsAreAlreadyUpToDate(t *testing.T) {
 }
 
 func TestSyncAllCleansLegacyRootLockAndReportsOnce(t *testing.T) {
+	t.Parallel()
 	message := "Moved syl skill records from skills-lock.json to .syl/skills-lock.json."
 	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, "skills-lock.json")
@@ -242,6 +247,7 @@ func TestSyncAllCleansLegacyRootLockAndReportsOnce(t *testing.T) {
 }
 
 func TestSyncAllDeletesSylOnlyRootLock(t *testing.T) {
+	t.Parallel()
 	message := "Moved syl skill records from skills-lock.json to .syl/skills-lock.json."
 	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, "skills-lock.json")
@@ -256,6 +262,7 @@ func TestSyncAllDeletesSylOnlyRootLock(t *testing.T) {
 }
 
 func TestSyncAllLeavesRootLockUnchangedWhenSylLockCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, "skills-lock.json")
 	before := []byte(`{"version":2,"skills":{"tdd":"old-hash"}}`)
@@ -276,6 +283,7 @@ func TestSyncAllLeavesRootLockUnchangedWhenSylLockCannotBeWritten(t *testing.T) 
 }
 
 func TestSyncAllLeavesInvalidAndNonRegularRootLockAlone(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"invalid", "directory", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			root := initProjectForSync(t, defaultInitInput())
@@ -330,6 +338,7 @@ func fileBytesEqual(t *testing.T, path string, want []byte) bool {
 }
 
 func TestSyncAllOverwriteLocalRecordsSameNameExternalSkill(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	if err := os.Remove(sylLockPath(root)); err != nil {
 		t.Fatal(err)
@@ -360,6 +369,7 @@ func TestSyncAllOverwriteLocalRecordsSameNameExternalSkill(t *testing.T) {
 }
 
 func TestSyncCommandsIgnoreExternalRootRecordsAtBothVersions(t *testing.T) {
+	t.Parallel()
 	commands := []struct {
 		args     []string
 		wantCode int
@@ -392,6 +402,7 @@ func TestSyncCommandsIgnoreExternalRootRecordsAtBothVersions(t *testing.T) {
 }
 
 func TestSyncReadOnlyModesDoNotCreateSylLockFromLegacyFile(t *testing.T) {
+	t.Parallel()
 	for _, command := range [][]string{{"sync", "--check"}, {"sync", "--dry-run"}, {"sync", "--diff", "implement"}} {
 		t.Run(strings.Join(command[1:], "-"), func(t *testing.T) {
 			legacy := legacySkillsLock(t, 2, `{"tdd":"legacy-hash","playwright-cli":{"source":"microsoft/playwright-cli"}}`)
@@ -413,6 +424,7 @@ func TestSyncReadOnlyModesDoNotCreateSylLockFromLegacyFile(t *testing.T) {
 }
 
 func TestSyncUsesSylLockWithoutReadingRootFile(t *testing.T) {
+	t.Parallel()
 	rootFiles := []struct {
 		name     string
 		contents []byte
@@ -451,6 +463,7 @@ func TestSyncUsesSylLockWithoutReadingRootFile(t *testing.T) {
 }
 
 func TestSyncCreatesSylLockWhenSylDirectoryDoesNotExist(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
 	var stdout, stderr strings.Builder
@@ -463,6 +476,7 @@ func TestSyncCreatesSylLockWhenSylDirectoryDoesNotExist(t *testing.T) {
 }
 
 func TestSyncRejectsInvalidSylLockWithItsPath(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		prepare func(*testing.T, string)
@@ -499,6 +513,7 @@ func TestSyncRejectsInvalidSylLockWithItsPath(t *testing.T) {
 }
 
 func TestSyncRejectsInvalidRootLockOnlyUntilSylLockExists(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name    string
 		prepare func(*testing.T, string)
@@ -527,6 +542,7 @@ func TestSyncRejectsInvalidRootLockOnlyUntilSylLockExists(t *testing.T) {
 }
 
 func TestSyncKeepsEditedSkillWithExternalSameName(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	lockPath := sylLockPath(root)
 	if err := os.Remove(lockPath); err != nil {
@@ -555,6 +571,7 @@ func TestSyncKeepsEditedSkillWithExternalSameName(t *testing.T) {
 }
 
 func TestSyncReportsEveryDriftClassAtTheTopSeam(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 
 	localPath := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
@@ -636,6 +653,7 @@ func TestSyncReportsEveryDriftClassAtTheTopSeam(t *testing.T) {
 }
 
 func TestSyncDryRunChangesZeroBytes(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
 	if err := os.WriteFile(path, []byte("local edit\n"), 0o644); err != nil {
@@ -655,6 +673,7 @@ func TestSyncDryRunChangesZeroBytes(t *testing.T) {
 }
 
 func TestSyncDiffPrintsUnifiedDiffWithoutChangingProject(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
 	contents, err := os.ReadFile(path)
@@ -735,6 +754,7 @@ func TestSyncDiffHandlesUnchangedUnknownAndMissingGit(t *testing.T) {
 }
 
 func TestSyncDiffCannotCombineWithUpdateFlags(t *testing.T) {
+	t.Parallel()
 	app := New(t.TempDir(), t.TempDir(), testSylHome(t, t.TempDir()), Dependencies{})
 	for _, args := range [][]string{
 		{"sync", "--diff", "--dry-run"},
@@ -750,6 +770,7 @@ func TestSyncDiffCannotCombineWithUpdateFlags(t *testing.T) {
 }
 
 func TestSyncDryRunAndAllRemainCombinable(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	before := snapshotProject(t, root)
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
@@ -763,6 +784,7 @@ func TestSyncDryRunAndAllRemainCombinable(t *testing.T) {
 }
 
 func TestSyncOnUpToDateProjectSaysSo(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, strings.NewReader("go-style\n"+strings.Repeat("\n", defaultInitPromptCount)))
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
 	var stdout, stderr strings.Builder
@@ -775,6 +797,7 @@ func TestSyncOnUpToDateProjectSaysSo(t *testing.T) {
 }
 
 func TestSyncNeedsTerminalAndLeavesFilesUnchanged(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
 	if err := os.WriteFile(path, []byte("local modification\n"), 0o644); err != nil {
@@ -792,6 +815,7 @@ func TestSyncNeedsTerminalAndLeavesFilesUnchanged(t *testing.T) {
 }
 
 func TestSyncAllKeepsLocallyModifiedSkillWithoutReadingInput(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	path := filepath.Join(root, ".agents", "skills", "implement", "SKILL.md")
 	if err := os.WriteFile(path, []byte("do not overwrite\n"), 0o644); err != nil {
@@ -823,6 +847,7 @@ func TestSyncAllKeepsLocallyModifiedSkillWithoutReadingInput(t *testing.T) {
 }
 
 func TestSyncAllUpdatesSafeSkillsAndKeepsMissingOptional(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	vendoredContents := make(map[string][]byte)
 	for _, name := range []string{"implement", "tdd"} {
@@ -869,6 +894,7 @@ func TestSyncAllUpdatesSafeSkillsAndKeepsMissingOptional(t *testing.T) {
 }
 
 func TestSyncOnlyAllUpdatesOnlyNamedSkill(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "implement")); err != nil {
 		t.Fatal(err)
@@ -898,6 +924,7 @@ func TestSyncOnlyAllUpdatesOnlyNamedSkill(t *testing.T) {
 }
 
 func TestSyncCheckOnlyIgnoresDriftInOtherSkills(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	if err := os.RemoveAll(filepath.Join(root, ".agents", "skills", "implement")); err != nil {
 		t.Fatal(err)
@@ -913,6 +940,7 @@ func TestSyncCheckOnlyIgnoresDriftInOtherSkills(t *testing.T) {
 }
 
 func TestSyncOnlyUnknownSkillFailsBeforeChangingFiles(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	before := snapshotProject(t, root)
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})
@@ -934,6 +962,7 @@ func TestSyncOnlyUnknownSkillFailsBeforeChangingFiles(t *testing.T) {
 }
 
 func TestSyncOnlyCombinesWithDryRunAndOverwriteLocal(t *testing.T) {
+	t.Parallel()
 	t.Run("dry run", func(t *testing.T) {
 		root := initProjectForSync(t, defaultInitInput())
 		for _, name := range []string{"grilling", "tdd"} {
@@ -986,6 +1015,7 @@ func TestSyncOnlyCombinesWithDryRunAndOverwriteLocal(t *testing.T) {
 }
 
 func TestSyncAllOverwriteLocalReplacesEditsAndRecordsHash(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	lockBefore := readTestSkillsLock(t, root)
 	vendoredContents := make(map[string][]byte)
@@ -1023,6 +1053,7 @@ func TestSyncAllOverwriteLocalReplacesEditsAndRecordsHash(t *testing.T) {
 }
 
 func TestSyncOverwriteLocalRequiresAllAndChangesNoFiles(t *testing.T) {
+	t.Parallel()
 	root := initProjectForSync(t, defaultInitInput())
 	before := snapshotProject(t, root)
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: unreadableInput{}})

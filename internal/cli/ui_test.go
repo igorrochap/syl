@@ -18,6 +18,7 @@ import (
 )
 
 func TestUIPrintsPlainStartupBannerAndStopMessage(t *testing.T) {
+	t.Parallel()
 	contextToCancel, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	listener := &uiTestListener{closed: make(chan struct{}), onAccept: cancel}
@@ -55,6 +56,7 @@ func TestUIPrintsStyledStartupBannerAndStopMessage(t *testing.T) {
 }
 
 func TestUIBannerCountsProjectsLiveRunsAndAwaitingAnswers(t *testing.T) {
+	t.Parallel()
 	sylHome := t.TempDir()
 	projects := []string{t.TempDir(), t.TempDir()}
 	writeUIRegistry(t, sylHome, projects...)
@@ -94,6 +96,7 @@ func TestUIBannerCountsProjectsLiveRunsAndAwaitingAnswers(t *testing.T) {
 }
 
 func TestUIReportsModelWarningsFromReadModelConfigLoads(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if _, err := config.Init(project); err != nil {
 		t.Fatal(err)
@@ -126,6 +129,7 @@ func TestUIReportsModelWarningsFromReadModelConfigLoads(t *testing.T) {
 }
 
 func TestUIStartsWhenOverviewCountsAreUnavailable(t *testing.T) {
+	t.Parallel()
 	sylHome := t.TempDir()
 	if err := os.WriteFile(filepath.Join(sylHome, "projects.json"), []byte("not json\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -149,6 +153,7 @@ func TestUIStartsWhenOverviewCountsAreUnavailable(t *testing.T) {
 }
 
 func TestUIKeepsProjectCountWhenLiveRunsAreUnavailable(t *testing.T) {
+	t.Parallel()
 	sylHome := t.TempDir()
 	writeUIRegistry(t, sylHome, t.TempDir())
 	activeDir := filepath.Join(sylHome, "active")
@@ -178,6 +183,7 @@ func TestUIKeepsProjectCountWhenLiveRunsAreUnavailable(t *testing.T) {
 }
 
 func TestUIStartsOnRequestedLoopbackPortAndOpensBrowser(t *testing.T) {
+	t.Parallel()
 	listener := &uiTestListener{closed: make(chan struct{})}
 	var openedURL string
 	contextToCancel, cancel := context.WithCancel(context.Background())
@@ -206,6 +212,7 @@ func TestUIStartsOnRequestedLoopbackPortAndOpensBrowser(t *testing.T) {
 }
 
 func TestUINoOpenDoesNotInvokeBrowserAndDoesNotRegisterProject(t *testing.T) {
+	t.Parallel()
 	listener := &uiTestListener{closed: make(chan struct{})}
 	contextToCancel, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -233,6 +240,7 @@ func TestUINoOpenDoesNotInvokeBrowserAndDoesNotRegisterProject(t *testing.T) {
 }
 
 func TestUIPortFailureNamesRequestedPort(t *testing.T) {
+	t.Parallel()
 	app := New("/", "/", testSylHome(t, t.TempDir()), Dependencies{
 		Listen: func(string, string) (net.Listener, error) {
 			return nil, errors.New("address already in use")
@@ -252,6 +260,7 @@ func TestUIPortFailureNamesRequestedPort(t *testing.T) {
 }
 
 func TestUIRejectsInvalidPort(t *testing.T) {
+	t.Parallel()
 	app := New("/", "/", testSylHome(t, t.TempDir()), Dependencies{})
 	var stderr strings.Builder
 
@@ -264,6 +273,7 @@ func TestUIRejectsInvalidPort(t *testing.T) {
 }
 
 func TestUIBrowserFailureKeepsServing(t *testing.T) {
+	t.Parallel()
 	contextToCancel, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	listener := &uiTestListener{closed: make(chan struct{}), onAccept: cancel}
@@ -287,6 +297,7 @@ func TestUIBrowserFailureKeepsServing(t *testing.T) {
 }
 
 func TestUIBrowserOpensAfterBanner(t *testing.T) {
+	t.Parallel()
 	contextToCancel, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	listener := &uiTestListener{closed: make(chan struct{})}

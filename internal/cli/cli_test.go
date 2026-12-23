@@ -21,6 +21,7 @@ import (
 )
 
 func TestRunHelpListsAllCommands(t *testing.T) {
+	t.Parallel()
 	fixture := newTopSeamFixture(t)
 
 	code := fixture.app.Run(context.Background(), []string{"--help"}, &fixture.stdout, &fixture.stderr)
@@ -41,6 +42,7 @@ func TestRunHelpListsAllCommands(t *testing.T) {
 }
 
 func TestUsageWarnsAndSucceedsForUncataloguedRoleModel(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if _, err := config.Init(root); err != nil {
 		t.Fatal(err)
@@ -69,6 +71,7 @@ func TestUsageWarnsAndSucceedsForUncataloguedRoleModel(t *testing.T) {
 }
 
 func TestUsageDoesNotWarnForCatalogModels(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if _, err := config.Init(root); err != nil {
 		t.Fatal(err)
@@ -87,6 +90,7 @@ func TestUsageDoesNotWarnForCatalogModels(t *testing.T) {
 }
 
 func TestImplementHelpExplainsWorktreeDependencySetup(t *testing.T) {
+	t.Parallel()
 	fixture := newTopSeamFixture(t)
 
 	code := fixture.app.Run(context.Background(), []string{"implement", "--help"}, &fixture.stdout, &fixture.stderr)
@@ -113,6 +117,7 @@ func TestImplementHelpExplainsWorktreeDependencySetup(t *testing.T) {
 }
 
 func TestRootsRouteCollaboratorsToTheirOwningRoot(t *testing.T) {
+	t.Parallel()
 	originRoot := t.TempDir()
 	workRoot := t.TempDir()
 	configContents := `[tracker]
@@ -211,6 +216,7 @@ effort = "medium"
 }
 
 func TestNewIssueTrackerUsesGitLabRunnerAtOriginRoot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	runner := fakeGLabRunner{}
 	var roots []string
@@ -234,6 +240,7 @@ func TestNewIssueTrackerUsesGitLabRunnerAtOriginRoot(t *testing.T) {
 }
 
 func TestUsageRendersLatestAndNamedRunWithoutCrossHarnessTotal(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	runsDir := filepath.Join(root, ".syl", "runs")
 	if err := os.MkdirAll(runsDir, 0o755); err != nil {
@@ -402,6 +409,7 @@ func TestCommandErrorsRenderToStandardErrorWithPlainAndStyledGoldens(t *testing.
 }
 
 func TestCommandErrorFallsBackWhenRendererCannotWrite(t *testing.T) {
+	t.Parallel()
 	fixture := newTopSeamFixture(t)
 	var stderr failOnceWriter
 
@@ -414,6 +422,7 @@ func TestCommandErrorFallsBackWhenRendererCannotWrite(t *testing.T) {
 }
 
 func TestRenderUsagePropagatesRendererErrors(t *testing.T) {
+	t.Parallel()
 	for _, failAt := range []int{1, 2} {
 		t.Run(fmt.Sprintf("write %d", failAt), func(t *testing.T) {
 			writer := &failAtWriter{failAt: failAt}
@@ -426,6 +435,7 @@ func TestRenderUsagePropagatesRendererErrors(t *testing.T) {
 }
 
 func TestRenderUsageUsesDefaultUntrackedReason(t *testing.T) {
+	t.Parallel()
 	var output strings.Builder
 	artifact := usage.Artifact{
 		Entries:    []usage.Entry{{Iteration: 1, Role: "review", Harness: "claude", Model: "claude-sonnet-5"}},
@@ -489,6 +499,7 @@ func TestUsageRecomputesClaudeTranscriptWhenArtifactIsMissing(t *testing.T) {
 }
 
 func TestUsageReportsRunDirectoryWhenArtifactIsMissingAndNoTranscriptsExist(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	runDir := filepath.Join(root, ".syl", "runs", "20260820T120000.000000000Z-41")
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
@@ -613,6 +624,7 @@ func TestUsageRecomputesCodexRolloutWhenArtifactIsMissing(t *testing.T) {
 }
 
 func TestUsageReportsNonexistentRunDirectoryAsAnError(t *testing.T) {
+	t.Parallel()
 	fixture := newTopSeamFixture(t)
 	var stdout, stderr strings.Builder
 	if code := fixture.app.Run(context.Background(), []string{"usage", "does-not-exist"}, &stdout, &stderr); code == 0 {
@@ -772,6 +784,7 @@ func TestRunVersionPrintsBuildMetadata(t *testing.T) {
 }
 
 func TestRunSubcommandHelpIsAvailableWithoutConfig(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{})
 	var stdout, stderr strings.Builder
@@ -786,6 +799,7 @@ func TestRunSubcommandHelpIsAvailableWithoutConfig(t *testing.T) {
 }
 
 func TestQuestionAnswerInputProtocolIsDocumentedInHelp(t *testing.T) {
+	t.Parallel()
 	fixture := newTopSeamFixture(t)
 
 	code := fixture.app.Run(context.Background(), []string{"review", "--help"}, &fixture.stdout, &fixture.stderr)
@@ -801,6 +815,7 @@ func TestQuestionAnswerInputProtocolIsDocumentedInHelp(t *testing.T) {
 }
 
 func TestRunRefusesCommandsWithoutConfig(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"plan", "implement", "review"} {
 		t.Run(command, func(t *testing.T) {
 			root := t.TempDir()
@@ -819,6 +834,7 @@ func TestRunRefusesCommandsWithoutConfig(t *testing.T) {
 }
 
 func TestImplementResolvesAndMarksGitHubTicketDoing(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	loop := &loopHarness{
 		root: fixture.root,
@@ -845,6 +861,7 @@ func TestImplementResolvesAndMarksGitHubTicketDoing(t *testing.T) {
 }
 
 func TestImplementResolvesGitLabTicketAndReportsItsTitle(t *testing.T) {
+	t.Parallel()
 	fixture := newImplementLoopFixture(t)
 	setIssueTracker(t, fixture.root, config.TrackerGitLab)
 	commitWorkingTree(t, fixture.root, "GitLab fixture")
@@ -873,6 +890,7 @@ func TestImplementResolvesGitLabTicketAndReportsItsTitle(t *testing.T) {
 }
 
 func TestRunRejectsUnexpectedCommandArguments(t *testing.T) {
+	t.Parallel()
 	fixture := newTopSeamFixture(t)
 
 	code := fixture.app.Run(context.Background(), []string{"sync", "unexpected"}, &fixture.stdout, &fixture.stderr)
@@ -885,6 +903,7 @@ func TestRunRejectsUnexpectedCommandArguments(t *testing.T) {
 }
 
 func TestRunInitCreatesConfig(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	app := New(root, root, testSylHome(t, t.TempDir()), Dependencies{Input: defaultInitInput()})
 	var stdout, stderr strings.Builder

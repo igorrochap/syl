@@ -13,6 +13,7 @@ import (
 )
 
 func TestResolveResumeTargetSelectsNewestRunAndHighestNumericIteration(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	workRoot := t.TempDir()
 	writeResumeConfig(t, root)
@@ -48,6 +49,7 @@ func TestResolveResumeTargetSelectsNewestRunAndHighestNumericIteration(t *testin
 }
 
 func TestResolveResumeTargetMatchesStandaloneReviewSession(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	workRoot := t.TempDir()
 	writeResumeConfig(t, root)
@@ -65,6 +67,7 @@ func TestResolveResumeTargetMatchesStandaloneReviewSession(t *testing.T) {
 }
 
 func TestResumeNarrowsByTicketAndIteration(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	workRoot := t.TempDir()
 	writeResumeConfig(t, root)
@@ -103,6 +106,7 @@ func TestResumeNarrowsByTicketAndIteration(t *testing.T) {
 }
 
 func TestResumeSelectsStandaloneReviewAtExplicitIterationZero(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	workRoot := t.TempDir()
 	writeResumeConfig(t, root)
@@ -128,6 +132,7 @@ func TestResumeSelectsStandaloneReviewAtExplicitIterationZero(t *testing.T) {
 }
 
 func TestResumeReportsDistinctTicketAndIterationSelectionErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		args        []string
@@ -218,6 +223,7 @@ func TestResumeReportsDistinctTicketAndIterationSelectionErrors(t *testing.T) {
 }
 
 func TestResumeHandsOffRecordedHarnessAtRecordedRootWithCurrentMCPAndSandbox(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	workRoot := t.TempDir()
 	writeResumeConfig(t, root)
@@ -274,6 +280,7 @@ func TestResumeHandsOffRecordedHarnessAtRecordedRootWithCurrentMCPAndSandbox(t *
 }
 
 func TestResumePassesReviewSandboxAndMCPToRecordedCodexSession(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	workRoot := t.TempDir()
 	writeResumeConfig(t, root)
@@ -316,6 +323,7 @@ func TestResumePassesReviewSandboxAndMCPToRecordedCodexSession(t *testing.T) {
 }
 
 func TestResumeWarnsBeforeHandingOffIncompleteRun(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	workRoot := t.TempDir()
 	writeResumeConfig(t, root)
@@ -335,6 +343,7 @@ func TestResumeWarnsBeforeHandingOffIncompleteRun(t *testing.T) {
 }
 
 func TestResumeRejectsUnknownRoleAndListsValidRoles(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeResumeConfig(t, root)
 	adapter := &recordingResumeHarness{}
@@ -366,6 +375,7 @@ func TestResumeRejectsUnknownRoleAndListsValidRoles(t *testing.T) {
 }
 
 func TestResumeReportsDistinctSelectionAndArtifactErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		makeProject func(t *testing.T, root string)
@@ -427,6 +437,7 @@ func TestResumeReportsDistinctSelectionAndArtifactErrors(t *testing.T) {
 }
 
 func TestResumeTreatsAbsentAndEmptySessionsAsNoSession(t *testing.T) {
+	t.Parallel()
 	for _, sessionsPresent := range []bool{false, true} {
 		name := "absent"
 		if sessionsPresent {
