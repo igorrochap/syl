@@ -74,7 +74,7 @@ func TestReviewRecoveryNextIterationDoesNotCallImplementerTurnInterrupted(t *tes
 			Iteration: 2, Activity: runrecord.Reviewing, ImplementSession: "implement-2",
 		},
 	}
-	got := implementImplementerTurn(params).prompt(implementTurnParams{iteration: 3, recoverySessionTurn: true})
+	got := implementerTurnFor(params).prompt(implementTurnParams{iteration: 3, recoverySessionTurn: true})
 	if strings.Contains(got, "previous implementer turn was interrupted") {
 		t.Fatalf("next-iteration prompt = %q, want no interrupted implementer instructions", got)
 	}

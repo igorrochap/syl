@@ -1008,8 +1008,8 @@ func initialImplementIteration(params implementIterationsParams) (int, int, stri
 	return params.recovery.Iteration, params.recovery.Iteration - 1, params.recovery.ImplementSession
 }
 
-func implementImplementerTurn(params implementIterationsParams) implementerTurn {
-	return implementerTurn{
+func implementerTurnFor(params implementIterationsParams) implementImplementerTurn {
+	return implementImplementerTurn{
 		claudeConfigDir: params.claudeConfigDir, git: params.git, workRoot: params.workRoot,
 		implementer: params.implementer, projectConfig: params.projectConfig, ticket: params.ticket,
 		branchPoint: params.branchPoint, recorder: params.recorder, questions: params.questions,
@@ -1144,7 +1144,7 @@ func runImplementerGateTurn(
 		turnFindings = nil
 	}
 	usageTurn := (attemptNumber - 1) * (maxImplementContinuationTurns + 1)
-	implementResult, err := implementImplementerTurn(params).run(ctx, implementTurnParams{
+	implementResult, err := implementerTurnFor(params).run(ctx, implementTurnParams{
 		iteration: iteration, findings: turnFindings, previousSession: previousSession,
 		evidenceDirectory:   params.recorder.EvidenceDirectory(iteration),
 		rolloverSeedPath:    cycle.rolloverSeedPath,
@@ -1209,7 +1209,7 @@ func continueIncompleteImplementerTurns(
 		continuationTurns++
 		continuationNumber++
 		usageTurn := (gateAttempt-1)*(maxImplementContinuationTurns+1) + continuationTurns
-		implementResult, err = implementImplementerTurn(params).run(ctx, implementTurnParams{
+		implementResult, err = implementerTurnFor(params).run(ctx, implementTurnParams{
 			iteration: iteration, previousSession: sessionID, continuationRemaining: remainingWork,
 			continuationNumber: continuationNumber, evidenceDirectory: params.recorder.EvidenceDirectory(iteration),
 			usageTurn: usageTurn,

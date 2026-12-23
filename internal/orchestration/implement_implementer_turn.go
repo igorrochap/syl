@@ -16,8 +16,8 @@ import (
 	"github.com/igorrochap/syl/internal/verdict"
 )
 
-// implementerTurn owns the dependencies and artifacts for one implementer turn.
-type implementerTurn struct {
+// implementImplementerTurn owns the dependencies and artifacts for one implementer turn.
+type implementImplementerTurn struct {
 	claudeConfigDir   string
 	git               GitRunner
 	workRoot          string
@@ -35,7 +35,7 @@ type implementerTurn struct {
 	recovery          *RecoveryOptions
 }
 
-func (turn implementerTurn) run(ctx context.Context, options implementTurnParams) (implementExecution, error) {
+func (turn implementImplementerTurn) run(ctx context.Context, options implementTurnParams) (implementExecution, error) {
 	request, policy, err := turn.recoveryRequest(ctx, options)
 	if err != nil {
 		return implementExecution{}, err
@@ -80,7 +80,7 @@ type implementerActivityTurn struct {
 	finishSpan           func(context.Context, *activitySpan, error) error
 }
 
-func (turn implementerTurn) runActivity(ctx context.Context, options implementerActivityTurn) (implementExecution, error) {
+func (turn implementImplementerTurn) runActivity(ctx context.Context, options implementerActivityTurn) (implementExecution, error) {
 	if options.mode != RawHarnessOutput {
 		if err := writeRoleSection(turn.output, "Implementer", turn.transcript); err != nil {
 			return implementExecution{}, err
@@ -105,7 +105,7 @@ func (turn implementerTurn) runActivity(ctx context.Context, options implementer
 	return execution, spanErr
 }
 
-func (turn implementerTurn) runRoleInSpan(ctx context.Context, options implementerActivityTurn, span *activitySpan) (implementExecution, error) {
+func (turn implementImplementerTurn) runRoleInSpan(ctx context.Context, options implementerActivityTurn, span *activitySpan) (implementExecution, error) {
 	turn.questions.setActivitySpan(span)
 	defer turn.questions.setActivitySpan(nil)
 	executionOptions := implementExecutionOptions{
@@ -129,7 +129,7 @@ func (turn implementerTurn) runRoleInSpan(ctx context.Context, options implement
 	return execution, err
 }
 
-func (turn implementerTurn) handoff(ctx context.Context, handoff iterationHandoff, handoffPath string) (bool, error) {
+func (turn implementImplementerTurn) handoff(ctx context.Context, handoff iterationHandoff, handoffPath string) (bool, error) {
 	written := false
 	execution, err := turn.runActivity(ctx, implementerActivityTurn{
 		iteration: handoff.iteration,
@@ -153,7 +153,7 @@ func (turn implementerTurn) handoff(ctx context.Context, handoff iterationHandof
 	return written, nil
 }
 
-func (turn implementerTurn) activityLabel(options implementTurnParams) string {
+func (turn implementImplementerTurn) activityLabel(options implementTurnParams) string {
 	label := "implementing"
 	switch {
 	case options.continuationNumber > 0:
@@ -169,7 +169,7 @@ func (turn implementerTurn) activityLabel(options implementTurnParams) string {
 	return label
 }
 
-func (turn implementerTurn) prompt(options implementTurnParams) string {
+func (turn implementImplementerTurn) prompt(options implementTurnParams) string {
 	promptOptions := implementPromptOptions{
 		evidenceDirectory: options.evidenceDirectory,
 		rolloverSeedPath:  options.rolloverSeedPath, additionalContext: turn.additionalContext,
@@ -190,7 +190,7 @@ func (turn implementerTurn) prompt(options implementTurnParams) string {
 	return prompt
 }
 
-func (turn implementerTurn) request(prompt string) harness.Request {
+func (turn implementImplementerTurn) request(prompt string) harness.Request {
 	return harness.Request{
 		Completion: harness.CompletionTurnEnd, Model: turn.projectConfig.Roles.Implement.Model,
 		Effort: turn.projectConfig.Roles.Implement.Effort, Prompt: prompt,
@@ -198,7 +198,7 @@ func (turn implementerTurn) request(prompt string) harness.Request {
 	}
 }
 
-func (turn implementerTurn) recoveryRequest(ctx context.Context, options implementTurnParams) (harness.Request, implementerSessionPolicy, error) {
+func (turn implementImplementerTurn) recoveryRequest(ctx context.Context, options implementTurnParams) (harness.Request, implementerSessionPolicy, error) {
 	request := turn.request(turn.prompt(options))
 	if options.continuationNumber > 0 || (options.gateAttemptFeedback != nil && !options.recoverySessionTurn) {
 		return request, resumeImplementerSessionOnly, nil
@@ -218,7 +218,7 @@ func (turn implementerTurn) recoveryRequest(ctx context.Context, options impleme
 	return freshRequest, resumeFreshRecoverySession, nil
 }
 
-func (turn implementerTurn) freshSessionReason(options implementTurnParams) string {
+func (turn implementImplementerTurn) freshSessionReason(options implementTurnParams) string {
 	if _, hasSession := normalizeSessionID(options.previousSession); !hasSession {
 		return "the Predecessor has no recorded implementer session ID"
 	}
@@ -229,7 +229,7 @@ func (turn implementerTurn) freshSessionReason(options implementTurnParams) stri
 	return fmt.Sprintf("the configured implementer Harness is %q, but the Predecessor session belongs to %q", turn.projectConfig.Roles.Implement.Harness, previousHarness)
 }
 
-func (turn implementerTurn) freshSessionRequest(ctx context.Context, options implementTurnParams, request harness.Request) (harness.Request, error) {
+func (turn implementImplementerTurn) freshSessionRequest(ctx context.Context, options implementTurnParams, request harness.Request) (harness.Request, error) {
 	diff, err := computeReviewDiffWithEmpty(ctx, turn.git, turn.branchPoint, true)
 	if err != nil {
 		return harness.Request{}, fmt.Errorf("prepare fresh Recovery session diff: %w", err)
@@ -247,7 +247,7 @@ func (turn implementerTurn) freshSessionRequest(ctx context.Context, options imp
 	return request, nil
 }
 
-func (turn implementerTurn) rolloverAnnotation(options implementTurnParams) string {
+func (turn implementImplementerTurn) rolloverAnnotation(options implementTurnParams) string {
 	if options.gateAttemptFeedback != nil || turn.recovery != nil || options.iteration <= 1 ||
 		turn.projectConfig.Loop.RolloverMode() != config.RolloverIterationBoundary {
 		return ""
@@ -261,11 +261,11 @@ func (turn implementerTurn) rolloverAnnotation(options implementTurnParams) stri
 	return ""
 }
 
-func (turn implementerTurn) recordUsage(iteration, usageTurn int, execution implementExecution, startedAt, endedAt time.Time) {
+func (turn implementImplementerTurn) recordUsage(iteration, usageTurn int, execution implementExecution, startedAt, endedAt time.Time) {
 	recordRoleUsage(turn.recorder, turn.usageEntry(iteration, usageTurn, execution, startedAt, endedAt))
 }
 
-func (turn implementerTurn) usageEntry(iteration, usageTurn int, execution implementExecution, startedAt, endedAt time.Time) usage.Entry {
+func (turn implementImplementerTurn) usageEntry(iteration, usageTurn int, execution implementExecution, startedAt, endedAt time.Time) usage.Entry {
 	return usage.CollectInvocation(usage.Invocation{
 		Iteration: iteration, Turn: usageTurn, Role: implementRole,
 		Harness: string(turn.projectConfig.Roles.Implement.Harness), Model: turn.projectConfig.Roles.Implement.Model,
@@ -273,7 +273,7 @@ func (turn implementerTurn) usageEntry(iteration, usageTurn int, execution imple
 	}, turn.workRoot, "", turn.claudeConfigDir)
 }
 
-func (turn implementerTurn) recordSuccessful(ctx context.Context, iteration int, execution implementExecution) error {
+func (turn implementImplementerTurn) recordSuccessful(ctx context.Context, iteration int, execution implementExecution) error {
 	if err := turn.recorder.RecordImplementTurn(iteration, execution.Feed, execution.Transcript); err != nil {
 		return err
 	}

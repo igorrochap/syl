@@ -42,7 +42,7 @@ func rollOverImplementer(ctx context.Context, params implementIterationsParams, 
 			"no implementer session to resume", "starts a fresh implementer session without a handoff document")
 		return "", "", nil
 	}
-	written, err := implementImplementerTurn(params).handoff(ctx, handoff, handoffPath)
+	written, err := implementerTurnFor(params).handoff(ctx, handoff, handoffPath)
 	if err != nil {
 		if !isNonFatalHandoffError(ctx, err) {
 			return "", "", err

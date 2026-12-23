@@ -593,7 +593,7 @@ func TestRevisionPromptsCarryNits(t *testing.T) {
 
 func TestRecoveryImplementPromptNamesInterruptedTurn(t *testing.T) {
 	params := implementIterationsParams{ticket: tracker.Ticket{Number: 42}, recovery: &RecoveryOptions{Iteration: 3, ImplementSession: "session-3"}}
-	got := implementImplementerTurn(params).prompt(implementTurnParams{iteration: 3, recoverySessionTurn: true})
+	got := implementerTurnFor(params).prompt(implementTurnParams{iteration: 3, recoverySessionTurn: true})
 	if !strings.HasPrefix(got, "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress.") {
 		t.Fatalf("recovery prompt = %q, want interrupted-turn instructions first", got)
 	}
