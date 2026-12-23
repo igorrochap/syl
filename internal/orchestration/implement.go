@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/igorrochap/syl/internal/config"
+	"github.com/igorrochap/syl/internal/evidence"
 	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/runrecord"
 	"github.com/igorrochap/syl/internal/tracker"
@@ -381,13 +382,13 @@ func publishApprovedSummary(
 	if summary.final.Status != verdict.Approve || summary.exhaustionReason != "" {
 		return nil
 	}
-	evidence, evidenceErr := readPublicationEvidence(
+	evidenceSummary, evidenceImages, evidenceImageNotices, evidenceRecorded, evidenceErr := evidence.Read(
 		publicationEvidenceDirectory(options, recorder, summary.iterations),
 	)
-	summary.verification.evidence = evidence.summary
-	summary.verification.evidenceImages = evidence.images
-	summary.verification.evidenceImageNotices = evidence.imageNotices
-	summary.verification.evidenceRecorded = evidence.recorded
+	summary.verification.evidence = evidenceSummary
+	summary.verification.evidenceImages = evidenceImages
+	summary.verification.evidenceImageNotices = evidenceImageNotices
+	summary.verification.evidenceRecorded = evidenceRecorded
 	if evidenceErr != nil {
 		summary.verification.evidenceUnavailable = true
 	}

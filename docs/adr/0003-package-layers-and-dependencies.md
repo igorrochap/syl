@@ -16,7 +16,8 @@ not permitted.
 | --- | --- | --- |
 | Composition | `cmd/syl` | every package under `internal/`, plus `scripts` and `skills` |
 | Command | `internal/cli` | `internal/adapters/commitgen`, `internal/adapters/git`, `internal/adapters/notify`, `internal/config`, `internal/harness`, `internal/initializer`, `internal/orchestration`, `internal/pageview`, `internal/readmodel`, `internal/runrecord`, `internal/sylhome`, `internal/tracker`, `internal/ui`, `internal/updater`, `internal/usage`, `internal/version`, `internal/web` |
-| Application | `internal/orchestration` | `internal/config`, `internal/harness`, `internal/runrecord`, `internal/sylhome`, `internal/tracker`, `internal/ui`, `internal/usage`, `internal/verdict` |
+| Application | `internal/orchestration` | `internal/config`, `internal/evidence`, `internal/harness`, `internal/runrecord`, `internal/sylhome`, `internal/tracker`, `internal/ui`, `internal/usage`, `internal/verdict` |
+| Application support | `internal/evidence` | `internal/tracker` |
 | Application support | `internal/initializer` | `internal/config`, `internal/tui`, `internal/ui`, `scripts`, `skills` |
 | Application support | `internal/updater` | `scripts` |
 | Port | `internal/harness` | `internal/config` |
@@ -97,6 +98,9 @@ Every new production package must be added as a row in the table and given a mat
 explicit no-project-dependencies rule) before it is used. The catch-all rule rejects
 project-package imports from files that do not match a package-specific rule, so omitting
 an edge is not a supported shortcut.
+
+A new package needs a small interface and must not need the shared state of a Run. File
+length alone is not a reason to create a package.
 
 When a dependency is needed, first move the dependency or introduce a port so the
 existing layer direction remains valid. If the edge is deliberate, update this ADR's
