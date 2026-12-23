@@ -12,6 +12,7 @@ import (
 	"github.com/igorrochap/syl/internal/config"
 	"github.com/igorrochap/syl/internal/harness"
 	"github.com/igorrochap/syl/internal/runrecord"
+	"github.com/igorrochap/syl/internal/sylhome"
 	"github.com/igorrochap/syl/internal/tracker"
 	"github.com/igorrochap/syl/internal/verdict"
 )
@@ -101,19 +102,35 @@ func TestOrdinaryStalledResumeFailureDoesNotStartFreshSession(t *testing.T) {
 }
 
 func TestReviewQuestionAnswerIsSentWhenReviewerResumes(t *testing.T) {
-	params := implementIterationsParams{
-		ticket:        tracker.Ticket{Number: 42},
-		projectConfig: config.Config{Roles: config.RolesConfig{Review: config.RoleConfig{Harness: config.HarnessClaude}}},
-		recovery:      &RecoveryOptions{QuestionRole: "review", QuestionAnswer: "Use option A."},
+	root := t.TempDir()
+	reviewer := &scriptedConversationAdapter{resumes: [][]harness.Event{{
+		{Type: harness.EventSession, SessionID: "review-2"},
+		{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
+	}}}
+	err := RunImplement(context.Background(), ImplementOptions{
+		OriginRoot: root, WorkRoot: root,
+		OpenRun: NewDiskRunOpener(root, sylhome.Dir{}, io.Discard),
+		ProjectConfig: config.Config{Roles: config.RolesConfig{
+			Implement: config.RoleConfig{Harness: config.HarnessCodex},
+			Review:    config.RoleConfig{Harness: config.HarnessClaude},
+		}, Loop: config.LoopConfig{MaxIterations: 1}},
+		IssueTracker: branchSetupTracker{}, Ticket: tracker.Ticket{Number: 42},
+		Implementer: &capturingImplementAdapter{response: "implementation complete"}, Reviewer: reviewer,
+		Git: &implementRunGit{}, OriginGit: &implementRunGit{},
+		Input: strings.NewReader("Use option A.\n"), Output: io.Discard,
+		Recovery: &RecoveryOptions{
+			Iteration: 1, Activity: runrecord.AwaitingAnswer, ReviewerSession: "review-2", BranchPoint: "abc123",
+			Question: "Which option should I use?", QuestionRole: reviewRole,
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunImplement() error = %v", err)
 	}
-	options := buildReviewExecutionOptions(params, implementReviewParams{
-		iteration: 2, previousReviewerSession: "review-2",
-	}, reviewPromptContext{})
-	if options.sessionID != "review-2" || !strings.Contains(options.resumePrompt, "Answer to your pending question: Use option A.") {
-		t.Fatalf("review resume options = %#v, want same reviewer turn with its answer", options)
+	if len(reviewer.resumeCalls) != 1 || reviewer.resumeCalls[0].sessionID != "review-2" {
+		t.Fatalf("review resume calls = %#v, want one resume of review-2", reviewer.resumeCalls)
 	}
-	if options.request.Completion != harness.CompletionReviewVerdict {
-		t.Fatalf("review completion = %q, want review verdict", options.request.Completion)
+	if !strings.Contains(reviewer.resumeCalls[0].prompt, "Answer to your pending question: Use option A.") {
+		t.Fatalf("review resume prompt = %q, want the submitted answer", reviewer.resumeCalls[0].prompt)
 	}
 }
 

@@ -472,38 +472,47 @@ func TestRunReviewHarnessFailureReportsTranscriptTailAndPaths(t *testing.T) {
 	}
 }
 
-func TestRecordImplementReviewFailureSavesUnparseableExecution(t *testing.T) {
+func TestRunImplementReviewFailureSavesUnparseableExecution(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	recorder.dir = t.TempDir()
-	execution := ReviewExecution{
-		Feed:       "partial review feed",
-		Transcript: "partial review transcript",
-		SessionIDs: []string{"review-session"},
+	root := t.TempDir()
+	options := ImplementOptions{
+		OriginRoot: root, WorkRoot: root,
+		OpenRun: func(RunSpec) (RunRecorder, error) { return recorder, nil },
+		ProjectConfig: config.Config{Roles: config.RolesConfig{
+			Implement: config.RoleConfig{Harness: config.HarnessCodex},
+			Review:    config.RoleConfig{Harness: config.HarnessClaude},
+		}, Loop: config.LoopConfig{MaxIterations: 1}},
+		IssueTracker: branchSetupTracker{}, Ticket: tracker.Ticket{Number: 42},
+		Implementer: &capturingImplementAdapter{response: "implementation complete"},
+		Reviewer: &unparseableReviewAdapter{
+			first: []harness.Event{
+				{Type: harness.EventSession, SessionID: "review-session"},
+				{Type: harness.EventAssistantText, Text: "partial review feed"},
+			},
+			retry: []harness.Event{
+				{Type: harness.EventSession, SessionID: "review-session"},
+				{Type: harness.EventAssistantText, Text: "partial review feed"},
+			},
+		},
+		Git: &implementRunGit{}, OriginGit: &implementRunGit{}, Input: strings.NewReader(""), Output: io.Discard,
 	}
-	failure := &UnparseableVerdictError{Execution: execution, Cause: errors.New("verdict missing")}
-	err := recordImplementReviewFailure(
-		context.Background(), implementIterationsParams{recorder: recorder, workRoot: t.TempDir()},
-		implementReviewParams{iteration: 2},
-		ReviewExecution{Transcript: "discarded execution"},
-		time.Time{},
-		time.Time{},
-		failure,
-	)
+	err := RunImplement(context.Background(), options)
 	if err == nil || !strings.Contains(err.Error(), "full review transcript saved in run artifacts directory") {
-		t.Fatalf("recordImplementReviewFailure() error = %v, want saved transcript location", err)
+		t.Fatalf("RunImplement() error = %v, want saved transcript location", err)
 	}
-	if got := recorder.files[artifactFilename(reviewFeedArtifact, 2)]; got != execution.Feed {
-		t.Fatalf("saved review feed = %q, want execution feed %q", got, execution.Feed)
+	if got := recorder.files[artifactFilename(reviewFeedArtifact, 1)]; got != "partial review feed\npartial review feed\n" {
+		t.Fatalf("saved review feed = %q, want partial review feed", got)
 	}
-	if got := recorder.files[artifactFilename(reviewTranscriptArtifact, 2)]; got != execution.Transcript {
-		t.Fatalf("saved review transcript = %q, want execution transcript %q", got, execution.Transcript)
+	if got := recorder.files[artifactFilename(reviewTranscriptArtifact, 1)]; got != "partial review feed\npartial review feed" {
+		t.Fatalf("saved review transcript = %q, want partial review feed", got)
 	}
-	if len(recorder.sessions) != 1 || !strings.Contains(recorder.sessions[0], "review-session") {
+	if len(recorder.sessions) != 2 || !strings.Contains(strings.Join(recorder.sessions, "\n"), "review-session") {
 		t.Fatalf("recorded sessions = %v, want review-session", recorder.sessions)
 	}
 }
 
-func TestImplementReviewUsageUsesClaudeConfigDir(t *testing.T) {
+func TestRunImplementReviewUsageUsesClaudeConfigDir(t *testing.T) {
 	projectRoot := t.TempDir()
 	configDir := t.TempDir()
 	sessionID := "review-config-session"
@@ -516,32 +525,17 @@ func TestImplementReviewUsageUsesClaudeConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorder := newMemoryRunRecorder()
-	err := recordImplementReviewFailure(context.Background(), implementIterationsParams{
-		claudeConfigDir: configDir,
-		projectConfig: config.Config{Roles: config.RolesConfig{
-			Review: config.RoleConfig{Harness: config.HarnessClaude},
-		}},
-		recorder: recorder,
-		workRoot: projectRoot,
-	}, implementReviewParams{iteration: 1}, ReviewExecution{SessionIDs: []string{sessionID}},
-		time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC), time.Date(2026, 8, 20, 12, 0, 10, 0, time.UTC), errors.New("review failed"))
-	if err == nil {
-		t.Fatal("recordImplementReviewFailure() error = nil, want review failure")
-	}
-	if len(recorder.usage) != 1 || !recorder.usage[0].Tracked || recorder.usage[0].Metrics == nil ||
-		recorder.usage[0].Metrics.InputTokens != 10 {
-		t.Fatalf("review usage = %#v, want tracked usage from alternate config directory", recorder.usage)
-	}
-	params := implementIterationsParams{
-		claudeConfigDir: configDir,
-		projectConfig: config.Config{Roles: config.RolesConfig{
+	recorder.dir = t.TempDir()
+	options := ImplementOptions{
+		ClaudeConfigDir: configDir, OriginRoot: projectRoot, WorkRoot: projectRoot,
+		OpenRun: func(RunSpec) (RunRecorder, error) { return recorder, nil },
+		ProjectConfig: config.Config{Roles: config.RolesConfig{
 			Implement: config.RoleConfig{Harness: config.HarnessClaude},
 			Review:    config.RoleConfig{Harness: config.HarnessClaude},
 		}, Loop: config.LoopConfig{MaxIterations: 1}},
-		recorder: recorder,
-		workRoot: projectRoot,
-		output:   io.Discard,
-		reviewer: &capturingReviewAdapter{events: []harness.Event{
+		IssueTracker: branchSetupTracker{}, Ticket: tracker.Ticket{Number: 42},
+		Implementer: &capturingImplementAdapter{response: "implementation complete"},
+		Reviewer: &capturingReviewAdapter{events: []harness.Event{
 			{Type: harness.EventSession, SessionID: sessionID},
 			{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
 		}, runHook: func() {
@@ -550,24 +544,65 @@ func TestImplementReviewUsageUsesClaudeConfigDir(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		questions:   &QuestionHandler{},
-		branchPoint: "review-head",
-		git:         reviewUsageGit{},
-		runState:    newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement, MaxIterations: 1})),
+		Git: &implementRunGit{}, OriginGit: &implementRunGit{}, Input: strings.NewReader(""), Output: io.Discard,
 	}
-	if _, err := runImplementReview(context.Background(), params, implementReviewParams{
-		iteration: 1, mode: RawHarnessOutput,
-	}); err != nil {
-		t.Fatalf("runImplementReview() error = %v", err)
+	if err := RunImplement(context.Background(), options); err != nil {
+		t.Fatalf("RunImplement() error = %v", err)
 	}
 	if len(recorder.usage) != 2 || !recorder.usage[1].Tracked {
 		t.Fatalf("successful reviewer usage = %#v, want tracked alternate-root usage", recorder.usage)
 	}
+	if recorder.usage[1].Metrics == nil || recorder.usage[1].Metrics.InputTokens != 10 {
+		t.Fatalf("review usage = %#v, want tracked alternate-root usage", recorder.usage[1])
+	}
 	now := time.Now()
-	implementerUsage := implementUsage(params, 1, 0, implementExecution{harnessTranscript: harnessTranscript{SessionIDs: []string{sessionID}}},
+	implementerUsage := implementUsage(implementIterationsParams{
+		claudeConfigDir: configDir, workRoot: projectRoot,
+		projectConfig: config.Config{Roles: config.RolesConfig{
+			Implement: config.RoleConfig{Harness: config.HarnessClaude},
+		}},
+	}, 1, 0, implementExecution{harnessTranscript: harnessTranscript{SessionIDs: []string{sessionID}}},
 		now.Add(-time.Second), now.Add(time.Second))
 	if !implementerUsage.Tracked || implementerUsage.Metrics == nil || implementerUsage.Metrics.InputTokens != 10 {
 		t.Fatalf("implementer usage = %#v, want tracked alternate-root usage", implementerUsage)
+	}
+
+	failureRecorder := newMemoryRunRecorder()
+	failureRecorder.dir = t.TempDir()
+	failureRoot := t.TempDir()
+	failureTranscript := filepath.Join(configDir, "projects", testutil.ClaudeProjectSlug(failureRoot), sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(failureTranscript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failureOptions := ImplementOptions{
+		ClaudeConfigDir: configDir, OriginRoot: failureRoot, WorkRoot: failureRoot,
+		OpenRun: func(RunSpec) (RunRecorder, error) { return failureRecorder, nil },
+		ProjectConfig: config.Config{Roles: config.RolesConfig{
+			Implement: config.RoleConfig{Harness: config.HarnessClaude},
+			Review:    config.RoleConfig{Harness: config.HarnessClaude},
+		}, Loop: config.LoopConfig{MaxIterations: 1}},
+		IssueTracker: branchSetupTracker{}, Ticket: tracker.Ticket{Number: 42},
+		Implementer: &capturingImplementAdapter{response: "implementation complete"},
+		Reviewer: &capturingReviewAdapter{
+			events: []harness.Event{
+				{Type: harness.EventSession, SessionID: sessionID},
+				{Type: harness.EventResult, Text: "review failed after usage was emitted", IsError: true},
+			},
+			runHook: func() {
+				failureContents := fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"review-message","role":"assistant","usage":{"input_tokens":10,"output_tokens":2}}}`+"\n", time.Now().UTC().Format(time.RFC3339Nano))
+				if err := os.WriteFile(failureTranscript, []byte(failureContents), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		Git: &implementRunGit{}, OriginGit: &implementRunGit{}, Input: strings.NewReader(""), Output: io.Discard,
+	}
+	if err := RunImplement(context.Background(), failureOptions); err == nil {
+		t.Fatal("RunImplement() error = nil, want reviewer failure")
+	}
+	if len(failureRecorder.usage) != 2 || !failureRecorder.usage[1].Tracked || failureRecorder.usage[1].Metrics == nil ||
+		failureRecorder.usage[1].Metrics.InputTokens != 10 {
+		t.Fatalf("failed review usage = %#v, want tracked usage from alternate config directory", failureRecorder.usage)
 	}
 }
 
@@ -575,7 +610,7 @@ type reviewUsageGit struct{}
 
 func (reviewUsageGit) Run(context.Context, ...string) (string, error) { return "review-head", nil }
 
-func TestRecordImplementReviewFailureReportsArtifactWriteError(t *testing.T) {
+func TestRunImplementReviewFailureReportsArtifactWriteError(t *testing.T) {
 	failure := errors.New("review harness failed")
 	artifactFailure := errors.New("review artifact unavailable")
 	recorder := &failingRoleArtifactRecorder{
@@ -583,18 +618,27 @@ func TestRecordImplementReviewFailureReportsArtifactWriteError(t *testing.T) {
 		failAt:            "review-output",
 		err:               artifactFailure,
 	}
-	err := recordImplementReviewFailure(
-		context.Background(), implementIterationsParams{recorder: recorder},
-		implementReviewParams{iteration: 1},
-		ReviewExecution{FailureTail: "partial reviewer tail"},
-		time.Time{},
-		time.Time{},
-		failure,
-	)
+	root := t.TempDir()
+	options := ImplementOptions{
+		OriginRoot: root, WorkRoot: root,
+		OpenRun: func(RunSpec) (RunRecorder, error) { return recorder, nil },
+		ProjectConfig: config.Config{Roles: config.RolesConfig{
+			Implement: config.RoleConfig{Harness: config.HarnessCodex},
+			Review:    config.RoleConfig{Harness: config.HarnessClaude},
+		}, Loop: config.LoopConfig{MaxIterations: 1}},
+		IssueTracker: branchSetupTracker{}, Ticket: tracker.Ticket{Number: 42},
+		Implementer: &capturingImplementAdapter{response: "implementation complete"},
+		Reviewer: &failedConversationAdapter{events: []harness.Event{
+			{Type: harness.EventSession, SessionID: "review-session"},
+			{Type: harness.EventAssistantText, Text: "partial reviewer tail"},
+		}, err: failure},
+		Git: &implementRunGit{}, OriginGit: &implementRunGit{}, Input: strings.NewReader(""), Output: io.Discard,
+	}
+	err := RunImplement(context.Background(), options)
 	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "save partial review artifacts") ||
 		!strings.Contains(err.Error(), artifactFailure.Error()) ||
 		!strings.Contains(err.Error(), "Failure transcript (last 20 lines):\npartial reviewer tail") {
-		t.Fatalf("recordImplementReviewFailure() error = %v, want harness and artifact failures", err)
+		t.Fatalf("RunImplement() error = %v, want harness and artifact failures", err)
 	}
 }
 

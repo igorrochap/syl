@@ -789,17 +789,6 @@ type implementIterationsParams struct {
 	recoverySessionPending *bool
 }
 
-type implementReviewParams struct {
-	iteration               int
-	findings                []verdict.Finding
-	previousReviewerSession string
-	diffPath                string
-	protectedPaths          []string
-	gateResultPath          string
-	implementerFeedPaths    []string
-	mode                    HarnessOutputMode
-}
-
 type implementTurnParams struct {
 	iteration             int
 	findings              []verdict.Finding
@@ -896,7 +885,13 @@ func runOneImplementIteration(
 			return implementIterationResult{gateCycle: gateCycle}, err
 		}
 	}
-	reviewResult, err := runIterationReview(ctx, params, cycle, gateCycle)
+	reviewerTurn := reviewerTurnFor(params)
+	reviewResult, err := reviewerTurn.run(ctx, implementReviewerTurnOptions{
+		iteration: cycle.iteration, findings: cycle.findings,
+		previousReviewerSession: recoveryReviewerSession(params, cycle.iteration, cycle.previousReviewerSession),
+		gateResultPath:          gateCycle.gateResultPath, implementerFeedPaths: gateCycle.implementerFeedPaths,
+		mode: cycle.mode,
+	})
 	if err != nil {
 		return implementIterationResult{}, err
 	}
@@ -910,26 +905,15 @@ func runOneImplementIteration(
 	return implementIterationResult{gateCycle: gateCycle, review: reviewResult}, nil
 }
 
-func runIterationReview(
-	ctx context.Context,
-	params implementIterationsParams,
-	cycle implementGateCycleParams,
-	gateCycle implementGateCycleResult,
-) (ReviewExecution, error) {
-	diffPath, protectedPaths, err := prepareIterationReviewDiff(ctx, params, cycle.iteration)
-	if err != nil {
-		return ReviewExecution{}, err
+func reviewerTurnFor(params implementIterationsParams) implementReviewerTurn {
+	return implementReviewerTurn{
+		claudeConfigDir: params.claudeConfigDir, git: params.git, workRoot: params.workRoot,
+		reviewer: params.reviewer, projectConfig: params.projectConfig, ticket: params.ticket,
+		branchPoint: params.branchPoint, worktreeArtifactRoot: params.worktreeArtifactRoot,
+		recorder: params.recorder, questions: params.questions, runState: params.runState,
+		output: params.output, transcript: params.transcript, reviewContext: params.reviewContext,
+		clock: params.clock, allowEmptyDiff: params.allowEmptyDiff, recovery: params.recovery,
 	}
-	return runImplementReview(ctx, params, implementReviewParams{
-		iteration:               cycle.iteration,
-		findings:                cycle.findings,
-		previousReviewerSession: recoveryReviewerSession(params, cycle.iteration, cycle.previousReviewerSession),
-		diffPath:                diffPath,
-		protectedPaths:          protectedPaths,
-		gateResultPath:          gateCycle.gateResultPath,
-		implementerFeedPaths:    gateCycle.implementerFeedPaths,
-		mode:                    cycle.mode,
-	})
 }
 
 func answerRecoveryQuestion(ctx context.Context, params implementIterationsParams, iteration int) (string, error) {
@@ -1344,157 +1328,11 @@ func ensureImplementRunState(params implementIterationsParams) *runStateTracker 
 	}))
 }
 
-func runImplementReview(ctx context.Context, params implementIterationsParams, reviewParams implementReviewParams) (ReviewExecution, error) {
-	label := fmt.Sprintf("%d/%d — reviewing", reviewParams.iteration, params.projectConfig.Loop.MaxIterations)
-	if reviewParams.mode != RawHarnessOutput {
-		if err := writeRoleSection(params.output, "Reviewer", params.transcript); err != nil {
-			return ReviewExecution{}, err
-		}
-	}
-	promptContext := reviewPromptContext{
-		diffPath:             reviewParams.diffPath,
-		evidence:             inspectReviewEvidence(params.recorder.EvidenceDirectory(reviewParams.iteration)),
-		findings:             reviewParams.findings,
-		additionalContext:    params.reviewContext,
-		implementerFeedPaths: reviewParams.implementerFeedPaths,
-	}
-	reviewOptions := buildReviewExecutionOptions(params, reviewParams, promptContext)
-	span, err := startActivitySpan(
-		params.runState, params.output, reviewParams.mode, params.clock,
-		reviewParams.iteration, runrecord.Reviewing, label, params.transcript,
-	)
-	if err != nil {
-		return ReviewExecution{}, err
-	}
-	params.questions.setActivitySpan(span)
-	defer params.questions.setActivitySpan(nil)
-	reviewOptions.span = span.view
-	reviewOptions.childSpans = span
-	reviewStartedAt := span.start.StartedAt
-	reviewResult, err := runReviewExecutionWithResumeFallback(ctx, params.reviewer, reviewOptions)
-	err = span.finish(ctx, err)
-	reviewEndedAt := spanNow(params.clock)
-	if err != nil {
-		return ReviewExecution{}, recordImplementReviewFailure(
-			ctx, params, reviewParams, reviewResult, reviewStartedAt, reviewEndedAt, err,
-		)
-	}
-	reviewResult.Verdict = verifyVerdictLocations(params.workRoot, reviewResult.Verdict)
-	recordReviewUsage(reviewUsageParams{
-		claudeConfigDir: params.claudeConfigDir,
-		recorder:        params.recorder,
-		iteration:       reviewParams.iteration,
-		role:            params.projectConfig.Roles.Review,
-		execution:       reviewResult,
-		workRoot:        params.workRoot,
-		startedAt:       reviewStartedAt,
-		endedAt:         reviewEndedAt,
-	})
-	if err := params.recorder.RecordReviewOutput(reviewParams.iteration, reviewResult); err != nil {
-		return ReviewExecution{}, err
-	}
-	if err := params.recorder.RecordVerdict(reviewParams.iteration, reviewResult.Verdict); err != nil {
-		return ReviewExecution{}, err
-	}
-	if err := ensureHeadUnchanged(ctx, params.git, params.branchPoint); err != nil {
-		return ReviewExecution{}, err
-	}
-	return recordReviewSessions(params.recorder, reviewParams.iteration, reviewResult)
-}
-
-func buildReviewExecutionOptions(
-	params implementIterationsParams,
-	reviewParams implementReviewParams,
-	promptContext reviewPromptContext,
-) reviewResumeOptions {
-	reviewPrompt := composeReviewPrompt(
-		"#"+strconv.Itoa(params.ticket.Number), &params.ticket, params.branchPoint, promptContext,
-	)
-	if reviewParams.iteration > 1 {
-		carryoverContext := promptContext
-		carryoverContext.additionalContext = ""
-		reviewPrompt += "\n\n" + composeReviewCarryoverPrompt(carryoverContext)
-	}
-	reviewPrompt = appendProtectedPaths(reviewPrompt, reviewParams.protectedPaths)
-	reviewPrompt = appendGateResultPath(reviewPrompt, reviewParams.gateResultPath)
-	options := reviewResumeOptions{
-		sessionID: reviewParams.previousReviewerSession,
-		request: harness.Request{
-			Completion:  harness.CompletionReviewVerdict,
-			Model:       params.projectConfig.Roles.Review.Model,
-			Effort:      params.projectConfig.Roles.Review.Effort,
-			Prompt:      reviewPrompt,
-			MCP:         params.projectConfig.Roles.Review.MCP,
-			SandboxMode: params.projectConfig.Roles.Review.SandboxMode,
-		},
-		output: params.output, mode: reviewParams.mode, questions: params.questions,
-	}
-	if options.sessionID == "" {
-		return options
-	}
-	resumePrompt := composeResumedReviewCarryoverPrompt(promptContext)
-	if params.recovery != nil && params.recovery.QuestionAnswer != "" && params.recovery.QuestionRole == reviewRole {
-		resumePrompt += "\n\nAnswer to your pending question: " + params.recovery.QuestionAnswer
-	}
-	resumePrompt = appendProtectedPaths(resumePrompt, reviewParams.protectedPaths)
-	options.resumePrompt = appendGateResultPath(resumePrompt, reviewParams.gateResultPath)
-	return options
-}
-
-func recordImplementReviewFailure(
-	ctx context.Context,
-	params implementIterationsParams,
-	reviewParams implementReviewParams,
-	execution ReviewExecution,
-	startedAt time.Time,
-	endedAt time.Time,
-	failure error,
-) error {
-	var unparseable *UnparseableVerdictError
-	if errors.As(failure, &unparseable) {
-		execution = unparseable.Execution
-	}
-	recordReviewUsage(reviewUsageParams{
-		claudeConfigDir: params.claudeConfigDir,
-		recorder:        params.recorder,
-		iteration:       reviewParams.iteration,
-		role:            params.projectConfig.Roles.Review,
-		execution:       execution,
-		workRoot:        params.workRoot,
-		startedAt:       startedAt,
-		endedAt:         endedAt,
-	})
-	if err := recordFailedReviewTurn(params.recorder, reviewParams.iteration, execution, failure); err != nil {
-		failure = fmt.Errorf("%w; save partial review artifacts: %v", failure, err)
-	}
-	if errors.As(failure, &unparseable) {
-		failure = reviewTranscriptSavedError(failure, recorderArtifactDir(params.recorder))
-	}
-	return reportRoleFailure(ctx, failure, execution.FailureTail, params.reviewer, execution.SessionIDs, params.recorder)
-}
-
 func recordReviewSessions(recorder RunRecorder, iteration int, review ReviewExecution) (ReviewExecution, error) {
 	if err := recorder.RecordSessions(iteration, reviewRole, review.SessionIDs); err != nil {
 		return ReviewExecution{}, fmt.Errorf("record review sessions: %w", err)
 	}
 	return review, nil
-}
-
-func prepareIterationReviewDiff(ctx context.Context, params implementIterationsParams, iteration int) (string, []string, error) {
-	diff, err := computeReviewDiffWithEmpty(ctx, params.git, params.branchPoint, params.allowEmptyDiff)
-	if err != nil {
-		return "", nil, err
-	}
-	diffPath, err := params.recorder.RecordReviewDiff(iteration, diff)
-	if err != nil {
-		return "", nil, err
-	}
-	paths := protectedPathsInDiff(diff, params.projectConfig.Gate.ProtectedPaths)
-	if params.worktreeArtifactRoot == "" {
-		return diffPath, paths, nil
-	}
-	diffPath, err = recordWorktreeReviewDiff(params.worktreeArtifactRoot, filepath.Dir(diffPath), iteration, diff)
-	return diffPath, paths, err
 }
 
 func recordImplementReviewFeed(params implementIterationsParams, iteration, turn int, feed string) (string, error) {
