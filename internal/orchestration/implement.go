@@ -35,6 +35,7 @@ type implementSummary struct {
 	final              verdict.Verdict
 	nits               []verdict.Finding
 	verification       publicationVerification
+	attachments        publicationAttachments
 	diffStat           string
 	worktreePath       string
 	exhaustionReason   string
@@ -386,8 +387,8 @@ func publishApprovedSummary(
 		publicationEvidenceDirectory(options, recorder, summary.iterations),
 	)
 	summary.verification.evidence = evidenceSummary
-	summary.verification.evidenceImages = evidenceImages
-	summary.verification.evidenceImageNotices = evidenceImageNotices
+	summary.attachments.evidenceImages = evidenceImages
+	summary.attachments.evidenceImageNotices = evidenceImageNotices
 	summary.verification.evidenceRecorded = evidenceRecorded
 	if evidenceErr != nil {
 		summary.verification.evidenceUnavailable = true
