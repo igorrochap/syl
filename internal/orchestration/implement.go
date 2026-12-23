@@ -31,19 +31,19 @@ type implementSetup struct {
 }
 
 type implementSummary struct {
-	iterations         int
-	final              verdict.Verdict
-	nits               []verdict.Finding
-	verification       publicationVerification
-	attachments        publicationAttachments
-	diffStat           string
-	worktreePath       string
-	exhaustionReason   string
-	nitBudgetOverrides []runrecord.NitBudgetOverride
-	pullRequestURL     string
-	publishNotice      string
-	attachmentNotice   string
-	publication        runrecord.Publication
+	iterations          int
+	final               verdict.Verdict
+	nits                []verdict.Finding
+	verification        publicationVerification
+	evidenceAttachments publicationAttachments
+	diffStat            string
+	worktreePath        string
+	exhaustionReason    string
+	nitBudgetOverrides  []runrecord.NitBudgetOverride
+	pullRequestURL      string
+	publishNotice       string
+	attachmentNotice    string
+	publication         runrecord.Publication
 }
 
 // RecoveryOptions supplies the Predecessor context for one Recovery Run.
@@ -387,8 +387,8 @@ func publishApprovedSummary(
 		publicationEvidenceDirectory(options, recorder, summary.iterations),
 	)
 	summary.verification.evidence = evidenceSummary
-	summary.attachments.evidenceImages = evidenceImages
-	summary.attachments.evidenceImageNotices = evidenceImageNotices
+	summary.evidenceAttachments.evidenceImages = evidenceImages
+	summary.evidenceAttachments.evidenceImageNotices = evidenceImageNotices
 	summary.verification.evidenceRecorded = evidenceRecorded
 	if evidenceErr != nil {
 		summary.verification.evidenceUnavailable = true

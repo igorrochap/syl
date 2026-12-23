@@ -23,7 +23,7 @@ func publishApprovedImplement(
 	runState *runStateTracker,
 ) (runrecord.Publication, []string, []string) {
 	var notices []string
-	attachmentNotices := append([]string(nil), summary.attachments.evidenceImageNotices...)
+	attachmentNotices := append([]string(nil), summary.evidenceAttachments.evidenceImageNotices...)
 	notices = append(notices, attachmentNotices...)
 	spans := newActivitySpanContext(options, runState, summary.iterations)
 	hasChanges, commitNotice, commitErr := commitApprovedImplementationWithActivity(ctx, options, setup, spans)
@@ -47,7 +47,7 @@ func publishApprovedImplement(
 		ctx,
 		options.IssueTracker,
 		publication.URL,
-		summary.attachments.evidenceImages,
+		summary.evidenceAttachments.evidenceImages,
 	)
 	attachmentNotices = append(attachmentNotices, attachmentFailures...)
 	notices = append(notices, attachmentFailures...)
