@@ -19,18 +19,16 @@ import (
 
 func TestAnswerRecoveryQuestionUsesQuestionHandler(t *testing.T) {
 	recovery := &RecoveryOptions{Iteration: 2, Question: "Which option?"}
-	params := implementIterationsParams{
-		recovery:  recovery,
-		questions: NewQuestionHandler(strings.NewReader("Use option A.\n"), io.Discard, "#42", nil, nil),
-	}
-	answer, err := answerRecoveryQuestion(context.Background(), params, 2)
+	questions := NewQuestionHandler(strings.NewReader("Use option A.\n"), io.Discard, "#42", nil, nil)
+	turn := implementImplementerTurn{shared: &implementLoopShared{recovery: recovery}, questions: questions}
+	answer, err := answerRecoveryQuestion(context.Background(), turn, 2)
 	if err != nil {
 		t.Fatalf("answerRecoveryQuestion() error = %v", err)
 	}
 	if answer != "Use option A." {
 		t.Fatalf("question answer = %q, want the user's answer", answer)
 	}
-	if _, err := answerRecoveryQuestion(context.Background(), params, 1); err != nil {
+	if _, err := answerRecoveryQuestion(context.Background(), turn, 1); err != nil {
 		t.Fatalf("answerRecoveryQuestion() for another iteration error = %v", err)
 	}
 }
@@ -56,25 +54,23 @@ func TestCompletingRecoveryPrintsItsPredecessor(t *testing.T) {
 }
 
 func TestRecoveryReviewStartsFreshReviewerSession(t *testing.T) {
-	params := implementIterationsParams{
-		recovery: &RecoveryOptions{Iteration: 2, Activity: runrecord.Reviewing, ReviewerSession: "partial-review"},
-	}
-	if got := recoveryReviewerSession(params, 2, "partial-review"); got != "" {
+	recovery := &RecoveryOptions{Iteration: 2, Activity: runrecord.Reviewing, ReviewerSession: "partial-review"}
+	if got := recoveryReviewerSession(recovery, 2, "partial-review"); got != "" {
 		t.Fatalf("reviewer session = %q, want a fresh review", got)
 	}
-	if got := recoveryReviewerSession(params, 3, "previous-review"); got != "previous-review" {
+	if got := recoveryReviewerSession(recovery, 3, "previous-review"); got != "previous-review" {
 		t.Fatalf("next iteration reviewer session = %q, want previous-review", got)
 	}
 }
 
 func TestReviewRecoveryNextIterationDoesNotCallImplementerTurnInterrupted(t *testing.T) {
-	params := implementIterationsParams{
+	turn := implementImplementerTurn{
 		ticket: tracker.Ticket{Number: 42},
-		recovery: &RecoveryOptions{
+		shared: &implementLoopShared{recovery: &RecoveryOptions{
 			Iteration: 2, Activity: runrecord.Reviewing, ImplementSession: "implement-2",
-		},
+		}},
 	}
-	got := implementerTurnFor(params).prompt(implementTurnParams{iteration: 3, recoverySessionTurn: true})
+	got := turn.prompt(implementTurnParams{iteration: 3, recoverySessionTurn: true})
 	if strings.Contains(got, "previous implementer turn was interrupted") {
 		t.Fatalf("next-iteration prompt = %q, want no interrupted implementer instructions", got)
 	}
@@ -103,6 +99,10 @@ func TestOrdinaryStalledResumeFailureDoesNotStartFreshSession(t *testing.T) {
 
 func TestReviewQuestionAnswerIsSentWhenReviewerResumes(t *testing.T) {
 	root := t.TempDir()
+	recovery := &RecoveryOptions{
+		Iteration: 1, Activity: runrecord.AwaitingAnswer, ReviewerSession: "review-2", BranchPoint: "abc123",
+		Question: "Which option should I use?", QuestionRole: reviewRole,
+	}
 	reviewer := &scriptedConversationAdapter{resumes: [][]harness.Event{{
 		{Type: harness.EventSession, SessionID: "review-2"},
 		{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
@@ -118,10 +118,7 @@ func TestReviewQuestionAnswerIsSentWhenReviewerResumes(t *testing.T) {
 		Implementer: &capturingImplementAdapter{response: "implementation complete"}, Reviewer: reviewer,
 		Git: &implementRunGit{}, OriginGit: &implementRunGit{},
 		Input: strings.NewReader("Use option A.\n"), Output: io.Discard,
-		Recovery: &RecoveryOptions{
-			Iteration: 1, Activity: runrecord.AwaitingAnswer, ReviewerSession: "review-2", BranchPoint: "abc123",
-			Question: "Which option should I use?", QuestionRole: reviewRole,
-		},
+		Recovery: recovery,
 	})
 	if err != nil {
 		t.Fatalf("RunImplement() error = %v", err)
@@ -131,6 +128,9 @@ func TestReviewQuestionAnswerIsSentWhenReviewerResumes(t *testing.T) {
 	}
 	if !strings.Contains(reviewer.resumeCalls[0].prompt, "Answer to your pending question: Use option A.") {
 		t.Fatalf("review resume prompt = %q, want the submitted answer", reviewer.resumeCalls[0].prompt)
+	}
+	if recovery.QuestionAnswer != "" {
+		t.Fatalf("caller recovery QuestionAnswer = %q, want it unchanged", recovery.QuestionAnswer)
 	}
 }
 

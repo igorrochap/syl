@@ -395,7 +395,7 @@ func TestFailedRoleTurnReturnsArtifactWriteErrors(t *testing.T) {
 	}
 }
 
-func TestRunImplementIterationsRecordsReviseThenApproveInMemory(t *testing.T) {
+func TestRunImplementRecordsReviseThenApproveInMemory(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	recorder.dir = t.TempDir()
 	implementer := &scriptedConversationAdapter{
@@ -419,7 +419,7 @@ func TestRunImplementIterationsRecordsReviseThenApproveInMemory(t *testing.T) {
 		}},
 	}
 
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
 		implementer:   implementer,
 		reviewer:      reviewer,
@@ -430,7 +430,7 @@ func TestRunImplementIterationsRecordsReviseThenApproveInMemory(t *testing.T) {
 		output:        io.Discard,
 	})
 	if err != nil {
-		t.Fatalf("runImplementIterations() error = %v", err)
+		t.Fatalf("RunImplement() error = %v", err)
 	}
 	if iterations != 2 || final.Status != verdict.Approve {
 		t.Fatalf("result = (%d, %q), want (2, approve)", iterations, final.Status)
@@ -472,7 +472,7 @@ func TestRunImplementIterationsRecordsReviseThenApproveInMemory(t *testing.T) {
 	}
 }
 
-func TestRunImplementIterationsUsesWorktreeHandoffToStartFreshSeededSession(t *testing.T) {
+func TestRunImplementUsesWorktreeHandoffToStartFreshSeededSession(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	recorder.dir = t.TempDir()
 	worktreeRoot := t.TempDir()
@@ -502,7 +502,7 @@ func TestRunImplementIterationsUsesWorktreeHandoffToStartFreshSeededSession(t *t
 		}},
 	}
 
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:                  staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
 		implementer:          implementer,
 		reviewer:             reviewer,
@@ -514,7 +514,7 @@ func TestRunImplementIterationsUsesWorktreeHandoffToStartFreshSeededSession(t *t
 		output:               io.Discard,
 	})
 	if err != nil {
-		t.Fatalf("runImplementIterations() error = %v", err)
+		t.Fatalf("RunImplement() error = %v", err)
 	}
 	if iterations != 2 || final.Status != verdict.Approve {
 		t.Fatalf("result = (%d, %q), want (2, approve)", iterations, final.Status)
@@ -537,7 +537,7 @@ func TestRunImplementIterationsUsesWorktreeHandoffToStartFreshSeededSession(t *t
 	}
 }
 
-func TestRunImplementIterationsRollsOverAfterRecoveredImplementTurn(t *testing.T) {
+func TestRunImplementRollsOverAfterRecoveredImplementTurn(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	recorder.dir = t.TempDir()
 	handoffPath := recorder.ImplementHandoffPath(1)
@@ -575,7 +575,7 @@ func TestRunImplementIterationsRollsOverAfterRecoveredImplementTurn(t *testing.T
 		}},
 	}
 
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/worker.go b/worker.go\n"},
 		implementer:   implementer,
 		reviewer:      reviewer,
@@ -586,7 +586,7 @@ func TestRunImplementIterationsRollsOverAfterRecoveredImplementTurn(t *testing.T
 		output:        io.Discard,
 	})
 	if err != nil {
-		t.Fatalf("runImplementIterations() error = %v", err)
+		t.Fatalf("RunImplement() error = %v", err)
 	}
 	if iterations != 2 || final.Status != verdict.Approve {
 		t.Fatalf("result = (%d, %q), want two iterations ending in approve", iterations, final.Status)
@@ -619,7 +619,7 @@ func TestRunImplementIterationsRollsOverAfterRecoveredImplementTurn(t *testing.T
 	}
 }
 
-func TestRunImplementIterationsFallsBackToFreshRunWhenImplementResumeFails(t *testing.T) {
+func TestRunImplementFallsBackToFreshRunWhenImplementResumeFails(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	ticket := tracker.Ticket{Number: 42, Title: "Resume implementation", Body: "Keep context between iterations."}
 	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{
@@ -643,7 +643,7 @@ func TestRunImplementIterationsFallsBackToFreshRunWhenImplementResumeFails(t *te
 		}},
 	}
 
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
 		implementer:   implementer,
 		reviewer:      reviewer,
@@ -654,7 +654,7 @@ func TestRunImplementIterationsFallsBackToFreshRunWhenImplementResumeFails(t *te
 		output:        io.Discard,
 	})
 	if err != nil {
-		t.Fatalf("runImplementIterations() error = %v", err)
+		t.Fatalf("RunImplement() error = %v", err)
 	}
 	if iterations != 2 || final.Status != verdict.Approve {
 		t.Fatalf("result = (%d, %q), want (2, approve)", iterations, final.Status)
@@ -678,7 +678,7 @@ func TestRunImplementIterationsFallsBackToFreshRunWhenImplementResumeFails(t *te
 	}
 }
 
-func TestRunImplementIterationsStopsFailedResumeBeforeFreshRun(t *testing.T) {
+func TestRunImplementStopsFailedResumeBeforeFreshRun(t *testing.T) {
 	implementer := &contextCapturingAdapter{scriptedConversationAdapter: &scriptedConversationAdapter{
 		runs: [][]harness.Event{
 			{
@@ -710,7 +710,7 @@ func TestRunImplementIterationsStopsFailedResumeBeforeFreshRun(t *testing.T) {
 		}},
 	}
 
-	_, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	_, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
 		implementer:   implementer,
 		reviewer:      reviewer,
@@ -721,7 +721,7 @@ func TestRunImplementIterationsStopsFailedResumeBeforeFreshRun(t *testing.T) {
 		output:        io.Discard,
 	})
 	if err != nil {
-		t.Fatalf("runImplementIterations() error = %v", err)
+		t.Fatalf("RunImplement() error = %v", err)
 	}
 	if final.Status != verdict.Approve || implementer.runCalls != 2 {
 		t.Fatalf("result = (%q, %d run calls), want approve after the fallback run", final.Status, implementer.runCalls)
@@ -743,7 +743,7 @@ func (a *contextCapturingAdapter) Resume(ctx context.Context, sessionID string, 
 	return a.scriptedConversationAdapter.Resume(ctx, sessionID, request)
 }
 
-func TestRunImplementIterationsStartsVerdictOnANewLineAfterReviewProse(t *testing.T) {
+func TestRunImplementStartsVerdictOnANewLineAfterReviewProse(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{{
 		{Type: harness.EventSession, SessionID: "implement-1"},
@@ -760,7 +760,7 @@ func TestRunImplementIterationsStartsVerdictOnANewLineAfterReviewProse(t *testin
 	}
 	var output strings.Builder
 
-	_, _, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	_, _, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
 		implementer:   implementer,
 		reviewer:      reviewer,
@@ -771,7 +771,7 @@ func TestRunImplementIterationsStartsVerdictOnANewLineAfterReviewProse(t *testin
 		output:        &output,
 	})
 	if err != nil {
-		t.Fatalf("runImplementIterations() error = %v", err)
+		t.Fatalf("RunImplement() error = %v", err)
 	}
 
 	verdictIndex := strings.Index(output.String(), "VERDICT:")
@@ -780,7 +780,7 @@ func TestRunImplementIterationsStartsVerdictOnANewLineAfterReviewProse(t *testin
 	}
 }
 
-func TestRunImplementIterationsReportsReviewSeparatorWriteError(t *testing.T) {
+func TestRunImplementReportsReviewSeparatorWriteError(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{{
 		{Type: harness.EventAssistantText, Text: "implementation"},
@@ -795,7 +795,7 @@ func TestRunImplementIterationsReportsReviewSeparatorWriteError(t *testing.T) {
 		}},
 	}
 
-	_, _, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	_, _, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
 		implementer:   implementer,
 		reviewer:      reviewer,
@@ -806,7 +806,7 @@ func TestRunImplementIterationsReportsReviewSeparatorWriteError(t *testing.T) {
 		output:        &separatorFailingWriter{failOnVerdict: true},
 	})
 	if err == nil || !strings.Contains(err.Error(), "write review verdict") {
-		t.Fatalf("runImplementIterations() error = %v, want rendered verdict write failure", err)
+		t.Fatalf("RunImplement() error = %v, want rendered verdict write failure", err)
 	}
 }
 
@@ -822,7 +822,7 @@ func TestFormatImplementSummaryPreservesDiffStatIndentation(t *testing.T) {
 	}
 }
 
-func TestRunImplementIterationsContinuesWhenUsageRecordingFails(t *testing.T) {
+func TestRunImplementContinuesWhenUsageRecordingFails(t *testing.T) {
 	recorder := &failingUsageRunRecorder{memoryRunRecorder: newMemoryRunRecorder()}
 	implementer := &scriptedConversationAdapter{runs: [][]harness.Event{{
 		{Type: harness.EventSession, SessionID: "implement-1"},
@@ -833,7 +833,7 @@ func TestRunImplementIterationsContinuesWhenUsageRecordingFails(t *testing.T) {
 		{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
 	}}}
 
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
 		implementer:   implementer,
 		reviewer:      reviewer,
@@ -844,7 +844,7 @@ func TestRunImplementIterationsContinuesWhenUsageRecordingFails(t *testing.T) {
 		output:        io.Discard,
 	})
 	if err != nil {
-		t.Fatalf("runImplementIterations() error = %v", err)
+		t.Fatalf("RunImplement() error = %v", err)
 	}
 	if iterations != 1 || final.Status != verdict.Approve {
 		t.Fatalf("result = (%d, %q), want (1, approve)", iterations, final.Status)
@@ -854,7 +854,7 @@ func TestRunImplementIterationsContinuesWhenUsageRecordingFails(t *testing.T) {
 	}
 }
 
-func TestRunImplementIterationsReportsImplementSessionWriteError(t *testing.T) {
+func TestRunImplementReportsImplementSessionWriteError(t *testing.T) {
 	sessionWriteError := errors.New("sessions artifact is unavailable")
 	recorder := &failingSessionsRecorder{
 		memoryRunRecorder: newMemoryRunRecorder(),
@@ -870,7 +870,7 @@ func TestRunImplementIterationsReportsImplementSessionWriteError(t *testing.T) {
 		{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
 	}}}
 
-	_, _, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	_, _, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
 		implementer:   implementer,
 		reviewer:      reviewer,
@@ -881,11 +881,11 @@ func TestRunImplementIterationsReportsImplementSessionWriteError(t *testing.T) {
 		output:        io.Discard,
 	})
 	if err == nil || !strings.Contains(err.Error(), "record implement sessions") || !errors.Is(err, sessionWriteError) {
-		t.Fatalf("runImplementIterations() error = %v, want implement session write failure", err)
+		t.Fatalf("RunImplement() error = %v, want implement session write failure", err)
 	}
 }
 
-func TestRunImplementIterationsReportsReviewSessionWriteError(t *testing.T) {
+func TestRunImplementReportsReviewSessionWriteError(t *testing.T) {
 	sessionWriteError := errors.New("sessions artifact is unavailable")
 	recorder := &failingSessionsRecorder{
 		memoryRunRecorder: newMemoryRunRecorder(),
@@ -901,7 +901,7 @@ func TestRunImplementIterationsReportsReviewSessionWriteError(t *testing.T) {
 		{Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"},
 	}}}
 
-	_, _, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	_, _, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
 		implementer:   implementer,
 		reviewer:      reviewer,
@@ -912,7 +912,7 @@ func TestRunImplementIterationsReportsReviewSessionWriteError(t *testing.T) {
 		output:        io.Discard,
 	})
 	if err == nil || !strings.Contains(err.Error(), "record review sessions") || !errors.Is(err, sessionWriteError) {
-		t.Fatalf("runImplementIterations() error = %v, want review session write failure", err)
+		t.Fatalf("RunImplement() error = %v, want review session write failure", err)
 	}
 }
 
@@ -2712,8 +2712,7 @@ func TestRecordImplementReviewFeedKeepsRunRecordAndWorktreeCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	params := implementIterationsParams{recorder: recorder, worktreeArtifactRoot: worktree}
-	path, err := recordImplementReviewFeed(params, 2, 1, "Declined nit: documented reason.")
+	path, err := recordImplementReviewFeedAt(recorder, worktree, 2, 1, "Declined nit: documented reason.")
 	if err != nil {
 		t.Fatal(err)
 	}

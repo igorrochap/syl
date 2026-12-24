@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -115,7 +114,7 @@ func runRolloverScenario(t *testing.T, scenario rolloverScenario) rolloverOutcom
 		projectConfig.Loop.MaxGateAttempts = scenario.maxGateAttempts
 	}
 	var output strings.Builder
-	_, final, _, _, err := runImplementIterations(ctx, implementIterationsParams{
+	_, final, err := runImplementForTest(ctx, t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
 		implementer: scenario.implementer, reviewer: reviewer, projectConfig: projectConfig,
 		ticket: rolloverTicket, branchPoint: branchPoint, recorder: runRecorder, gateRunner: gate,
@@ -429,10 +428,11 @@ func TestNoHandoffTurnWhenTheLoopEnds(t *testing.T) {
 		maxIterations int
 		verdicts      []string
 		gateResults   []GateExecution
+		wantErr       bool
 	}{
 		{name: "approve within nit budget", maxIterations: 2, verdicts: []string{approveVerdict}, gateResults: passingGates(1)},
-		{name: "revise on the last iteration", maxIterations: 1, verdicts: []string{reviseVerdict}, gateResults: passingGates(1)},
-		{name: "Gate attempt limit", maxIterations: 2, gateResults: []GateExecution{red, red, red}},
+		{name: "revise on the last iteration", maxIterations: 1, verdicts: []string{reviseVerdict}, gateResults: passingGates(1), wantErr: true},
+		{name: "Gate attempt limit", maxIterations: 2, gateResults: []GateExecution{red, red, red}, wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			implementer := &scriptedConversationAdapter{
@@ -445,13 +445,13 @@ func TestNoHandoffTurnWhenTheLoopEnds(t *testing.T) {
 				maxIterations: test.maxIterations, implementer: implementer, verdicts: test.verdicts, gateResults: test.gateResults,
 			})
 
-			if outcome.err != nil {
-				t.Fatalf("runImplementIterations() error = %v", outcome.err)
+			if (outcome.err != nil) != test.wantErr {
+				t.Fatalf("RunImplement() error = %v, want error %t", outcome.err, test.wantErr)
 			}
 			if strings.Contains(outcome.output, "writing handoff") {
 				t.Errorf("output = %q, want no handoff span when the loop ends", outcome.output)
 			}
-			if test.name == "approve within nit budget" {
+			if !test.wantErr {
 				assertRolloverGolden(t, "rollover-activity-approved.golden", outcome)
 			}
 			if len(implementer.handoffCalls) != 0 {
@@ -512,7 +512,7 @@ func TestFailedOrEmptyHandoffTurnKeepsTheSession(t *testing.T) {
 }
 
 func TestHandoffPathInspectionErrorFailsTheRollover(t *testing.T) {
-	repo, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho gate\n", true)
+	_, branchPoint := newGateTestRepo(t, "#!/bin/sh\necho gate\n", true)
 	blockedPath := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(blockedPath, []byte("file"), 0o600); err != nil {
 		t.Fatal(err)
@@ -520,15 +520,16 @@ func TestHandoffPathInspectionErrorFailsTheRollover(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	recorder.dir = blockedPath
 	var output strings.Builder
-	params := implementIterationsParams{
-		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
-		implementer: &scriptedConversationAdapter{}, projectConfig: gateTestConfig(2),
-		ticket: rolloverTicket, branchPoint: branchPoint, recorder: recorder,
-		output: &output, questions: NewQuestionHandler(strings.NewReader(""), io.Discard, "#302", nil, nil),
+	loop := implementLoop{
+		recorder: recorder,
+		implementerTurn: implementImplementerTurn{
+			implementer: &scriptedConversationAdapter{}, projectConfig: gateTestConfig(2),
+			ticket: rolloverTicket, branchPoint: branchPoint, recorder: recorder, shared: &implementLoopShared{output: &output},
+			runState: newRunStateTracker(recorder, newRunState(RunSpec{Kind: runrecord.Implement, TicketRef: "#302", MaxIterations: 2})),
+		},
 	}
-	params.projectConfig.Loop.Rollover = config.RolloverIterationBoundary
-	params.runState = ensureImplementRunState(params)
-	_, _, err := rollOverImplementer(context.Background(), params, iterationHandoff{
+	loop.implementerTurn.projectConfig.Loop.Rollover = config.RolloverIterationBoundary
+	_, _, err := loop.rollOverImplementer(context.Background(), iterationHandoff{
 		iteration: 1, sessionID: "implement-1", mode: harnessOutputMode(false, false),
 	})
 	if err == nil || !strings.Contains(err.Error(), "handoff document inspection failed") {
@@ -564,7 +565,7 @@ func TestImplementerUsageSplitsAtTheRollover(t *testing.T) {
 	})
 
 	if outcome.err != nil {
-		t.Fatalf("runImplementIterations() error = %v", outcome.err)
+		t.Fatalf("RunImplement() error = %v", outcome.err)
 	}
 	inputTokens := implementInputTokensByTurn(t, outcome.recorder)
 	if inputTokens["1/0"] != 80 || inputTokens["1/9"] != 20 || inputTokens["1/0"]+inputTokens["1/9"] != 100 {
@@ -651,7 +652,7 @@ func TestCancelledHandoffTurnEndsTheRun(t *testing.T) {
 	})
 
 	if !errors.Is(outcome.err, context.Canceled) {
-		t.Fatalf("runImplementIterations() error = %v, want the cancellation to end the Run", outcome.err)
+		t.Fatalf("RunImplement() error = %v, want the cancellation to end the Run", outcome.err)
 	}
 	if strings.Contains(outcome.output, "warning") {
 		t.Errorf("output = %q, want no Rollover warning for a cancelled Run", outcome.output)
@@ -693,7 +694,7 @@ func TestGateAttemptTurnNeverStartsAFreshSession(t *testing.T) {
 			})
 
 			if outcome.err == nil || !strings.Contains(outcome.err.Error(), test.wantError) {
-				t.Fatalf("runImplementIterations() error = %v, want %q", outcome.err, test.wantError)
+				t.Fatalf("RunImplement() error = %v, want %q", outcome.err, test.wantError)
 			}
 			if test.implementer.runCalls != 1 {
 				t.Fatalf("implementer runs = %d, want the Gate attempt turn not to start a fresh session", test.implementer.runCalls)
@@ -726,7 +727,7 @@ func TestClaudeImplementerUsageSplitsAtTheRollover(t *testing.T) {
 	})
 
 	if outcome.err != nil {
-		t.Fatalf("runImplementIterations() error = %v", outcome.err)
+		t.Fatalf("RunImplement() error = %v", outcome.err)
 	}
 	inputTokens := implementInputTokensByTurn(t, outcome.recorder)
 	if inputTokens["1/0"] != 10 || inputTokens["1/9"] != 20 || inputTokens["2/0"] != 5 {

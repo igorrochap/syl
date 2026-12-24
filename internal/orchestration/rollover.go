@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/igorrochap/syl/internal/config"
 )
@@ -23,8 +24,8 @@ type iterationHandoff struct {
 // iteration. With loop.rollover = "off" the next iteration resumes the same
 // session: Codex caches resumed history, so a fresh session's cold start costs
 // more than it saves (ADR 0008). The last iteration has no next one to seed.
-func rollsOverAtBoundary(params implementIterationsParams, iteration int) bool {
-	loop := params.projectConfig.Loop
+func rollsOverAtBoundary(projectConfig config.Config, iteration int) bool {
+	loop := projectConfig.Loop
 	return loop.RolloverMode() == config.RolloverIterationBoundary && iteration < loop.MaxIterations
 }
 
@@ -32,26 +33,26 @@ func rollsOverAtBoundary(params implementIterationsParams, iteration int) bool {
 // 0008). It returns the session the next iteration resumes and the handoff
 // document that seeds it; at most one of them is set. A failed or empty
 // handoff turn is not a Run failure: the next iteration keeps the old session.
-func rollOverImplementer(ctx context.Context, params implementIterationsParams, handoff iterationHandoff) (string, string, error) {
-	handoffPath, err := prepareIterationHandoffPath(params, handoff.iteration)
+func (loop *implementLoop) rollOverImplementer(ctx context.Context, handoff iterationHandoff) (string, string, error) {
+	handoffPath, err := prepareIterationHandoffPath(loop.recorder, loop.worktreeArtifactRoot, handoff.iteration)
 	if err != nil {
 		return "", "", err
 	}
 	if handoff.sessionID == "" {
-		warnRolloverSkipped(params, handoff.iteration, handoffPath,
+		warnRolloverSkipped(loop.shared.output, handoff.iteration, handoffPath,
 			"no implementer session to resume", "starts a fresh implementer session without a handoff document")
 		return "", "", nil
 	}
-	written, err := implementerTurnFor(params).handoff(ctx, handoff, handoffPath)
+	written, err := loop.implementerTurn.handoff(ctx, handoff, handoffPath)
 	if err != nil {
 		if !isNonFatalHandoffError(ctx, err) {
 			return "", "", err
 		}
-		warnRolloverResumes(params, handoff.iteration, handoffPath, err.Error())
+		warnRolloverResumes(loop.shared.output, handoff.iteration, handoffPath, err.Error())
 		return handoff.sessionID, "", nil
 	}
 	if !written {
-		warnRolloverResumes(params, handoff.iteration, handoffPath, "the handoff turn wrote no handoff document")
+		warnRolloverResumes(loop.shared.output, handoff.iteration, handoffPath, "the handoff turn wrote no handoff document")
 		return handoff.sessionID, "", nil
 	}
 	return "", handoffPath, nil
@@ -72,13 +73,13 @@ func finishHandoffSpan(ctx context.Context, span *activitySpan, operationErr err
 	}
 }
 
-func warnRolloverResumes(params implementIterationsParams, iteration int, handoffPath, reason string) {
-	warnRolloverSkipped(params, iteration, handoffPath, reason, "resumes the same implementer session")
+func warnRolloverResumes(output io.Writer, iteration int, handoffPath, reason string) {
+	warnRolloverSkipped(output, iteration, handoffPath, reason, "resumes the same implementer session")
 }
 
-func warnRolloverSkipped(params implementIterationsParams, iteration int, handoffPath, reason, consequence string) {
+func warnRolloverSkipped(output io.Writer, iteration int, handoffPath, reason, consequence string) {
 	_, _ = fmt.Fprintf(
-		params.output,
+		output,
 		"syl: warning: iteration %d Rollover skipped (%s); expected handoff document at %s; iteration %d %s\n",
 		iteration, reason, handoffPath, iteration+1, consequence,
 	)

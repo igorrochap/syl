@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -29,12 +28,11 @@ type implementReviewerTurn struct {
 	recorder             RunRecorder
 	questions            *QuestionHandler
 	runState             *runStateTracker
-	output               io.Writer
+	shared               *implementLoopShared
 	transcript           *ui.CompactTranscript
 	reviewContext        string
 	clock                ui.Clock
 	allowEmptyDiff       bool
-	recovery             *RecoveryOptions
 }
 
 type implementReviewerTurnOptions struct {
@@ -52,7 +50,7 @@ func (turn implementReviewerTurn) run(ctx context.Context, options implementRevi
 		return ReviewExecution{}, err
 	}
 	if options.mode != RawHarnessOutput {
-		if err := writeRoleSection(turn.output, "Reviewer", turn.transcript); err != nil {
+		if err := writeRoleSection(turn.shared.output, "Reviewer", turn.transcript); err != nil {
 			return ReviewExecution{}, err
 		}
 	}
@@ -64,7 +62,7 @@ func (turn implementReviewerTurn) run(ctx context.Context, options implementRevi
 	reviewOptions := turn.executionOptions(options, promptContext, protectedPaths)
 	label := fmt.Sprintf("%d/%d — reviewing", options.iteration, turn.projectConfig.Loop.MaxIterations)
 	span, err := startActivitySpan(
-		turn.runState, turn.output, options.mode, turn.clock,
+		turn.runState, turn.shared.output, options.mode, turn.clock,
 		options.iteration, runrecord.Reviewing, label, turn.transcript,
 	)
 	if err != nil {
@@ -135,14 +133,14 @@ func (turn implementReviewerTurn) executionOptions(
 			Prompt: reviewPrompt, MCP: turn.projectConfig.Roles.Review.MCP,
 			SandboxMode: turn.projectConfig.Roles.Review.SandboxMode,
 		},
-		output: turn.output, mode: options.mode, questions: turn.questions,
+		output: turn.shared.output, mode: options.mode, questions: turn.questions,
 	}
 	if reviewOptions.sessionID == "" {
 		return reviewOptions
 	}
 	resumePrompt := composeResumedReviewCarryoverPrompt(promptContext)
-	if turn.recovery != nil && turn.recovery.QuestionAnswer != "" && turn.recovery.QuestionRole == reviewRole {
-		resumePrompt += "\n\nAnswer to your pending question: " + turn.recovery.QuestionAnswer
+	if turn.shared.recovery != nil && turn.shared.recovery.QuestionAnswer != "" && turn.shared.recovery.QuestionRole == reviewRole {
+		resumePrompt += "\n\nAnswer to your pending question: " + turn.shared.recovery.QuestionAnswer
 	}
 	resumePrompt = appendProtectedPaths(resumePrompt, protectedPaths)
 	reviewOptions.resumePrompt = appendGateResultPath(resumePrompt, options.gateResultPath)

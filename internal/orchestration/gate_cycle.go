@@ -11,20 +11,20 @@ import (
 // implementGateCycle owns the branch-point script and Gate state for one Run.
 // Only branch-point script state and the active Gate runner/count belong here.
 type implementGateCycle struct {
-	script       branchGateScript
-	resolved     bool
-	runner       GateRunner
-	attemptCount int
+	script                 branchGateScript
+	resolved               bool
+	runner                 GateRunner
+	attemptCount           int
+	recoverySessionPending bool
 }
 
 // implementGateCycleInputs carries the implementer dependencies and Gate-specific
 // iteration state needed to run one Gate cycle.
 type implementGateCycleInputs struct {
 	implementImplementerTurn
-	worktreeArtifactRoot   string
-	verbose                bool
-	raw                    bool
-	recoverySessionPending *bool
+	worktreeArtifactRoot string
+	findings             []verdict.Finding
+	rolloverSeedPath     string
 }
 
 func (cycle *implementGateCycle) resolve(ctx context.Context, params implementGateCycleInputs) error {
@@ -45,7 +45,7 @@ func (cycle *implementGateCycle) runRecoveryGateOrImplementCycle(
 	params implementGateCycleInputs,
 	turn implementGateCycleParams,
 ) (implementGateCycleResult, error) {
-	if !isRecoveryActivity(params.recovery, turn.iteration, runrecord.Gating) {
+	if !isRecoveryActivity(params.shared.recovery, turn.iteration, runrecord.Gating) {
 		return cycle.runImplementerGateCycle(ctx, params, turn)
 	}
 	if err := cycle.resolve(ctx, params); err != nil {
@@ -54,12 +54,12 @@ func (cycle *implementGateCycle) runRecoveryGateOrImplementCycle(
 	if !cycle.script.loaded {
 		return implementGateCycleResult{previousSession: turn.previousSession}, nil
 	}
-	attempt := params.recovery.GateAttempt + 1
+	attempt := params.shared.recovery.GateAttempt + 1
 	feedback, path, green, err := cycle.recordAttempt(ctx, params, turn.iteration, attempt)
 	if err != nil {
 		return implementGateCycleResult{}, err
 	}
-	turn.previousGateAttempts = params.recovery.GateAttempt
+	turn.previousGateAttempts = params.shared.recovery.GateAttempt
 	turn.previousGateAttemptResult = &implementGateTurnResult{
 		previousSession: turn.previousSession, gateResultPath: path, gateFeedback: feedback,
 		gatePresent: true, green: green,
@@ -70,10 +70,7 @@ func (cycle *implementGateCycle) runRecoveryGateOrImplementCycle(
 
 type implementGateCycleParams struct {
 	iteration                 int
-	findings                  []verdict.Finding
 	previousSession           string
-	previousReviewerSession   string
-	rolloverSeedPath          string
 	mode                      HarnessOutputMode
 	previousGateAttempts      int
 	previousGateAttemptResult *implementGateTurnResult
@@ -106,7 +103,7 @@ func (cycle *implementGateCycle) runImplementerGateCycle(
 	cycle.attemptCount = iterationCycle.previousGateAttempts
 	var previousGateAttemptFeedback *gateAttemptFeedback
 	firstGateResult := iterationCycle.previousGateAttemptResult
-	recoverySessionTurn := params.recoverySessionPending != nil && *params.recoverySessionPending
+	recoverySessionTurn := cycle.recoverySessionPending
 	for {
 		turnResult := implementGateTurnResult{}
 		if firstGateResult != nil {
@@ -114,9 +111,7 @@ func (cycle *implementGateCycle) runImplementerGateCycle(
 			firstGateResult = nil
 		} else {
 			var err error
-			if recoverySessionTurn {
-				*params.recoverySessionPending = false
-			}
+			cycle.recoverySessionPending = false
 			turnResult, err = cycle.runImplementerGateTurn(ctx, params, implementGateTurnInput{
 				cycle: iterationCycle, previousSession: result.previousSession,
 				previousFeedback: previousGateAttemptFeedback, attemptNumber: cycle.attemptCount + 1,
@@ -167,7 +162,7 @@ func (cycle *implementGateCycle) runImplementerGateTurn(
 	input implementGateTurnInput,
 ) (implementGateTurnResult, error) {
 	iteration := input.cycle.iteration
-	turnFindings := input.cycle.findings
+	turnFindings := params.findings
 	previousGateAttemptFeedback := input.previousFeedback
 	if previousGateAttemptFeedback != nil {
 		turnFindings = nil
@@ -176,7 +171,7 @@ func (cycle *implementGateCycle) runImplementerGateTurn(
 	implementResult, err := params.run(ctx, implementTurnParams{
 		iteration: iteration, findings: turnFindings, previousSession: input.previousSession,
 		evidenceDirectory:   params.recorder.EvidenceDirectory(iteration),
-		rolloverSeedPath:    input.cycle.rolloverSeedPath,
+		rolloverSeedPath:    params.rolloverSeedPath,
 		gateAttemptFeedback: previousGateAttemptFeedback, mode: input.cycle.mode,
 		recoverySessionTurn: input.recoverySessionTurn,
 		usageStartedAt:      spanNow(params.clock),
@@ -264,7 +259,7 @@ func (cycle *implementGateCycle) recordAttempt(
 	}
 	label := fmt.Sprintf("%d/%d — running Gates (attempt %d)", iteration, params.projectConfig.Loop.MaxIterations, attemptNumber)
 	span, err := startActivitySpanWithAttempt(
-		params.runState, params.output, harnessOutputMode(params.verbose, params.raw), params.clock,
+		params.runState, params.shared.output, harnessOutputMode(params.verbose, params.raw), params.clock,
 		iteration, runrecord.Gating, label, params.transcript, attemptNumber,
 	)
 	if err != nil {
