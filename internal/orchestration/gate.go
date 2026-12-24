@@ -222,50 +222,6 @@ func formatGateAttemptFeedback(feedback gateAttemptFeedback) string {
 	return prompt.String()
 }
 
-func recordGateAttempt(
-	ctx context.Context,
-	params implementIterationsParams,
-	iteration, attemptNumber int,
-	scriptPath string,
-) (gateAttemptFeedback, string, bool, error) {
-	runner := params.gateRunner
-	if runner == nil {
-		runner = CommandGateRunner{}
-	}
-	label := fmt.Sprintf("%d/%d — running Gates (attempt %d)", iteration, params.projectConfig.Loop.MaxIterations, attemptNumber)
-	span, err := startActivitySpanWithAttempt(
-		params.runState, params.output, harnessOutputMode(params.verbose, params.raw), params.clock,
-		iteration, runrecord.Gating, label, params.transcript, attemptNumber,
-	)
-	if err != nil {
-		return gateAttemptFeedback{}, "", false, err
-	}
-	result := runner.Run(ctx, scriptPath, params.workRoot, params.branchPoint)
-	summary := parseGateSummary(result.Output)
-	green := gateAttemptIsGreen(result, summary)
-	paths, err := params.recorder.RecordGateAttempt(iteration, runrecord.GateAttempt{
-		Number: attemptNumber, ExitStatus: result.ExitStatus,
-		PerGateResultsAvailable: summary.valid, Results: summary.results,
-		Green: green, Output: result.Output,
-	})
-	if err != nil {
-		err = fmt.Errorf("record Gate attempt: %w", err)
-		return gateAttemptFeedback{}, "", false, span.finish(ctx, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return gateAttemptFeedback{}, paths.Result, green, span.finish(ctx, err)
-	}
-	feedback := gateAttemptFeedback{
-		resultsAvailable: summary.valid, results: summary.results,
-		outputPath: paths.Output, exitStatus: result.ExitStatus,
-	}
-	outcome := activitySpanRed
-	if green {
-		outcome = activitySpanGreen
-	}
-	return feedback, paths.Result, green, span.finishWithOutcome(ctx, nil, outcome)
-}
-
 func gateScriptPath(script branchGateScript) string {
 	if script.path == "" {
 		return ""
