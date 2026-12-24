@@ -517,6 +517,63 @@ func TestRunImplementPersistsGatingActivityWhileGateRuns(t *testing.T) {
 	assertActivitySpanOutcome(t, activities, "1/1 — running Gates (attempt 1)", string(activitySpanGreen))
 }
 
+func TestRunImplementReadsBranchPointGateOnceAcrossThreeIterations(t *testing.T) {
+	repo, _, git := newPublicationTestRepository(t)
+	branchPoint := addPublicationGate(t, repo, git)
+	countingGit := &gateScriptReadCountingGit{GitRunner: gitadapter.ExecGitRunner{Dir: repo}, branchPoint: branchPoint}
+	originRoot := t.TempDir()
+	reviewer := &scriptedConversationAdapter{
+		runs: [][]harness.Event{{
+			{Type: harness.EventSession, SessionID: "review-1"},
+			{Type: harness.EventAssistantText, Text: "VERDICT: revise\nSUMMARY: Continue\nFINDINGS:\n- [blocking] change.txt:1 — continue work\n"},
+		}},
+		resumes: [][]harness.Event{
+			{{Type: harness.EventSession, SessionID: "review-1"}, {Type: harness.EventAssistantText, Text: "VERDICT: revise\nSUMMARY: Continue\nFINDINGS:\n- [blocking] change.txt:1 — continue work\n"}},
+			{{Type: harness.EventSession, SessionID: "review-1"}, {Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"}},
+		},
+	}
+	options := ImplementOptions{
+		OriginRoot: originRoot, WorkRoot: repo,
+		OpenRun: func(spec RunSpec) (RunRecorder, error) { return openDiskRecorder(originRoot, spec) },
+		ProjectConfig: config.Config{
+			Roles: config.RolesConfig{
+				Implement: config.RoleConfig{Harness: config.HarnessCodex},
+				Review:    config.RoleConfig{Harness: config.HarnessClaude},
+			},
+			Loop: config.LoopConfig{MaxIterations: 3, MaxGateAttempts: 1},
+		},
+		IssueTracker: branchSetupTracker{}, Ticket: tracker.Ticket{Number: 422, Title: "Cache branch-point Gate"},
+		Implementer: &writingImplementAdapter{
+			capturingImplementAdapter: &capturingImplementAdapter{response: "Implemented the ticket."}, root: repo,
+		},
+		Reviewer: reviewer, Git: countingGit, OriginGit: countingGit,
+		Input: strings.NewReader(""), Output: io.Discard,
+		GateRunner: &staticPublicationGateRunner{},
+	}
+	if err := RunImplement(context.Background(), options); err != nil {
+		t.Fatalf("RunImplement() error = %v", err)
+	}
+	if countingGit.scriptReads != 1 {
+		t.Fatalf("branch-point Gate script reads = %d, want one across three iterations", countingGit.scriptReads)
+	}
+	if reviewer.runCalls != 1 || len(reviewer.resumeCalls) != 2 {
+		t.Fatalf("reviewer calls = %d runs, %d resumes; want three iterations", reviewer.runCalls, len(reviewer.resumeCalls))
+	}
+}
+
+type gateScriptReadCountingGit struct {
+	GitRunner
+	branchPoint string
+	scriptReads int
+}
+
+func (git *gateScriptReadCountingGit) Run(ctx context.Context, args ...string) (string, error) {
+	if len(args) == 2 && args[0] == "show" && args[1] == git.branchPoint+":scripts/quality.sh" {
+		git.scriptReads++
+	}
+	return git.GitRunner.Run(ctx, args...)
+}
+
 func TestRunImplementPreservesUsageTurnKeysAcrossGateContinuationAndHandoff(t *testing.T) {
 	root, _, git := newPublicationTestRepository(t)
 	addPublicationGate(t, root, git)
