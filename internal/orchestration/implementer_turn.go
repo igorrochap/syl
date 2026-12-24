@@ -16,16 +16,16 @@ type implementExecution struct {
 }
 
 type implementExecutionOptions struct {
-	request              harness.Request
-	freshRecoveryRequest func(context.Context) (harness.Request, error)
-	fallbackIteration    int
-	output               io.Writer
-	mode                 HarnessOutputMode
-	questions            *QuestionHandler
-	span                 *ui.ActivitySpanView
-	childSpans           subagentEventSink
-	initialSessionID     string
-	start                harnessStreamStarter
+	request           harness.Request
+	freshEntryRequest func(context.Context) (harness.Request, error)
+	fallbackIteration int
+	output            io.Writer
+	mode              HarnessOutputMode
+	questions         *QuestionHandler
+	span              *ui.ActivitySpanView
+	childSpans        subagentEventSink
+	initialSessionID  string
+	start             harnessStreamStarter
 }
 
 func runImplementRole(ctx context.Context, adapter harness.Adapter, options implementExecutionOptions) (implementExecution, error) {
@@ -72,8 +72,8 @@ func runImplementResumeFallback(
 	previous implementExecution,
 	resumeErr *implementResumeError,
 ) (implementExecution, error) {
-	if options.freshRecoveryRequest != nil {
-		request, err := options.freshRecoveryRequest(ctx)
+	if options.freshEntryRequest != nil {
+		request, err := options.freshEntryRequest(ctx)
 		if err != nil {
 			return previous, err
 		}
@@ -84,7 +84,7 @@ func runImplementResumeFallback(
 	if freshErr != nil {
 		return appendImplementExecutions(previous, fresh), freshErr
 	}
-	fresh.freshSession = options.freshRecoveryRequest != nil
+	fresh.freshSession = options.freshEntryRequest != nil
 	return fresh, nil
 }
 
@@ -134,7 +134,7 @@ func runImplementRoleFrom(
 		execution := implementExecution{harnessTranscript: result}
 		if errors.Is(err, harness.ErrSessionStalled) {
 			recovered, recoveryErr := recoverStalledImplementer(ctx, adapter, options, execution, err, visibleOutput)
-			if recoveryErr != nil && options.initialSessionID != "" && options.freshRecoveryRequest != nil {
+			if recoveryErr != nil && options.initialSessionID != "" && options.freshEntryRequest != nil {
 				return recovered, &implementResumeError{cause: recoveryErr}
 			}
 			return recovered, recoveryErr

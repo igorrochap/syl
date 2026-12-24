@@ -139,9 +139,7 @@ func (turn implementReviewerTurn) executionOptions(
 		return reviewOptions
 	}
 	resumePrompt := composeResumedReviewCarryoverPrompt(promptContext)
-	if turn.shared.recovery != nil && turn.shared.recovery.QuestionAnswer != "" && turn.shared.recovery.QuestionRole == reviewRole {
-		resumePrompt += "\n\nAnswer to your pending question: " + turn.shared.recovery.QuestionAnswer
-	}
+	resumePrompt = recoveryReviewPendingAnswer(resumePrompt, options.iteration, turn.shared.entry)
 	resumePrompt = appendProtectedPaths(resumePrompt, protectedPaths)
 	reviewOptions.resumePrompt = appendGateResultPath(resumePrompt, options.gateResultPath)
 	return reviewOptions

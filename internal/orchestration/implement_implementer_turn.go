@@ -3,7 +3,6 @@ package orchestration
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/igorrochap/syl/internal/config"
@@ -12,7 +11,15 @@ import (
 	"github.com/igorrochap/syl/internal/tracker"
 	"github.com/igorrochap/syl/internal/ui"
 	"github.com/igorrochap/syl/internal/usage"
-	"github.com/igorrochap/syl/internal/verdict"
+)
+
+type implementerSessionPolicy int
+
+const (
+	resumeImplementerSessionWithFallback implementerSessionPolicy = iota
+	resumeImplementerSessionOnly
+	resumeEntrySessionWithFallback
+	runEntrySessionFresh
 )
 
 // implementImplementerTurn owns the dependencies and artifacts for one implementer turn.
@@ -36,30 +43,28 @@ type implementImplementerTurn struct {
 }
 
 func (turn implementImplementerTurn) run(ctx context.Context, options implementTurnParams) (implementExecution, error) {
-	request, policy, err := turn.recoveryRequest(ctx, options)
+	request, policy, err := turn.entryRequest(ctx, options)
 	if err != nil {
 		return implementExecution{}, err
 	}
 	label := fmt.Sprintf("%d/%d — %s", options.iteration, turn.projectConfig.Loop.MaxIterations, turn.activityLabel(options))
 	var freshRequest func(context.Context) (harness.Request, error)
-	if policy == resumeRecoverySessionWithFallback {
+	if policy == resumeEntrySessionWithFallback {
 		freshRequest = func(ctx context.Context) (harness.Request, error) {
-			return turn.freshSessionRequest(ctx, options, request)
+			return turn.recoveryFreshSessionRequest(ctx, options, request)
 		}
 	}
 	execution, err := turn.runActivity(ctx, implementerActivityTurn{
 		iteration: options.iteration, label: label, mode: options.mode, request: request,
 		sessionID: options.previousSession, sessionPolicy: policy,
-		freshRecoveryRequest: freshRequest, usageStartedAt: options.usageStartedAt,
+		freshEntryRequest: freshRequest, usageStartedAt: options.usageStartedAt,
 		usageTurn: options.usageTurn, activity: runrecord.Implementing,
 	})
 	if err != nil {
 		failure := recordFailedImplementExecution(turn.recorder, options.iteration, execution, err)
 		return implementExecution{}, reportRoleFailure(ctx, failure, execution.FailureTail, turn.implementer, execution.SessionIDs, turn.recorder)
 	}
-	if policy == resumeRecoverySessionWithFallback && !execution.freshSession {
-		printRecoveryResumedSession(turn.shared.output, options.iteration, options.previousSession)
-	}
+	turn.reportEntrySession(policy, execution, options)
 	if err := turn.recordSuccessful(ctx, options.iteration, execution); err != nil {
 		return implementExecution{}, err
 	}
@@ -67,17 +72,17 @@ func (turn implementImplementerTurn) run(ctx context.Context, options implementT
 }
 
 type implementerActivityTurn struct {
-	iteration            int
-	label                string
-	mode                 HarnessOutputMode
-	request              harness.Request
-	sessionID            string
-	sessionPolicy        implementerSessionPolicy
-	freshRecoveryRequest func(context.Context) (harness.Request, error)
-	usageStartedAt       time.Time
-	usageTurn            int
-	activity             runrecord.Activity
-	finishSpan           func(context.Context, *activitySpan, error) error
+	iteration         int
+	label             string
+	mode              HarnessOutputMode
+	request           harness.Request
+	sessionID         string
+	sessionPolicy     implementerSessionPolicy
+	freshEntryRequest func(context.Context) (harness.Request, error)
+	usageStartedAt    time.Time
+	usageTurn         int
+	activity          runrecord.Activity
+	finishSpan        func(context.Context, *activitySpan, error) error
 }
 
 func (turn implementImplementerTurn) runActivity(ctx context.Context, options implementerActivityTurn) (implementExecution, error) {
@@ -112,14 +117,14 @@ func (turn implementImplementerTurn) runRoleInSpan(ctx context.Context, options 
 		request: options.request, initialSessionID: options.sessionID, output: turn.shared.output,
 		mode: options.mode, questions: turn.questions, span: span.view, childSpans: span,
 	}
-	if options.sessionPolicy == resumeRecoverySessionWithFallback {
-		executionOptions.freshRecoveryRequest = options.freshRecoveryRequest
+	if options.sessionPolicy == resumeEntrySessionWithFallback {
+		executionOptions.freshEntryRequest = options.freshEntryRequest
 		executionOptions.fallbackIteration = options.iteration
 	}
 	var execution implementExecution
 	var err error
 	switch options.sessionPolicy {
-	case resumeFreshRecoverySession:
+	case runEntrySessionFresh:
 		execution, err = runImplementRole(ctx, turn.implementer, executionOptions)
 	case resumeImplementerSessionOnly:
 		execution, err = runImplementRoleResumeOnly(ctx, turn.implementer, executionOptions)
@@ -181,13 +186,18 @@ func (turn implementImplementerTurn) prompt(options implementTurnParams) string 
 		return composeGateAttemptPrompt(turn.ticket, promptOptions, formatGateAttemptFeedback(*options.gateAttemptFeedback))
 	}
 	prompt := composeImplementPrompt(turn.ticket, options.findings, options.iteration, promptOptions)
-	if turn.shared.recovery != nil && turn.shared.recovery.Iteration == options.iteration {
-		prompt = "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress.\n\n" + prompt
-		if turn.shared.recovery.QuestionAnswer != "" && turn.shared.recovery.QuestionRole == implementRole {
-			prompt += "\n\nAnswer to your pending question: " + turn.shared.recovery.QuestionAnswer
-		}
+	return recoveryImplementerPrompt(prompt, options, turn.shared.entry)
+}
+
+func (turn implementImplementerTurn) entryRequest(ctx context.Context, options implementTurnParams) (harness.Request, implementerSessionPolicy, error) {
+	request := turn.request(turn.prompt(options))
+	if options.entrySessionTurn {
+		return turn.recoveryEntryRequest(ctx, options, request)
 	}
-	return prompt
+	if options.continuationNumber > 0 || options.gateAttemptFeedback != nil {
+		return request, resumeImplementerSessionOnly, nil
+	}
+	return request, resumeImplementerSessionWithFallback, nil
 }
 
 func (turn implementImplementerTurn) request(prompt string) harness.Request {
@@ -198,57 +208,8 @@ func (turn implementImplementerTurn) request(prompt string) harness.Request {
 	}
 }
 
-func (turn implementImplementerTurn) recoveryRequest(ctx context.Context, options implementTurnParams) (harness.Request, implementerSessionPolicy, error) {
-	request := turn.request(turn.prompt(options))
-	if options.continuationNumber > 0 || (options.gateAttemptFeedback != nil && !options.recoverySessionTurn) {
-		return request, resumeImplementerSessionOnly, nil
-	}
-	if !options.recoverySessionTurn {
-		return request, resumeImplementerSessionWithFallback, nil
-	}
-	reason := turn.freshSessionReason(options)
-	if reason == "" {
-		return request, resumeRecoverySessionWithFallback, nil
-	}
-	freshRequest, err := turn.freshSessionRequest(ctx, options, request)
-	if err != nil {
-		return harness.Request{}, resumeFreshRecoverySession, err
-	}
-	printRecoveryFreshSession(turn.shared.output, options.iteration, reason)
-	return freshRequest, resumeFreshRecoverySession, nil
-}
-
-func (turn implementImplementerTurn) freshSessionReason(options implementTurnParams) string {
-	if _, hasSession := normalizeSessionID(options.previousSession); !hasSession {
-		return "the Predecessor has no recorded implementer session ID"
-	}
-	previousHarness := turn.shared.recovery.ImplementHarness
-	if previousHarness == "" || previousHarness == string(turn.projectConfig.Roles.Implement.Harness) {
-		return ""
-	}
-	return fmt.Sprintf("the configured implementer Harness is %q, but the Predecessor session belongs to %q", turn.projectConfig.Roles.Implement.Harness, previousHarness)
-}
-
-func (turn implementImplementerTurn) freshSessionRequest(ctx context.Context, options implementTurnParams, request harness.Request) (harness.Request, error) {
-	diff, err := computeReviewDiffWithEmpty(ctx, turn.git, turn.branchPoint, true)
-	if err != nil {
-		return harness.Request{}, fmt.Errorf("prepare fresh Recovery session diff: %w", err)
-	}
-	var seed strings.Builder
-	if options.iteration > 1 && options.gateAttemptFeedback == nil {
-		fmt.Fprintf(&seed, "\n\nRecovery ticket context (supplemental):\nTicket: #%d\nTitle: %s\n\n%s", turn.ticket.Number, turn.ticket.Title, turn.ticket.Body)
-	}
-	if options.gateAttemptFeedback != nil || options.iteration == 1 {
-		fmt.Fprintf(&seed, "\n\nCarried-over findings:\nBlocking findings:\n%s\n\nNits:\n%s",
-			formatFindings(turn.shared.recovery.Findings, verdict.Blocking), formatFindings(turn.shared.recovery.Findings, verdict.Nit))
-	}
-	fmt.Fprintf(&seed, "\n\nCurrent Work root diff:\n```diff\n%s\n```", diff)
-	request.Prompt += seed.String()
-	return request, nil
-}
-
 func (turn implementImplementerTurn) rolloverAnnotation(options implementTurnParams) string {
-	if options.gateAttemptFeedback != nil || turn.shared.recovery != nil || options.iteration <= 1 ||
+	if options.gateAttemptFeedback != nil || turn.shared.entry.state.active || options.iteration <= 1 ||
 		turn.projectConfig.Loop.RolloverMode() != config.RolloverIterationBoundary {
 		return ""
 	}

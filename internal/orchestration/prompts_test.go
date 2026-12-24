@@ -592,8 +592,9 @@ func TestRevisionPromptsCarryNits(t *testing.T) {
 }
 
 func TestRecoveryImplementPromptNamesInterruptedTurn(t *testing.T) {
-	turn := implementImplementerTurn{ticket: tracker.Ticket{Number: 42}, shared: &implementLoopShared{recovery: &RecoveryOptions{Iteration: 3, ImplementSession: "session-3"}}}
-	got := turn.prompt(implementTurnParams{iteration: 3, recoverySessionTurn: true})
+	position := recoveryEntryPosition(&RecoveryOptions{Iteration: 3, ImplementSession: "session-3"})
+	turn := implementImplementerTurn{ticket: tracker.Ticket{Number: 42}, shared: &implementLoopShared{entry: &position}}
+	got := turn.prompt(implementTurnParams{iteration: 3, entrySessionTurn: true})
 	if !strings.HasPrefix(got, "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress.") {
 		t.Fatalf("recovery prompt = %q, want interrupted-turn instructions first", got)
 	}
