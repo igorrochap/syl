@@ -11,11 +11,12 @@ import (
 // implementGateCycle owns the branch-point script and Gate state for one Run.
 // Only branch-point script state and the active Gate runner/count belong here.
 type implementGateCycle struct {
-	script                 branchGateScript
-	resolved               bool
-	runner                 GateRunner
-	attemptCount           int
-	recoverySessionPending bool
+	script              branchGateScript
+	resolved            bool
+	runner              GateRunner
+	attemptCount        int
+	entrySessionPending bool
+	entry               *implementEntryPosition
 }
 
 // implementGateCycleInputs carries the implementer dependencies and Gate-specific
@@ -38,34 +39,6 @@ func (cycle *implementGateCycle) resolve(ctx context.Context, params implementGa
 	cycle.script = script
 	cycle.resolved = true
 	return nil
-}
-
-func (cycle *implementGateCycle) runRecoveryGateOrImplementCycle(
-	ctx context.Context,
-	params implementGateCycleInputs,
-	turn implementGateCycleParams,
-) (implementGateCycleResult, error) {
-	if !isRecoveryActivity(params.shared.recovery, turn.iteration, runrecord.Gating) {
-		return cycle.runImplementerGateCycle(ctx, params, turn)
-	}
-	if err := cycle.resolve(ctx, params); err != nil {
-		return implementGateCycleResult{}, err
-	}
-	if !cycle.script.loaded {
-		return implementGateCycleResult{previousSession: turn.previousSession}, nil
-	}
-	attempt := params.shared.recovery.GateAttempt + 1
-	feedback, path, green, err := cycle.recordAttempt(ctx, params, turn.iteration, attempt)
-	if err != nil {
-		return implementGateCycleResult{}, err
-	}
-	turn.previousGateAttempts = params.shared.recovery.GateAttempt
-	turn.previousGateAttemptResult = &implementGateTurnResult{
-		previousSession: turn.previousSession, gateResultPath: path, gateFeedback: feedback,
-		gatePresent: true, green: green,
-		gateVerification: publicationGateVerification{ran: true, feedback: feedback},
-	}
-	return cycle.runImplementerGateCycle(ctx, params, turn)
 }
 
 type implementGateCycleParams struct {
@@ -103,7 +76,7 @@ func (cycle *implementGateCycle) runImplementerGateCycle(
 	cycle.attemptCount = iterationCycle.previousGateAttempts
 	var previousGateAttemptFeedback *gateAttemptFeedback
 	firstGateResult := iterationCycle.previousGateAttemptResult
-	recoverySessionTurn := cycle.recoverySessionPending
+	entrySessionTurn := cycle.entrySessionPending
 	for {
 		turnResult := implementGateTurnResult{}
 		if firstGateResult != nil {
@@ -111,16 +84,16 @@ func (cycle *implementGateCycle) runImplementerGateCycle(
 			firstGateResult = nil
 		} else {
 			var err error
-			cycle.recoverySessionPending = false
+			cycle.entrySessionPending = false
 			turnResult, err = cycle.runImplementerGateTurn(ctx, params, implementGateTurnInput{
 				cycle: iterationCycle, previousSession: result.previousSession,
 				previousFeedback: previousGateAttemptFeedback, attemptNumber: cycle.attemptCount + 1,
-				recoverySessionTurn: recoverySessionTurn,
+				entrySessionTurn: entrySessionTurn,
 			})
 			if err != nil {
 				return implementGateCycleResult{}, err
 			}
-			recoverySessionTurn = false
+			entrySessionTurn = false
 		}
 		result.previousSession = turnResult.previousSession
 		result.gateResultPath = turnResult.gateResultPath
@@ -149,11 +122,11 @@ func (cycle *implementGateCycle) attemptLimitReached(params implementGateCycleIn
 }
 
 type implementGateTurnInput struct {
-	cycle               implementGateCycleParams
-	previousSession     string
-	previousFeedback    *gateAttemptFeedback
-	attemptNumber       int
-	recoverySessionTurn bool
+	cycle            implementGateCycleParams
+	previousSession  string
+	previousFeedback *gateAttemptFeedback
+	attemptNumber    int
+	entrySessionTurn bool
 }
 
 func (cycle *implementGateCycle) runImplementerGateTurn(
@@ -173,9 +146,9 @@ func (cycle *implementGateCycle) runImplementerGateTurn(
 		evidenceDirectory:   params.recorder.EvidenceDirectory(iteration),
 		rolloverSeedPath:    params.rolloverSeedPath,
 		gateAttemptFeedback: previousGateAttemptFeedback, mode: input.cycle.mode,
-		recoverySessionTurn: input.recoverySessionTurn,
-		usageStartedAt:      spanNow(params.clock),
-		usageTurn:           usageTurn,
+		entrySessionTurn: input.entrySessionTurn,
+		usageStartedAt:   spanNow(params.clock),
+		usageTurn:        usageTurn,
 	})
 	if err != nil {
 		return implementGateTurnResult{}, err

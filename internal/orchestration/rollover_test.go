@@ -33,6 +33,7 @@ type rolloverScenario struct {
 	maxGateAttempts int
 	nitBudget       int
 	implementer     *scriptedConversationAdapter
+	questions       *QuestionHandler
 	verdicts        []string
 	gateResults     []GateExecution
 	claude          bool
@@ -118,7 +119,7 @@ func runRolloverScenario(t *testing.T, scenario rolloverScenario) rolloverOutcom
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
 		implementer: scenario.implementer, reviewer: reviewer, projectConfig: projectConfig,
 		ticket: rolloverTicket, branchPoint: branchPoint, recorder: runRecorder, gateRunner: gate,
-		worktreeArtifactRoot: scenario.worktreeRoot, output: &output, allowEmptyDiff: true,
+		worktreeArtifactRoot: scenario.worktreeRoot, output: &output, allowEmptyDiff: true, questions: scenario.questions,
 		recovery: scenario.recovery,
 	})
 	outcome.final, outcome.err, outcome.output = final, err, output.String()

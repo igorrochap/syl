@@ -18,18 +18,33 @@ import (
 )
 
 func TestAnswerRecoveryQuestionUsesQuestionHandler(t *testing.T) {
-	recovery := &RecoveryOptions{Iteration: 2, Question: "Which option?"}
+	implementer := &scriptedConversationAdapter{resumes: [][]harness.Event{implementerTurnEvents("implement-2")}}
 	questions := NewQuestionHandler(strings.NewReader("Use option A.\n"), io.Discard, "#42", nil, nil)
-	turn := implementImplementerTurn{shared: &implementLoopShared{recovery: recovery}, questions: questions}
-	answer, err := answerRecoveryQuestion(context.Background(), turn, 2)
-	if err != nil {
-		t.Fatalf("answerRecoveryQuestion() error = %v", err)
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 1, implementer: implementer, questions: questions,
+		verdicts: []string{approveVerdict}, gateResults: passingGates(1),
+		recovery: &RecoveryOptions{
+			Iteration: 1, Activity: runrecord.AwaitingAnswer, ImplementSession: "implement-2",
+			ImplementHarness: "codex", Question: "Which option?", QuestionRole: implementRole,
+		},
+	})
+	if outcome.err != nil {
+		t.Fatalf("RunImplement() error = %v", outcome.err)
 	}
-	if answer != "Use option A." {
-		t.Fatalf("question answer = %q, want the user's answer", answer)
+	if len(implementer.resumeCalls) != 1 || !strings.Contains(implementer.resumeCalls[0].prompt, "Answer to your pending question: Use option A.") {
+		t.Fatalf("implementer resume = %#v, want answer from QuestionHandler in first entry turn", implementer.resumeCalls)
 	}
-	if _, err := answerRecoveryQuestion(context.Background(), turn, 1); err != nil {
-		t.Fatalf("answerRecoveryQuestion() for another iteration error = %v", err)
+}
+
+func TestAnswerRecoveryQuestionSkipsNonEntryIteration(t *testing.T) {
+	position := recoveryEntryPosition(&RecoveryOptions{Iteration: 2, Question: "Which option?", QuestionRole: implementRole})
+	turn := implementImplementerTurn{
+		shared:    &implementLoopShared{entry: &position},
+		questions: NewQuestionHandler(strings.NewReader("unexpected answer\n"), io.Discard, "#42", nil, nil),
+	}
+	answer, err := answerEntryQuestion(context.Background(), turn, 1)
+	if err != nil || answer != "" {
+		t.Fatalf("answerEntryQuestion() for non-entry iteration = (%q, %v), want empty answer and no error", answer, err)
 	}
 }
 
@@ -55,22 +70,39 @@ func TestCompletingRecoveryPrintsItsPredecessor(t *testing.T) {
 
 func TestRecoveryReviewStartsFreshReviewerSession(t *testing.T) {
 	recovery := &RecoveryOptions{Iteration: 2, Activity: runrecord.Reviewing, ReviewerSession: "partial-review"}
-	if got := recoveryReviewerSession(recovery, 2, "partial-review"); got != "" {
+	position := recoveryEntryPosition(recovery)
+	if got := position.reviewerSession(2, "partial-review"); got != "" {
 		t.Fatalf("reviewer session = %q, want a fresh review", got)
 	}
-	if got := recoveryReviewerSession(recovery, 3, "previous-review"); got != "previous-review" {
+	if got := position.reviewerSession(3, "previous-review"); got != "previous-review" {
 		t.Fatalf("next iteration reviewer session = %q, want previous-review", got)
 	}
 }
 
+func TestRecoveryAtIterationZeroNeverShowsRolloverAnnotation(t *testing.T) {
+	implementer := &scriptedConversationAdapter{
+		runs:    [][]harness.Event{implementerTurnEvents("implement-1")},
+		resumes: [][]harness.Event{implementerTurnEvents("implement-2")},
+	}
+	outcome := runRolloverScenario(t, rolloverScenario{
+		maxIterations: 2, implementer: implementer, verdicts: []string{reviseVerdict, approveVerdict},
+		gateResults: passingGates(2), recovery: &RecoveryOptions{Iteration: 0},
+	})
+	if outcome.err != nil || outcome.final.Status != verdict.Approve {
+		t.Fatalf("Recovery result = (%q, %v), want approve", outcome.final.Status, outcome.err)
+	}
+	if strings.Contains(outcome.output, "fresh session, seeded from handoff") || strings.Contains(outcome.output, " · resumed session") {
+		t.Fatalf("Recovery output contains a Rollover annotation: %q", outcome.output)
+	}
+}
+
 func TestReviewRecoveryNextIterationDoesNotCallImplementerTurnInterrupted(t *testing.T) {
+	position := recoveryEntryPosition(&RecoveryOptions{Iteration: 2, Activity: runrecord.Reviewing, ImplementSession: "implement-2"})
 	turn := implementImplementerTurn{
 		ticket: tracker.Ticket{Number: 42},
-		shared: &implementLoopShared{recovery: &RecoveryOptions{
-			Iteration: 2, Activity: runrecord.Reviewing, ImplementSession: "implement-2",
-		}},
+		shared: &implementLoopShared{entry: &position},
 	}
-	got := turn.prompt(implementTurnParams{iteration: 3, recoverySessionTurn: true})
+	got := turn.prompt(implementTurnParams{iteration: 3, entrySessionTurn: true})
 	if strings.Contains(got, "previous implementer turn was interrupted") {
 		t.Fatalf("next-iteration prompt = %q, want no interrupted implementer instructions", got)
 	}
