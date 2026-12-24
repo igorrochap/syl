@@ -3,7 +3,6 @@ package orchestration
 import (
 	"context"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -28,11 +27,12 @@ type implementImplementerTurn struct {
 	recorder          RunRecorder
 	questions         *QuestionHandler
 	runState          *runStateTracker
-	output            io.Writer
+	shared            *implementLoopShared
 	transcript        *ui.CompactTranscript
 	additionalContext string
 	clock             ui.Clock
-	recovery          *RecoveryOptions
+	verbose           bool
+	raw               bool
 }
 
 func (turn implementImplementerTurn) run(ctx context.Context, options implementTurnParams) (implementExecution, error) {
@@ -58,7 +58,7 @@ func (turn implementImplementerTurn) run(ctx context.Context, options implementT
 		return implementExecution{}, reportRoleFailure(ctx, failure, execution.FailureTail, turn.implementer, execution.SessionIDs, turn.recorder)
 	}
 	if policy == resumeRecoverySessionWithFallback && !execution.freshSession {
-		printRecoveryResumedSession(turn.output, options.iteration, options.previousSession)
+		printRecoveryResumedSession(turn.shared.output, options.iteration, options.previousSession)
 	}
 	if err := turn.recordSuccessful(ctx, options.iteration, execution); err != nil {
 		return implementExecution{}, err
@@ -82,11 +82,11 @@ type implementerActivityTurn struct {
 
 func (turn implementImplementerTurn) runActivity(ctx context.Context, options implementerActivityTurn) (implementExecution, error) {
 	if options.mode != RawHarnessOutput {
-		if err := writeRoleSection(turn.output, "Implementer", turn.transcript); err != nil {
+		if err := writeRoleSection(turn.shared.output, "Implementer", turn.transcript); err != nil {
 			return implementExecution{}, err
 		}
 	}
-	span, err := startActivitySpan(turn.runState, turn.output, options.mode, turn.clock, options.iteration, options.activity, options.label, turn.transcript)
+	span, err := startActivitySpan(turn.runState, turn.shared.output, options.mode, turn.clock, options.iteration, options.activity, options.label, turn.transcript)
 	if err != nil {
 		return implementExecution{}, err
 	}
@@ -109,7 +109,7 @@ func (turn implementImplementerTurn) runRoleInSpan(ctx context.Context, options 
 	turn.questions.setActivitySpan(span)
 	defer turn.questions.setActivitySpan(nil)
 	executionOptions := implementExecutionOptions{
-		request: options.request, initialSessionID: options.sessionID, output: turn.output,
+		request: options.request, initialSessionID: options.sessionID, output: turn.shared.output,
 		mode: options.mode, questions: turn.questions, span: span.view, childSpans: span,
 	}
 	if options.sessionPolicy == resumeRecoverySessionWithFallback {
@@ -181,10 +181,10 @@ func (turn implementImplementerTurn) prompt(options implementTurnParams) string 
 		return composeGateAttemptPrompt(turn.ticket, promptOptions, formatGateAttemptFeedback(*options.gateAttemptFeedback))
 	}
 	prompt := composeImplementPrompt(turn.ticket, options.findings, options.iteration, promptOptions)
-	if turn.recovery != nil && turn.recovery.Iteration == options.iteration {
+	if turn.shared.recovery != nil && turn.shared.recovery.Iteration == options.iteration {
 		prompt = "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress.\n\n" + prompt
-		if turn.recovery.QuestionAnswer != "" && turn.recovery.QuestionRole == implementRole {
-			prompt += "\n\nAnswer to your pending question: " + turn.recovery.QuestionAnswer
+		if turn.shared.recovery.QuestionAnswer != "" && turn.shared.recovery.QuestionRole == implementRole {
+			prompt += "\n\nAnswer to your pending question: " + turn.shared.recovery.QuestionAnswer
 		}
 	}
 	return prompt
@@ -214,7 +214,7 @@ func (turn implementImplementerTurn) recoveryRequest(ctx context.Context, option
 	if err != nil {
 		return harness.Request{}, resumeFreshRecoverySession, err
 	}
-	printRecoveryFreshSession(turn.output, options.iteration, reason)
+	printRecoveryFreshSession(turn.shared.output, options.iteration, reason)
 	return freshRequest, resumeFreshRecoverySession, nil
 }
 
@@ -222,7 +222,7 @@ func (turn implementImplementerTurn) freshSessionReason(options implementTurnPar
 	if _, hasSession := normalizeSessionID(options.previousSession); !hasSession {
 		return "the Predecessor has no recorded implementer session ID"
 	}
-	previousHarness := turn.recovery.ImplementHarness
+	previousHarness := turn.shared.recovery.ImplementHarness
 	if previousHarness == "" || previousHarness == string(turn.projectConfig.Roles.Implement.Harness) {
 		return ""
 	}
@@ -240,7 +240,7 @@ func (turn implementImplementerTurn) freshSessionRequest(ctx context.Context, op
 	}
 	if options.gateAttemptFeedback != nil || options.iteration == 1 {
 		fmt.Fprintf(&seed, "\n\nCarried-over findings:\nBlocking findings:\n%s\n\nNits:\n%s",
-			formatFindings(turn.recovery.Findings, verdict.Blocking), formatFindings(turn.recovery.Findings, verdict.Nit))
+			formatFindings(turn.shared.recovery.Findings, verdict.Blocking), formatFindings(turn.shared.recovery.Findings, verdict.Nit))
 	}
 	fmt.Fprintf(&seed, "\n\nCurrent Work root diff:\n```diff\n%s\n```", diff)
 	request.Prompt += seed.String()
@@ -248,7 +248,7 @@ func (turn implementImplementerTurn) freshSessionRequest(ctx context.Context, op
 }
 
 func (turn implementImplementerTurn) rolloverAnnotation(options implementTurnParams) string {
-	if options.gateAttemptFeedback != nil || turn.recovery != nil || options.iteration <= 1 ||
+	if options.gateAttemptFeedback != nil || turn.shared.recovery != nil || options.iteration <= 1 ||
 		turn.projectConfig.Loop.RolloverMode() != config.RolloverIterationBoundary {
 		return ""
 	}

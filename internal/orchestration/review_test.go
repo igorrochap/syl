@@ -556,7 +556,7 @@ func TestRunImplementReviewUsageUsesClaudeConfigDir(t *testing.T) {
 		t.Fatalf("review usage = %#v, want tracked alternate-root usage", recorder.usage[1])
 	}
 	now := time.Now()
-	implementerUsage := implementerTurnFor(implementIterationsParams{
+	implementerUsage := (implementImplementerTurn{
 		claudeConfigDir: configDir, workRoot: projectRoot,
 		projectConfig: config.Config{Roles: config.RolesConfig{
 			Implement: config.RoleConfig{Harness: config.HarnessClaude},

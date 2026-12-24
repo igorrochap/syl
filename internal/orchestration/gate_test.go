@@ -43,7 +43,7 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 		wantScript: "#!/bin/sh\necho branch-point gate\n",
 	}
 	state := newRunStateTracker(activityRecorder, runrecord.New(runrecord.Implement, "#263", 0, 1, testNow()))
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git:            gitadapter.ExecGitRunner{Dir: repo},
 		workRoot:       repo,
 		implementer:    implementer,
@@ -58,7 +58,7 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 		allowEmptyDiff: true,
 	})
 	if err != nil {
-		t.Fatalf("runImplementIterations() error = %v", err)
+		t.Fatalf("RunImplement() error = %v", err)
 	}
 	if iterations != 1 || final.Status != verdict.Approve {
 		t.Fatalf("result = (%d, %q), want one iteration ending in approve", iterations, final.Status)
@@ -69,8 +69,8 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 	if len(reviewer.runRequests) != 1 || gateRunner.calls != 3 {
 		t.Fatalf("reviewer calls = %d, Gate calls = %d, want one review after two failed Gate attempts and one passing attempt", len(reviewer.runRequests), gateRunner.calls)
 	}
-	if len(recorder.states) < 4 || recorder.states[3].Activity != runrecord.Gating {
-		t.Fatalf("state during Gate attempt = %#v, want gating", recorder.states)
+	if len(recorder.states) <= 6 || recorder.states[6].Activity != runrecord.Gating {
+		t.Fatalf("state during first Gate attempt = %#v, want Gating at index 6", recorder.states)
 	}
 	var activityLabels []string
 	var spanOutcomes []string
@@ -86,10 +86,10 @@ func TestImplementStartsNewTurnAfterRedGateWithinIterationThenReviews(t *testing
 			spanOutcomes = append(spanOutcomes, event.End.Outcome)
 		}
 	}
-	if got, want := strings.Join(activityLabels, "|"), "1/1 — implementing|1/1 — running Gates (attempt 1)|1/1 — addressing Gate failure|1/1 — running Gates (attempt 2)|1/1 — addressing Gate failure|1/1 — running Gates (attempt 3)|1/1 — reviewing"; got != want {
+	if got, want := strings.Join(activityLabels, "|"), "preparing worktree|1/1 — implementing|1/1 — running Gates (attempt 1)|1/1 — addressing Gate failure|1/1 — running Gates (attempt 2)|1/1 — addressing Gate failure|1/1 — running Gates (attempt 3)|1/1 — reviewing|approved — committing|approved — pushing|approved — opening PR"; got != want {
 		t.Fatalf("Activity labels = %q, want %q", got, want)
 	}
-	if got, want := strings.Join(spanOutcomes, "|"), "completed|red|completed|red|completed|green|completed"; got != want {
+	if got, want := strings.Join(spanOutcomes, "|"), "completed|completed|red|completed|red|completed|green|completed|completed|completed|completed"; got != want {
 		t.Fatalf("Activity outcomes = %q, want %q", got, want)
 	}
 	if got, want := fmt.Sprint(gateAttempts), "[1 2 3]"; got != want {
@@ -162,13 +162,13 @@ func TestIncompleteImplementerTurnsContinueTwiceBeforeGateAndRecordEachTurn(t *t
 	recorder.dir = t.TempDir()
 	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{{ExitStatus: 0, Output: qualitySummary("PASS")}}, wantScript: "#!/bin/sh\necho branch-point gate\n"}
 	reviewer := gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n")
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer, reviewer: reviewer,
 		projectConfig: gateTestConfig(1), ticket: tracker.Ticket{Number: 404, Title: "Continue", Body: "Complete ticket."},
 		branchPoint: branchPoint, recorder: recorder, gateRunner: gateRunner, output: io.Discard,
 	})
 	if err != nil || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+		t.Fatalf("RunImplement() = (%q, %v), want approve", final.Status, err)
 	}
 	if implementer.runCalls != 1 || len(implementer.resumeCalls) != 2 || gateRunner.calls != 1 {
 		t.Fatalf("runs=%d resumes=%d Gates=%d, want one initial turn, two continuations, then one Gate", implementer.runCalls, len(implementer.resumeCalls), gateRunner.calls)
@@ -229,14 +229,14 @@ func TestIncompleteTurnWithoutSessionRunsGateWithoutContinuation(t *testing.T) {
 	recorder := newMemoryRunRecorder()
 	recorder.dir = t.TempDir()
 	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{{ExitStatus: 0, Output: qualitySummary("PASS")}}, wantScript: "#!/bin/sh\necho branch-point gate\n"}
-	_, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	_, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer,
 		reviewer: gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"), projectConfig: gateTestConfig(1),
 		ticket: tracker.Ticket{Number: 404, Title: "Continue"}, branchPoint: branchPoint,
 		recorder: recorder, gateRunner: gateRunner, output: io.Discard,
 	})
 	if err != nil || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+		t.Fatalf("RunImplement() = (%q, %v), want approve", final.Status, err)
 	}
 	if len(implementer.resumeCalls) != 0 || gateRunner.calls != 1 {
 		t.Fatalf("resumes=%d Gates=%d, want no continuation and one Gate", len(implementer.resumeCalls), gateRunner.calls)
@@ -259,14 +259,14 @@ func TestRedGateStartsAnotherPairOfContinuationTurns(t *testing.T) {
 	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{
 		{ExitStatus: 1, Output: qualitySummary("FAIL")}, {ExitStatus: 0, Output: qualitySummary("PASS")},
 	}, wantScript: "#!/bin/sh\necho branch-point gate\n"}
-	_, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	_, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer,
 		reviewer: gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"), projectConfig: gateTestConfig(1),
 		ticket: tracker.Ticket{Number: 404, Title: "Continue"}, branchPoint: branchPoint,
 		recorder: recorder, gateRunner: gateRunner, output: io.Discard,
 	})
 	if err != nil || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+		t.Fatalf("RunImplement() = (%q, %v), want approve", final.Status, err)
 	}
 	if len(implementer.resumeCalls) != 4 || gateRunner.calls != 2 {
 		t.Fatalf("resumes=%d Gates=%d, want one continuation before Gate 1 and two before Gate 2", len(implementer.resumeCalls), gateRunner.calls)
@@ -333,14 +333,14 @@ func TestRedGateUsageWindowsDoNotCountContinuationTokensTwice(t *testing.T) {
 		{ExitStatus: 1, Output: qualitySummary("FAIL")}, {ExitStatus: 0, Output: qualitySummary("PASS")},
 	}}
 	runState := newRunStateTracker(stateRecorder, runrecord.New(runrecord.Implement, "#404", 1, 1, testNow()))
-	_, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	_, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer,
 		reviewer: gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"), projectConfig: gateTestConfig(1),
 		ticket: tracker.Ticket{Number: 404, Title: "Continue"}, branchPoint: branchPoint,
 		recorder: recorder, runState: runState, gateRunner: gateRunner, output: io.Discard,
 	})
 	if err != nil || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+		t.Fatalf("RunImplement() = (%q, %v), want approve", final.Status, err)
 	}
 	artifact, err := usage.ReadArtifact(filepath.Join(recorder.dir, "usage.json"))
 	if err != nil {
@@ -410,14 +410,14 @@ func TestRecoveryFromGatingRerunsGateBeforeImplementer(t *testing.T) {
 				Predecessor: "predecessor", Iteration: 1, Activity: runrecord.Gating,
 				GateAttempt: 1, ImplementSession: "implement-1",
 			}
-			iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+			iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 				git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer,
 				reviewer: reviewer, projectConfig: gateTestConfig(2), ticket: tracker.Ticket{Number: 263},
 				branchPoint: branchPoint, recorder: activityRecorder, runState: state,
 				gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true, recovery: recovery,
 			})
 			if err != nil {
-				t.Fatalf("runImplementIterations() error = %v", err)
+				t.Fatalf("RunImplement() error = %v", err)
 			}
 			if iterations != 1 || final.Status != verdict.Approve {
 				t.Fatalf("result = (%d, %q), want iteration 1 approved", iterations, final.Status)
@@ -670,14 +670,14 @@ func TestImplementUsesGateExitStatusWhenSummaryIsUnavailable(t *testing.T) {
 			{ExitStatus: 0, Output: "legacy gate passed without a summary"},
 		},
 	}
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
 		implementer: implementer, reviewer: reviewer, projectConfig: gateTestConfig(1),
 		ticket: tracker.Ticket{Number: 264}, branchPoint: branchPoint, recorder: recorder,
 		gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true,
 	})
 	if err != nil || iterations != 1 || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%d, %q, %v), want one approved iteration", iterations, final.Status, err)
+		t.Fatalf("RunImplement() = (%d, %q, %v), want one approved iteration", iterations, final.Status, err)
 	}
 	if !strings.Contains(implementer.resumeCalls[0].prompt, "Per-Gate results are unavailable") ||
 		!strings.Contains(implementer.resumeCalls[0].prompt, "Exit status: 7") ||
@@ -745,14 +745,14 @@ func TestImplementResetsGateAttemptNumberAfterGreen(t *testing.T) {
 			{ExitStatus: 0, Output: qualitySummary("PASS")},
 		},
 	}
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
 		implementer: implementer, reviewer: reviewer, projectConfig: gateTestConfig(2),
 		ticket: tracker.Ticket{Number: 269}, branchPoint: branchPoint, recorder: recorder,
 		gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true,
 	})
 	if err != nil || iterations != 2 || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%d, %q, %v), want two iterations ending in approve", iterations, final.Status, err)
+		t.Fatalf("RunImplement() = (%d, %q, %v), want two iterations ending in approve", iterations, final.Status, err)
 	}
 	if _, ok := recorder.files["iteration-02-gate-attempt-01.txt"]; !ok {
 		t.Fatalf("second iteration did not restart Gate attempt numbering: %#v", recorder.files)
@@ -789,7 +789,7 @@ func TestRecoveryResetsGateAttemptNumberAfterGreen(t *testing.T) {
 			{ExitStatus: 0, Output: qualitySummary("PASS")},
 		},
 	}
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
 		implementer: implementer, reviewer: reviewer, projectConfig: gateTestConfig(2),
 		ticket: tracker.Ticket{Number: 342}, branchPoint: branchPoint, recorder: recorder,
@@ -797,7 +797,7 @@ func TestRecoveryResetsGateAttemptNumberAfterGreen(t *testing.T) {
 		recovery: &RecoveryOptions{Predecessor: "predecessor", Iteration: 1, Activity: runrecord.Gating, GateAttempt: 1, ImplementSession: "implement-1"},
 	})
 	if err != nil || iterations != 2 || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%d, %q, %v), want two iterations ending in approve", iterations, final.Status, err)
+		t.Fatalf("RunImplement() = (%d, %q, %v), want two iterations ending in approve", iterations, final.Status, err)
 	}
 	if _, ok := recorder.files["iteration-02-gate-attempt-01.txt"]; !ok {
 		t.Fatalf("Gate attempt count did not reset after the green Recovery Gate: %#v", recorder.files)
@@ -828,7 +828,7 @@ func TestReviewerQuestionRecoveryImplementsOnNextIteration(t *testing.T) {
 		t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint,
 		results: []GateExecution{{ExitStatus: 0, Output: qualitySummary("PASS")}},
 	}
-	iterations, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	iterations, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer, reviewer: reviewer,
 		projectConfig: gateTestConfig(2), ticket: tracker.Ticket{Number: 342}, branchPoint: branchPoint,
 		recorder: recorder, gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true,
@@ -839,7 +839,7 @@ func TestReviewerQuestionRecoveryImplementsOnNextIteration(t *testing.T) {
 		},
 	})
 	if err != nil || iterations != 2 || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%d, %q, %v), want two iterations ending in approve", iterations, final.Status, err)
+		t.Fatalf("RunImplement() = (%d, %q, %v), want two iterations ending in approve", iterations, final.Status, err)
 	}
 	if implementer.runCalls != 1 || gateRunner.calls != 1 || len(reviewer.resumeCalls) != 2 {
 		t.Fatalf("implement runs=%d, Gate calls=%d, reviewer resumes=%d; want 1, 1, 2", implementer.runCalls, gateRunner.calls, len(reviewer.resumeCalls))
@@ -895,14 +895,14 @@ func TestImplementRecordsNoGateFromBranchPoint(t *testing.T) {
 	implementer := gateImplementer(1)
 	reviewer := gateReviewer("VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n")
 	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint}
-	_, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{
+	_, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
 		git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo,
 		implementer: implementer, reviewer: reviewer, projectConfig: gateTestConfig(1),
 		ticket: tracker.Ticket{Number: 265}, branchPoint: branchPoint, recorder: recorder,
 		gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true,
 	})
 	if err != nil || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+		t.Fatalf("RunImplement() = (%q, %v), want approve", final.Status, err)
 	}
 	if gateRunner.calls != 0 || recorder.files["iteration-01-gate.txt"] == "" {
 		t.Fatalf("Gate calls = %d, no-Gate record = %q", gateRunner.calls, recorder.files["iteration-01-gate.txt"])
@@ -1043,7 +1043,7 @@ func (runner *scriptedGateRunner) Run(_ context.Context, scriptPath, workRoot, b
 		runner.t.Errorf("Gate args = (work root %q, branch point %q), want (%q, %q)", workRoot, branchPoint, runner.workRoot, runner.branchPoint)
 	}
 	if len(runner.recorder.states) == 0 || runner.recorder.states[len(runner.recorder.states)-1].Activity != runrecord.Gating {
-		runner.t.Errorf("Run activity during Gate = %#v, want gating", runner.recorder.states)
+		runner.t.Errorf("latest Run activity during Gate = %#v, want Gating", runner.recorder.states)
 	}
 	contents, err := os.ReadFile(scriptPath)
 	if err != nil {
@@ -1129,7 +1129,7 @@ func TestRevisionCarriesAllVerdictFindingsAndDeclineReasons(t *testing.T) {
 		resumes: [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-1"}, {Type: harness.EventAssistantText, Text: "VERDICT: approve\nSUMMARY: Ready\nFINDINGS:\n"}}},
 	}
 	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{{Output: qualitySummary("PASS")}, {Output: qualitySummary("FAIL")}, {Output: qualitySummary("PASS")}}}
-	_, _, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer, reviewer: reviewer, projectConfig: gateTestConfig(2), ticket: tracker.Ticket{Number: 278}, branchPoint: branchPoint, recorder: recorder, gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true})
+	_, _, err := runImplementForTest(context.Background(), t, implementLoopTestCase{git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer, reviewer: reviewer, projectConfig: gateTestConfig(2), ticket: tracker.Ticket{Number: 278}, branchPoint: branchPoint, recorder: recorder, gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1170,9 +1170,9 @@ func TestRevisionFreshReviewFallbackCarriesFindingsAndDeclineReasons(t *testing.
 		resumeStartErrors: []error{&scriptedConversationError{message: "session unavailable"}},
 	}
 	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{{Output: qualitySummary("PASS")}, {Output: qualitySummary("PASS")}}}
-	_, final, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer, reviewer: reviewer, projectConfig: gateTestConfig(2), ticket: tracker.Ticket{Number: 278}, branchPoint: branchPoint, recorder: recorder, gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true})
+	_, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: implementer, reviewer: reviewer, projectConfig: gateTestConfig(2), ticket: tracker.Ticket{Number: 278}, branchPoint: branchPoint, recorder: recorder, gateRunner: gateRunner, output: io.Discard, allowEmptyDiff: true})
 	if err != nil || final.Status != verdict.Approve {
-		t.Fatalf("runImplementIterations() = (%q, %v), want approve", final.Status, err)
+		t.Fatalf("RunImplement() = (%q, %v), want approve", final.Status, err)
 	}
 	if len(reviewer.runRequests) != 2 || len(reviewer.resumeCalls) != 1 {
 		t.Fatalf("review requests = (%d fresh, %d resumed), want fallback after resume", len(reviewer.runRequests), len(reviewer.resumeCalls))
@@ -1275,7 +1275,7 @@ func TestImplementReviewsSendProtectedPathsToFreshAndResumedReviewer(t *testing.
 	cfg := gateTestConfig(2)
 	cfg.Gate.ProtectedPaths = []string{".golangci.yml"}
 	gateRunner := &scriptedGateRunner{t: t, recorder: recorder, workRoot: repo, branchPoint: branchPoint, results: []GateExecution{{Output: qualitySummary("PASS")}, {Output: qualitySummary("PASS")}}}
-	_, _, _, _, err := runImplementIterations(context.Background(), implementIterationsParams{git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: gateImplementer(2), reviewer: reviewer, projectConfig: cfg, ticket: tracker.Ticket{Number: 264}, branchPoint: branchPoint, recorder: recorder, gateRunner: gateRunner, output: io.Discard})
+	_, _, err := runImplementForTest(context.Background(), t, implementLoopTestCase{git: gitadapter.ExecGitRunner{Dir: repo}, workRoot: repo, implementer: gateImplementer(2), reviewer: reviewer, projectConfig: cfg, ticket: tracker.Ticket{Number: 264}, branchPoint: branchPoint, recorder: recorder, gateRunner: gateRunner, output: io.Discard})
 	if err != nil {
 		t.Fatal(err)
 	}
