@@ -53,7 +53,7 @@ The no-argument entry point should run independent Gates concurrently. This is a
 
 **`style`** — the conventions the project has chosen to enforce: naming, package layout, forbidden constructs, lint rules. Passes when the linters are silent. Fails on any diagnostic; a rule that no longer serves the project is changed in the linter's configuration, not suppressed at the call site.
 
-**`complexity`** — how much branching and nesting a single unit carries, measured against the project's limit. Passes when every unit is under the limit. Fails when one is over; the fix is to extract functions and flatten the control flow, not to raise the limit.
+**`complexity`** — how much branching and nesting a single unit carries, measured against the project's limit. A project may also limit how large a file can grow. Passes when every unit is under the limit. Fails when one is over; the fix is to extract functions and flatten the control flow, or to move a separate concern out of a file that grew too large, not to raise the limit.
 
 **`coverage`** — the share of the code exercised by the test suite, measured against the project's floor. Passes when the suite is at or above the floor. Fails when a change drops it below; the fix is a test at the seam the change touched.
 

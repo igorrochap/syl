@@ -378,7 +378,7 @@ while :; do sleep 0.05; done
 			}
 			command := writeClaudeTestDouble(t, test.script)
 			adapter := newPTYTestAdapter(command, workRoot, t.TempDir())
-			adapter.noProgressLimit = 5 * time.Second
+			adapter.noProgressLimit = 30 * time.Second
 			adapter.pollInterval = 10 * time.Millisecond
 
 			started := time.Now()
@@ -774,19 +774,19 @@ transcript=%q/"$session_id".jsonl
 mkdir -p %q
 trap 'exit 0' TERM
 printf '%%s\n' '{"type":"user","message":{"role":"user","content":"started"}}' >> "$transcript"
-sleep 1.1
+sleep 2
 printf '%%s\n' '{"type":"progress","message":{"role":"user","content":"subagent running"}}' >> "$transcript"
-sleep 1.1
+sleep 2
 printf '%%s\n' '{"type":"progress","message":{"role":"user","content":"subagent still running"}}' >> "$transcript"
-sleep 1.1
+sleep 2
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"VERDICT: approve\\nSUMMARY: complete\\nFINDINGS:\\n"}]}}' >> "$transcript"
 printf '\033]9;Claude is waiting for your input\007'
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
 	// The limit exceeds each transcript entry gap but stays below the full
-	// 3.3-second sequence, so missing timer resets still fail this test.
-	adapter.noProgressLimit = 2 * time.Second
+	// 6-second sequence, so missing timer resets still fail this test.
+	adapter.noProgressLimit = 5 * time.Second
 
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
@@ -860,11 +860,11 @@ subagents=%q/"$session_id"/subagents
 mkdir -p "$subagents"
 trap 'exit 0' TERM
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 1"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 0.9
+sleep 2
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 2"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 0.9
+sleep 2
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 3"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 0.9
+sleep 2
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 4"}]}}' >> "$subagents/agent-x.jsonl"
 sleep 0.3
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"VERDICT: approve\\nSUMMARY: complete\\nFINDINGS:\\n"}]}}' >> "$transcript"
@@ -872,7 +872,7 @@ printf '\033]9;Claude is waiting for your input\007'
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = 2 * time.Second
+	adapter.noProgressLimit = 5 * time.Second
 
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
@@ -905,17 +905,17 @@ transcript=%q/"$session_id".jsonl
 mkdir -p %q
 trap 'exit 0' TERM
 printf '.'
-sleep 0.5
+sleep 2
 printf '.'
-sleep 0.5
+sleep 2
 printf '.'
-sleep 0.5
+sleep 2
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"VERDICT: approve\\nSUMMARY: complete\\nFINDINGS:\\n"}]}}' >> "$transcript"
 printf '\033]9;Claude is waiting for your input\007'
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = time.Second
+	adapter.noProgressLimit = 5 * time.Second
 	adapter.pollInterval = 5 * time.Millisecond
 
 	started := time.Now()
@@ -952,7 +952,7 @@ printf '\033]9;Claude is waiting for your input\007'
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = 2 * time.Second
+	adapter.noProgressLimit = 30 * time.Second
 	adapter.stallWindow = 100 * time.Millisecond
 	adapter.pollInterval = 5 * time.Millisecond
 
@@ -1440,7 +1440,7 @@ printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir, stoppedPath))
 	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = 3 * time.Second
+	adapter.noProgressLimit = 30 * time.Second
 
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
@@ -1616,12 +1616,13 @@ func TestPTYRunRefusesClaudeChildSession(t *testing.T) {
 
 func newPTYTestAdapter(command, projectRoot, home string) *PTYAdapter {
 	return &PTYAdapter{
-		command:         command,
-		projectRoot:     projectRoot,
-		homeDir:         home,
-		configDir:       "",
-		pollInterval:    10 * time.Millisecond,
-		noProgressLimit: 2 * time.Second,
+		command:      command,
+		projectRoot:  projectRoot,
+		homeDir:      home,
+		configDir:    "",
+		pollInterval: 10 * time.Millisecond,
+		// Generous so a slow child start on a loaded machine is not a failure.
+		noProgressLimit: 30 * time.Second,
 		terminateWait:   200 * time.Millisecond,
 	}
 }
@@ -1718,9 +1719,9 @@ fi
 %s
 `, transcriptDir, tt.stopReason, tt.stopReason, transcriptDir, ending))
 			adapter := newPTYTestAdapter(command, root, home)
-			adapter.noProgressLimit = 2 * time.Second
+			adapter.noProgressLimit = 5 * time.Second
 			if tt.exits {
-				adapter.noProgressLimit = 5 * time.Second
+				adapter.noProgressLimit = 30 * time.Second
 			}
 			started := time.Now()
 			stream, err := adapter.Run(context.Background(), harness.Request{
@@ -2264,7 +2265,7 @@ trap 'exit 0' TERM
 while :; do sleep 0.05; done
 `, transcriptDir, transcriptDir, tt.output))
 			adapter := newPTYTestAdapter(command, root, home)
-			adapter.noProgressLimit = 3 * time.Second
+			adapter.noProgressLimit = 10 * time.Second
 			stream, err := adapter.Run(context.Background(), harness.Request{
 				Model: "claude-sonnet-5", Prompt: "review", Effort: config.EffortMedium,
 			})

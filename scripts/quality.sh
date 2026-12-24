@@ -204,12 +204,36 @@ style() {
   fi
 }
 
+report_file_growth() {
+  local merge_base="$1"
+  local previous_file="$2"
+  local changed_file="$3"
+  local file_line_limit="$4"
+  local output_variable="$5"
+  local current_lines
+  local previous_lines=0
+  local grew_past_limit
+
+  current_lines="$(awk 'END { print NR + 0 }' "$changed_file")"
+  if [[ -n "$previous_file" ]] && run_git cat-file -e "$merge_base:$previous_file" 2>/dev/null; then
+    previous_lines="$(run_git show "$merge_base:$previous_file" | awk 'END { print NR + 0 }')"
+  fi
+  grew_past_limit=$(( current_lines > file_line_limit && current_lines > previous_lines ))
+  if (( grew_past_limit )); then
+    printf -v "$output_variable" '%s%s grew from %s to %s lines (limit: %s). Move a separate concern out of the file.\n' \
+      "${!output_variable}" "$changed_file" "$previous_lines" "$current_lines" "$file_line_limit"
+  fi
+}
+
 complexity() {
   local complexity_limit=10
+  local file_line_limit=700
   local base_ref
   local merge_base
   local changed_file
   local all_changed_files
+  local changed_status
+  local previous_file
   local changed_file_count=0
   local changed_ranges
   local over_limit_output
@@ -217,6 +241,8 @@ complexity() {
   local all_functions_output
   local all_functions_status=0
   local violations
+  local file_growth_violations=""
+  local failed=0
   local -a changed_files=()
 
   if ! base_ref="$(quality_base_ref)"; then
@@ -228,19 +254,27 @@ complexity() {
     return 1
   fi
 
-  if ! all_changed_files="$(run_git diff --name-only --diff-filter=ACMR "$merge_base" --)"; then
+  if ! all_changed_files="$(run_git -c core.quotePath=false diff --name-status --find-renames --diff-filter=ACMR "$merge_base" --)"; then
     printf "Could not list files changed from quality-gate merge base '%s'.\n" "$merge_base" >&2
     return 1
   fi
 
-  while IFS= read -r changed_file; do
-    if [[ -z "$changed_file" ]]; then
+  while IFS=$'\t' read -r changed_status previous_file changed_file; do
+    if [[ -z "$changed_status" ]]; then
       continue
     fi
     (( changed_file_count += 1 ))
+    # Only renames and copies list two paths.
+    changed_file="${changed_file:-$previous_file}"
+    if [[ "$changed_status" == C* ]]; then
+      previous_file=""
+    fi
     case "$changed_file" in
       *_test.go) ;;
-      *.go) changed_files+=("$changed_file") ;;
+      *.go)
+        changed_files+=("$changed_file")
+        report_file_growth "$merge_base" "$previous_file" "$changed_file" "$file_line_limit" file_growth_violations
+        ;;
     esac
   done <<<"$all_changed_files"
 
@@ -248,6 +282,11 @@ complexity() {
 
   if (( ${#changed_files[@]} == 0 )); then
     return 0
+  fi
+
+  if [[ -n "$file_growth_violations" ]]; then
+    printf '%s' "$file_growth_violations"
+    failed=1
   fi
 
   if ! command -v gocyclo >/dev/null 2>&1; then
@@ -283,8 +322,10 @@ complexity() {
     return 1
   fi
   if [[ -z "$over_limit_output" ]]; then
-    printf '%s\n' "PASS  changed functions are at or below complexity $complexity_limit"
-    return 0
+    if (( ! failed )); then
+      printf '%s\n' "PASS  changed functions are at or below complexity $complexity_limit"
+    fi
+    return "$failed"
   fi
 
   all_functions_output="$(gocyclo "${changed_files[@]}" 2>&1)" || all_functions_status=$?
@@ -363,8 +404,10 @@ complexity() {
   )"
 
   if [[ -z "$violations" ]]; then
-    printf '%s\n' "PASS  no changed functions exceed complexity $complexity_limit"
-    return 0
+    if (( ! failed )); then
+      printf '%s\n' "PASS  no changed functions exceed complexity $complexity_limit"
+    fi
+    return "$failed"
   fi
 
   printf 'Functions above complexity limit %d:\n' "$complexity_limit"
@@ -645,7 +688,7 @@ tests() {
       failed=1
     fi
   else
-    env -u GIT_INDEX_FILE go test -race ./... || failed=1
+    env -u GIT_INDEX_FILE go test -p=4 -race ./... || failed=1
   fi
   scripts/install_test.sh || failed=1
 
@@ -1027,7 +1070,8 @@ start_coverage_test_run() {
     return 1
   fi
   set -m
-  env -u GIT_INDEX_FILE go test "$@" >"$test_run_output_path" 2>&1 &
+  # Uncapped package parallelism starves the tests that wait on child processes.
+  env -u GIT_INDEX_FILE go test -p=4 "$@" >"$test_run_output_path" 2>&1 &
   test_run_pid=$!
   set +m
   return 0

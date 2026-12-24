@@ -2696,7 +2696,7 @@ func TestImplementWorktreeSetupCancellationRollsBack(t *testing.T) {
 		result <- fixture.app.Run(ctx, []string{"implement", "#42", "--worktree"}, &fixture.stdout, &fixture.stderr)
 	}()
 	startedPath := filepath.Join(worktreePath, "setup-started")
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if _, err := os.Stat(startedPath); err == nil {
 			break
@@ -2713,7 +2713,7 @@ func TestImplementWorktreeSetupCancellationRollsBack(t *testing.T) {
 		if code == 0 {
 			t.Fatal("implement worktree code = 0, want cancellation failure")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("implement worktree did not stop after setup cancellation")
 	}
 
