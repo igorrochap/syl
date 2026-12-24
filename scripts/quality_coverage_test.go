@@ -423,8 +423,20 @@ func runCoverageGate(t *testing.T, root, baseRef string) (string, int) {
 	t.Helper()
 
 	temporaryDirectory := t.TempDir()
-	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"), "coverage")
+	output, code := runQualityGate(t, root, baseRef, "coverage", temporaryDirectory)
+	profiles, profileErr := filepath.Glob(filepath.Join(temporaryDirectory, "syl-coverage.*"))
+	if profileErr != nil || len(profiles) != 0 {
+		t.Fatalf("coverage profiles after gate = %v, error = %v", profiles, profileErr)
+	}
+	return output, code
+}
+
+func runQualityGate(t *testing.T, root, baseRef, gate, temporaryDirectory string) (string, int) {
+	t.Helper()
+
+	command := exec.Command(filepath.Join(root, "scripts", "quality.sh"), gate)
 	command.Dir = root
+	command.Env = make([]string, 0, len(os.Environ())+2)
 	for _, entry := range os.Environ() {
 		if strings.HasPrefix(entry, "TMPDIR=") || strings.HasPrefix(entry, "QUALITY_BASE_REF=") {
 			continue
@@ -436,10 +448,6 @@ func runCoverageGate(t *testing.T, root, baseRef string) (string, int) {
 	command.Stdout = &output
 	command.Stderr = &output
 	err := command.Run()
-	profiles, profileErr := filepath.Glob(filepath.Join(temporaryDirectory, "syl-coverage.*"))
-	if profileErr != nil || len(profiles) != 0 {
-		t.Fatalf("coverage profiles after gate = %v, error = %v", profiles, profileErr)
-	}
 	if err == nil {
 		return output.String(), 0
 	}

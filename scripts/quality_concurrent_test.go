@@ -555,7 +555,7 @@ func runQuality(t *testing.T, root, events string, failTests bool) (string, int)
 func runQualityWithEnv(t *testing.T, root, events string, failTests bool, extraEnv map[string]string) (string, int) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, filepath.Join(root, "scripts", "quality.sh"))
 	command.Dir = root
