@@ -731,6 +731,73 @@ func TestRunImplementStopsFailedResumeBeforeFreshRun(t *testing.T) {
 	}
 }
 
+func TestRunImplementReviewerResumeFallbackDistinguishesWorkspaceTrust(t *testing.T) {
+	trustError := harness.NewWorkspaceTrustRequiredError("Claude Code", "claude", t.TempDir())
+	for _, test := range []struct {
+		name          string
+		resumeError   error
+		wantTrustErr  bool
+		wantFreshRuns int
+	}{
+		{name: "workspace trust", resumeError: trustError, wantTrustErr: true, wantFreshRuns: 1},
+		{name: "other resume failure", resumeError: errors.New("session unavailable"), wantFreshRuns: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			implementer := &scriptedConversationAdapter{
+				runs: [][]harness.Event{{
+					{Type: harness.EventSession, SessionID: "implement-1"},
+					{Type: harness.EventAssistantText, Text: "implementation"},
+				}},
+				resumes: [][]harness.Event{{
+					{Type: harness.EventSession, SessionID: "implement-1"},
+					{Type: harness.EventAssistantText, Text: "revised implementation"},
+				}},
+			}
+			reviewer := &scriptedConversationAdapter{
+				runs: [][]harness.Event{
+					{
+						{Type: harness.EventSession, SessionID: "review-1"},
+						{Type: harness.EventAssistantText, Text: "VERDICT: revise\nSUMMARY: Fix required\nFINDINGS:\n- [blocking] worker.go:10 — handle the error\n"},
+					},
+					{
+						{Type: harness.EventSession, SessionID: "review-fresh"},
+						{Type: harness.EventAssistantText, Text: approveVerdict},
+					},
+				},
+				resumes: [][]harness.Event{{
+					{Type: harness.EventSession, SessionID: "review-1"},
+				}},
+				resumeWaitErrors: []error{test.resumeError},
+			}
+
+			_, final, err := runImplementForTest(context.Background(), t, implementLoopTestCase{
+				git:           staticImplementGit{branchPoint: "branch-point", diff: "diff --git a/a b/a\n"},
+				implementer:   implementer,
+				reviewer:      reviewer,
+				projectConfig: config.Config{Loop: config.LoopConfig{MaxIterations: 2}},
+				ticket:        tracker.Ticket{Number: 42, Title: "Resume review"},
+				branchPoint:   "branch-point",
+				recorder:      newMemoryRunRecorder(),
+				output:        io.Discard,
+			})
+
+			if test.wantTrustErr {
+				if !errors.Is(err, harness.ErrWorkspaceTrustRequired) {
+					t.Fatalf("RunImplement() error = %v, want workspace trust error", err)
+				}
+			} else if err != nil || final.Status != verdict.Approve {
+				t.Fatalf("RunImplement() result = (%q, %v), want fresh-session approval", final.Status, err)
+			}
+			if reviewer.runCalls != test.wantFreshRuns {
+				t.Fatalf("reviewer Run calls = %d, want %d", reviewer.runCalls, test.wantFreshRuns)
+			}
+			if len(reviewer.resumeCalls) != 1 {
+				t.Fatalf("reviewer Resume calls = %d, want 1", len(reviewer.resumeCalls))
+			}
+		})
+	}
+}
+
 // contextCapturingAdapter records the context each resumed harness runs under,
 // so tests can observe whether syl stopped it.
 type contextCapturingAdapter struct {

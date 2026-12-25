@@ -109,6 +109,9 @@ func runReviewExecutionWithResumeFallback(ctx context.Context, adapter harness.A
 	if err := progress.EndTurn(); err != nil {
 		return resumeErr.execution, fmt.Errorf("flush failed resumed review output: %w", err)
 	}
+	if errors.Is(resumeErr, harness.ErrWorkspaceTrustRequired) {
+		return resumeErr.execution, err
+	}
 	fresh, freshErr := runReviewExecutionFrom(ctx, adapter, reviewExecutionOptions{
 		request:      options.request,
 		freshRequest: options.request,
