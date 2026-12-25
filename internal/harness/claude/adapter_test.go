@@ -757,36 +757,35 @@ while :; do sleep 0.05; done
 	}
 }
 
-func TestPTYRunTranscriptEntriesWithoutToolCallsResetNoProgressLimit(t *testing.T) {
-	root := t.TempDir()
-	home := t.TempDir()
+func TestTranscriptMonitorMainEntriesResetNoProgressLimit(t *testing.T) {
+	monitor, _ := newDirectTranscriptMonitor(t, harness.CompletionTurnEnd)
+	writeMonitorTranscript(t, monitor.path, `{"type":"user","message":{"role":"user","content":"started"}}`)
+	assertMonitorProgressResetsNoProgress(t, &monitor)
+}
+
+func TestPTYRunTranscriptActivityPostponesNoProgressLimit(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
 	transcriptDir := claudeTranscriptDir(t, home, root)
 	command := writeClaudeTestDouble(t, fmt.Sprintf(`
 session_id=''
 while [ "$#" -gt 0 ]; do
-	if [ "$1" = '--session-id' ]; then
-		session_id="$2"
-		break
-	fi
+	if [ "$1" = '--session-id' ]; then session_id="$2"; break; fi
 	shift
 done
 transcript=%q/"$session_id".jsonl
 mkdir -p %q
-trap 'exit 0' TERM
 printf '%%s\n' '{"type":"user","message":{"role":"user","content":"started"}}' >> "$transcript"
 sleep 2
-printf '%%s\n' '{"type":"progress","message":{"role":"user","content":"subagent running"}}' >> "$transcript"
+printf '%%s\n' '{"type":"progress","message":{"role":"user","content":"still working"}}' >> "$transcript"
 sleep 2
-printf '%%s\n' '{"type":"progress","message":{"role":"user","content":"subagent still running"}}' >> "$transcript"
-sleep 2
+printf '%%s\n' '{"type":"progress","message":{"role":"user","content":"still working"}}' >> "$transcript"
+sleep 0.2
 printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"VERDICT: approve\\nSUMMARY: complete\\nFINDINGS:\\n"}]}}' >> "$transcript"
-printf '\033]9;Claude is waiting for your input\007'
-while :; do sleep 0.05; done
+exit 0
 `, transcriptDir, transcriptDir))
 	adapter := newPTYTestAdapter(command, root, home)
-	// The limit exceeds each transcript entry gap but stays below the full
-	// 6-second sequence, so missing timer resets still fail this test.
-	adapter.noProgressLimit = 5 * time.Second
+	adapter.noProgressLimit = 3 * time.Second
+	adapter.pollInterval = 5 * time.Millisecond
 
 	stream, err := adapter.Run(context.Background(), harness.Request{
 		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
@@ -794,15 +793,9 @@ while :; do sleep 0.05; done
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
-	eventCount := 0
-	for range stream.Events() {
-		eventCount++
-	}
-	if eventCount == 0 {
-		t.Fatal("PTY stream emitted no session event")
-	}
-	if err := stream.Wait(); err != nil {
-		t.Fatalf("Wait() error = %v; transcript entries without tool calls should keep the run alive", err)
+	events := collectHarnessEvents(t, stream)
+	if !strings.Contains(eventAssistantText(events), "SUMMARY: complete") {
+		t.Fatalf("assistant text = %q, want completion after transcript activity", eventAssistantText(events))
 	}
 }
 
@@ -842,96 +835,20 @@ func TestDescribeSessionFailureReturnsTypedTranscriptPathError(t *testing.T) {
 	}
 }
 
-func TestPTYRunSubagentTranscriptGrowthResetsNoProgressLimit(t *testing.T) {
-	root := t.TempDir()
-	home := t.TempDir()
-	transcriptDir := claudeTranscriptDir(t, home, root)
-	command := writeClaudeTestDouble(t, fmt.Sprintf(`
-session_id=''
-while [ "$#" -gt 0 ]; do
-	if [ "$1" = '--session-id' ]; then
-		session_id="$2"
-		break
-	fi
-	shift
-done
-transcript=%q/"$session_id".jsonl
-subagents=%q/"$session_id"/subagents
-mkdir -p "$subagents"
-trap 'exit 0' TERM
-printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 1"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 2
-printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 2"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 2
-printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 3"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 2
-printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work 4"}]}}' >> "$subagents/agent-x.jsonl"
-sleep 0.3
-printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"VERDICT: approve\\nSUMMARY: complete\\nFINDINGS:\\n"}]}}' >> "$transcript"
-printf '\033]9;Claude is waiting for your input\007'
-while :; do sleep 0.05; done
-`, transcriptDir, transcriptDir))
-	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = 5 * time.Second
-
-	stream, err := adapter.Run(context.Background(), harness.Request{
-		Model: "claude-sonnet-5", Effort: config.EffortMedium, Prompt: "review it",
-	})
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	var events []harness.Event
-	for event := range stream.Events() {
-		events = append(events, event)
-	}
-	if err := stream.Wait(); err != nil {
-		t.Fatalf("Wait() error = %v; subagent growth should keep the session alive", err)
-	}
-	if got := eventAssistantText(events); !strings.Contains(got, "VERDICT: approve") {
-		t.Fatalf("assistant text = %q, want main-transcript verdict", got)
-	}
+func TestTranscriptMonitorTerminalOutputResetsNoProgressLimit(t *testing.T) {
+	monitor, _ := newDirectTranscriptMonitor(t, harness.CompletionTurnEnd)
+	monitor.output.capture([]byte("terminal activity"))
+	assertMonitorProgressResetsNoProgress(t, &monitor)
 }
 
-func TestPTYRunTerminalOutputResetsNoProgressLimit(t *testing.T) {
-	root, home := t.TempDir(), t.TempDir()
-	transcriptDir := claudeTranscriptDir(t, home, root)
-	command := writeClaudeTestDouble(t, fmt.Sprintf(`
-session_id=''
-while [ "$#" -gt 0 ]; do
-	if [ "$1" = '--session-id' ]; then session_id="$2"; break; fi
-	shift
-done
-transcript=%q/"$session_id".jsonl
-mkdir -p %q
-trap 'exit 0' TERM
-printf '.'
-sleep 2
-printf '.'
-sleep 2
-printf '.'
-sleep 2
-printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"VERDICT: approve\\nSUMMARY: complete\\nFINDINGS:\\n"}]}}' >> "$transcript"
-printf '\033]9;Claude is waiting for your input\007'
-while :; do sleep 0.05; done
-`, transcriptDir, transcriptDir))
-	adapter := newPTYTestAdapter(command, root, home)
-	adapter.noProgressLimit = 5 * time.Second
-	adapter.pollInterval = 5 * time.Millisecond
-
-	started := time.Now()
-	stream, err := adapter.Run(context.Background(), harness.Request{
-		Model: "claude-sonnet-5", Prompt: "review", Effort: config.EffortMedium,
-	})
-	if err != nil {
+func TestTranscriptMonitorSubagentTranscriptGrowthResetsNoProgressLimit(t *testing.T) {
+	monitor, _ := newDirectTranscriptMonitor(t, harness.CompletionTurnEnd)
+	subagentPath := filepath.Join(filepath.Dir(monitor.path), monitor.sessionID, "subagents", "agent-x.jsonl")
+	if err := os.MkdirAll(filepath.Dir(subagentPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	events := collectHarnessEvents(t, stream)
-	if elapsed := time.Since(started); elapsed <= adapter.noProgressLimit {
-		t.Fatalf("session completed after %s, want terminal output to keep it alive past %s", elapsed, adapter.noProgressLimit)
-	}
-	if !strings.Contains(eventAssistantText(events), "SUMMARY: complete") {
-		t.Fatalf("assistant text = %q, want completion after terminal-only progress", eventAssistantText(events))
-	}
+	writeMonitorTranscript(t, subagentPath, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"subagent work"}]}}`)
+	assertMonitorProgressResetsNoProgress(t, &monitor)
 }
 
 func TestPTYRunHealthySilentSessionCompletesBeforeNoProgressLimit(t *testing.T) {
@@ -1312,14 +1229,14 @@ func TestPTYNoProgressLimitIncludesFinishedSubagentReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	monitor := transcriptMonitor{
-		reader:          reader,
-		path:            transcriptPath,
-		projectRoot:     root,
-		sessionID:       sessionID,
-		seenEntries:     1,
-		subagentSizes:   map[string]int64{subagentPath: info.Size()},
-		completion:      harness.CompletionReviewVerdict,
-		noProgressLimit: time.Minute,
+		reader:               reader,
+		path:                 transcriptPath,
+		projectRoot:          root,
+		sessionID:            sessionID,
+		seenEntries:          1,
+		subagentSizes:        map[string]int64{subagentPath: info.Size()},
+		completion:           harness.CompletionReviewVerdict,
+		resetNoProgressTimer: func() {},
 	}
 	finished, err := monitor.checkNoProgressLimit()
 	var stalled *harness.SessionStalledError
@@ -1685,75 +1602,95 @@ func eventAssistantText(events []harness.Event) string {
 	return text.String()
 }
 
-func TestPTYMissingCompletionSignal(t *testing.T) {
-	for _, tt := range []struct {
+func newDirectTranscriptMonitor(t *testing.T, completion harness.CompletionSignal) (transcriptMonitor, chan harness.Event) {
+	t.Helper()
+	root, home := t.TempDir(), t.TempDir()
+	const sessionID = "monitor-session"
+	reader := transcript.New(home, "")
+	path, err := reader.Find(root, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan harness.Event, 32)
+	monitor := transcriptMonitor{
+		reader: reader, path: path, projectRoot: root, sessionID: sessionID,
+		completion: completion, output: &terminalOutput{}, events: events,
+		subagentSizes: make(map[string]int64), subagentSeenEntries: make(map[string]int),
+		subagentIDs: make(map[string]string), finishedSubagents: make(map[string]bool),
+		resetNoProgressTimer: func() {},
+	}
+	return monitor, events
+}
+
+func writeMonitorTranscript(t *testing.T, path string, entries ...string) {
+	t.Helper()
+	contents := strings.Join(entries, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertMonitorProgressResetsNoProgress(t *testing.T, monitor *transcriptMonitor) {
+	t.Helper()
+	resetCount := 0
+	monitor.resetNoProgressTimer = func() { resetCount++ }
+	progress, err := monitor.checkProgress()
+	if err != nil {
+		t.Fatalf("checkProgress() error = %v", err)
+	}
+	if !progress.hasProgress || resetCount != 1 {
+		t.Fatalf("progress = %#v, timer reset count = %d, want progress and one reset", progress, resetCount)
+	}
+}
+
+func TestTranscriptMonitorMissingCompletionSignal(t *testing.T) {
+	for _, test := range []struct {
 		name       string
 		completion harness.CompletionSignal
 		stopReason string
 		exits      bool
 		want       string
+		polls      int
 	}{
-		{name: "implementer tool use", completion: harness.CompletionTurnEnd, stopReason: "tool_use", want: "without a turn end"},
-		{name: "implementer no message", completion: harness.CompletionTurnEnd, want: "without a turn end"},
-		{name: "reviewer prose", completion: harness.CompletionReviewVerdict, stopReason: "end_turn", want: "without a review verdict"},
+		{name: "implementer tool use", completion: harness.CompletionTurnEnd, stopReason: "tool_use", want: "without a turn end", polls: 2},
+		{name: "implementer no message", completion: harness.CompletionTurnEnd, want: "without a turn end", polls: 1},
+		{name: "reviewer prose", completion: harness.CompletionReviewVerdict, stopReason: "end_turn", want: "without a review verdict", polls: 2},
 		{name: "reviewer exits", completion: harness.CompletionReviewVerdict, stopReason: "end_turn", exits: true, want: "exited before producing a review verdict"},
 		{name: "implementer exits", completion: harness.CompletionTurnEnd, stopReason: "tool_use", exits: true, want: "exited before producing a turn end"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			root := t.TempDir()
-			home := t.TempDir()
-			transcriptDir := claudeTranscriptDir(t, home, root)
-			ending := "trap 'exit 0' TERM\nwhile :; do sleep 0.05; done"
-			if tt.exits {
-				ending = "exit 0\n"
+		t.Run(test.name, func(t *testing.T) {
+			monitor, events := newDirectTranscriptMonitor(t, test.completion)
+			if test.stopReason != "" {
+				writeMonitorTranscript(t, monitor.path, fmt.Sprintf(`{"type":"assistant","message":{"role":"assistant","stop_reason":%q,"content":[{"type":"text","text":"Working on the ticket."}]}}`, test.stopReason))
 			}
-			command := writeClaudeTestDouble(t, fmt.Sprintf(`
-while [ "$#" -gt 0 ]; do
-	if [ "$1" = '--session-id' ]; then session_id="$2"; break; fi
-	shift
-done
-mkdir -p %q
-if [ -n '%s' ]; then
-	printf '%%s\n' '{"type":"assistant","message":{"role":"assistant","stop_reason":"%s","content":[{"type":"text","text":"Working on the ticket."}]}}' >> %q/"$session_id".jsonl
-fi
-%s
-`, transcriptDir, tt.stopReason, tt.stopReason, transcriptDir, ending))
-			adapter := newPTYTestAdapter(command, root, home)
-			adapter.noProgressLimit = 5 * time.Second
-			if tt.exits {
-				adapter.noProgressLimit = 30 * time.Second
-			}
-			started := time.Now()
-			stream, err := adapter.Run(context.Background(), harness.Request{
-				Model: "claude-sonnet-5", Prompt: "work", Effort: config.EffortMedium, Completion: tt.completion,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var events []harness.Event
-			for event := range stream.Events() {
-				events = append(events, event)
-			}
-			wantText := "Working on the ticket."
-			if tt.stopReason == "" {
-				wantText = ""
-			}
-			if got := eventAssistantText(events); got != wantText {
-				t.Fatalf("assistant text = %q, want %q", got, wantText)
-			}
-			err = stream.Wait()
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("Wait() error = %v, want %q", err, tt.want)
-			}
-			sessionID := eventSessionID(events)
-			path := filepath.Join(transcriptDir, sessionID+".jsonl")
-			for _, want := range []string{path, sessionID} {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("Wait() error = %q, want %q", err, want)
+			var err error
+			if test.exits {
+				err = monitor.checkProcessExit(nil)
+			} else {
+				for range test.polls {
+					_, err = monitor.checkNoProgressLimit()
+					if err != nil {
+						break
+					}
 				}
 			}
-			if !tt.exits && time.Since(started) < adapter.noProgressLimit {
-				t.Fatal("turn completed before the no-progress limit")
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("monitor error = %v, want %q", err, test.want)
+			}
+			wantText := "Working on the ticket."
+			if test.stopReason == "" {
+				wantText = ""
+			}
+			if got := eventAssistantText(takeHarnessEvents(events)); got != wantText {
+				t.Fatalf("assistant text = %q, want %q", got, wantText)
+			}
+			for _, want := range []string{monitor.sessionID, monitor.path} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("monitor error = %q, want %q", err, want)
+				}
 			}
 		})
 	}
@@ -2057,23 +1994,20 @@ func TestTranscriptMonitorRestartsStallWindowOnMainTranscriptEntry(t *testing.T)
 func TestTranscriptMonitorStallWindowIgnoresTerminalActivity(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	output := &terminalOutput{}
-	noProgress := time.NewTimer(time.Hour)
-	defer noProgress.Stop()
 	state := SessionState{
 		EnqueuedTaskNotifications: 1,
 		SubagentCount:             1,
 		FinishedSubagentCount:     1,
 	}
 	monitor := transcriptMonitor{
-		reader:          transcript.New(home, ""),
-		path:            filepath.Join(root, "missing.jsonl"),
-		projectRoot:     root,
-		sessionID:       "review-session",
-		readState:       func() (SessionState, error) { return state, nil },
-		output:          output,
-		noProgress:      noProgress,
-		stallWindow:     time.Minute,
-		noProgressLimit: time.Hour,
+		reader:               transcript.New(home, ""),
+		path:                 filepath.Join(root, "missing.jsonl"),
+		projectRoot:          root,
+		sessionID:            "review-session",
+		readState:            func() (SessionState, error) { return state, nil },
+		output:               output,
+		resetNoProgressTimer: func() {},
+		stallWindow:          time.Minute,
 	}
 	start := time.Date(2026, time.November, 7, 12, 0, 0, 0, time.UTC)
 	stalled, err := monitor.checkStalledSession(transcriptProgress{}, start)
@@ -2116,7 +2050,6 @@ func TestTranscriptMonitorDefersSessionStateReadErrorsToNoProgressLimit(t *testi
 	if finished || err != nil {
 		t.Fatalf("checkStalledSession() = (%t, %v), want the no-progress limit to handle the read error", finished, err)
 	}
-	monitor.noProgressLimit = time.Minute
 	finished, err = monitor.checkNoProgressLimit()
 	var stalled *harness.SessionStalledError
 	if !finished || !errors.As(err, &stalled) || !errors.Is(err, harness.ErrSessionStalled) {
@@ -2219,84 +2152,60 @@ func TestDescribeSessionFailureIncludesReadableTailWhenSummaryReadFails(t *testi
 	}
 }
 
-func TestPTYNoProgressLimitReportsBoundedReadableTerminalTail(t *testing.T) {
-	for _, tt := range []struct {
+func TestTranscriptMonitorNoProgressLimitReportsBoundedReadableTerminalTail(t *testing.T) {
+	for _, test := range []struct {
 		name   string
-		output string
+		output func(*terminalOutput)
 		want   string
 	}{
 		{
 			name: "large colored output and OSC notifications",
-			output: `printf 'old output\n'
-i=0
-while [ "$i" -lt 1000 ]; do printf 'repeated output éééééééééé\n'; i=$((i+1)); done
-printf '\033[31mLAST PRINTED LINE\033[0m\n'
-printf '\033]9;Claude is waiting for your input\007'
-printf '\033]0;hidden title\033\\'
-`,
+			output: func(output *terminalOutput) {
+				output.capture([]byte("old output\n" + strings.Repeat("repeated output éééééééééé\n", 1000) + "\x1b[31mLAST PRINTED LINE\x1b[0m\n\x1b]9;Claude is waiting for your input\x07\x1b]0;hidden title\x1b\\"))
+			},
 			want: "LAST PRINTED LINE\n",
 		},
 		{
 			name: "escapes split between terminal reads",
-			output: fmt.Sprintf(`printf '\033[0%s32mGREEN TEXT\033[0m\n'
-printf '\033]9;Claude is waiting for your input\007'
-printf '\033]0;%s\033\\LAST PRINTED LINE\n\033[31'
-`, strings.Repeat(";0", 4096), strings.Repeat("hidden title", 1024)),
+			output: func(output *terminalOutput) {
+				output.capture([]byte("\x1b[0" + strings.Repeat(";0", 4096)))
+				output.capture([]byte("32mGREEN TEXT\x1b[0m\n\x1b]9;Claude is waiting for your input\x07\x1b]0;" + strings.Repeat("hidden title", 1024)))
+				output.capture([]byte("\x1b\\LAST PRINTED LINE\n\x1b[31"))
+			},
 			want: "GREEN TEXT\nLAST PRINTED LINE\n",
 		},
 		{
 			name: "other terminal controls",
-			output: `printf '\033c\033(BREADY\tTEXT\r\n'
-printf '\033\033[0m\033[31\033[0m'
-printf '\033Pignored control string\033\\'
-printf '\033]0;ignored title\033\033\\LAST PRINTED LINE\n'
-`,
+			output: func(output *terminalOutput) {
+				output.capture([]byte("\x1bc\x1b(BREADY\tTEXT\r\n\x1b\x1b[0m\x1b[31\x1b[0m\x1bPignored control string\x1b\\\x1b]0;ignored title\x1b\x1b\\LAST PRINTED LINE\n"))
+			},
 			want: "READY\tTEXT\nLAST PRINTED LINE\n",
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			root, home := t.TempDir(), t.TempDir()
-			transcriptDir := claudeTranscriptDir(t, home, root)
-			command := writeClaudeTestDouble(t, fmt.Sprintf(`
-mkdir -p %q
-touch %q/"$2".jsonl
-%s
-trap 'exit 0' TERM
-while :; do sleep 0.05; done
-`, transcriptDir, transcriptDir, tt.output))
-			adapter := newPTYTestAdapter(command, root, home)
-			adapter.noProgressLimit = 10 * time.Second
-			stream, err := adapter.Run(context.Background(), harness.Request{
-				Model: "claude-sonnet-5", Prompt: "review", Effort: config.EffortMedium,
-			})
-			if err != nil {
-				t.Fatal(err)
+		t.Run(test.name, func(t *testing.T) {
+			monitor, _ := newDirectTranscriptMonitor(t, harness.CompletionTurnEnd)
+			writeMonitorTranscript(t, monitor.path)
+			test.output(monitor.output)
+			if _, err := monitor.checkNoProgressLimit(); err != nil {
+				t.Fatalf("checkNoProgressLimit() after terminal progress: %v", err)
 			}
-			var events []harness.Event
-			for event := range stream.Events() {
-				events = append(events, event)
+			_, err := monitor.checkNoProgressLimit()
+			if err == nil || !strings.Contains(err.Error(), monitor.sessionID) || !strings.Contains(err.Error(), monitor.path) {
+				t.Fatalf("monitor error = %v, want stall error with session id and transcript path", err)
 			}
-			err = stream.Wait()
-			if err == nil {
-				t.Fatal("Wait() succeeded, want idle-timeout error")
-			}
-			message := err.Error()
-			if !strings.Contains(message, eventSessionID(events)) {
-				t.Fatalf("Wait() error lacks session id: %q", message)
-			}
-			_, tail, found := strings.Cut(message, "Last terminal output (at most 2048 bytes):\n")
+			_, tail, found := strings.Cut(err.Error(), "Last terminal output (at most 2048 bytes):\n")
 			if !found {
-				t.Fatalf("Wait() error lacks terminal tail: %q", message)
+				t.Fatalf("monitor error lacks terminal tail: %q", err)
 			}
 			if len(tail) > 2048 || !utf8.ValidString(tail) {
 				t.Fatalf("terminal tail is not valid UTF-8 within 2048 bytes: %d bytes", len(tail))
 			}
-			if !strings.HasSuffix(tail, tt.want) {
-				t.Fatalf("terminal tail = %q, want suffix %q", tail, tt.want)
+			if !strings.HasSuffix(tail, test.want) {
+				t.Fatalf("terminal tail = %q, want suffix %q", tail, test.want)
 			}
-			for _, unwanted := range []string{"\x1b", "\x07", "hidden title", "Claude is waiting", "old output", "missing"} {
-				if strings.Contains(message, unwanted) {
-					t.Fatalf("Wait() error contains %q: %q", unwanted, message)
+			for _, unwanted := range []string{"\x1b", "\x07", "hidden title", "old output", "missing", "Claude is waiting"} {
+				if strings.Contains(err.Error(), unwanted) {
+					t.Fatalf("monitor error contains %q: %q", unwanted, err)
 				}
 			}
 		})
