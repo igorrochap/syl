@@ -2,6 +2,101 @@
 
 <!-- version list -->
 
+## v1.63.2 (2026-12-25)
+
+### Bug Fixes
+
+- **orchestration**: Stop review on workspace trust requirement
+  ([#446](https://github.com/igorrochap/syl/pull/446),
+  [`fc7189e`](https://github.com/igorrochap/syl/commit/fc7189e36b7150035f3b2eb55164a13b61a52396))
+
+### Chores
+
+- **ci**: Run quality gate only on pull requests
+  ([#429](https://github.com/igorrochap/syl/pull/429),
+  [`5668988`](https://github.com/igorrochap/syl/commit/56689888dd6a0a233cc4d0dabb4182f15fa08246))
+
+### Refactoring
+
+- **evidence**: Extract evidence parsing and summarization
+  ([#432](https://github.com/igorrochap/syl/pull/432),
+  [`68fef10`](https://github.com/igorrochap/syl/commit/68fef10846d543b45f2307408d3c4faf40c1ca52))
+
+- **harness**: Test transcript monitor without real processes
+  ([#445](https://github.com/igorrochap/syl/pull/445),
+  [`86175b6`](https://github.com/igorrochap/syl/commit/86175b6000efd8d9f2eef4bcad33219588936108))
+
+- **orchestration**: Extract implementer turn into dedicated type
+  ([#439](https://github.com/igorrochap/syl/pull/439),
+  [`f1a21c7`](https://github.com/igorrochap/syl/commit/f1a21c788a9de99a2668064d8caa8b3a16feaad2))
+
+- **orchestration**: Extract reviewer turn into dedicated type
+  ([#438](https://github.com/igorrochap/syl/pull/438),
+  [`5c5b4d6`](https://github.com/igorrochap/syl/commit/5c5b4d6bd7df37ab4a97d3c209ea91ed5ee110bc))
+
+- **orchestration**: Extract shared execution and report logic
+  ([#436](https://github.com/igorrochap/syl/pull/436),
+  [`a59e14c`](https://github.com/igorrochap/syl/commit/a59e14c029125159c821b127e7684a4738240886))
+
+- **orchestration**: Give the gate cycle its own type
+  ([#440](https://github.com/igorrochap/syl/pull/440),
+  [`2a26bcb`](https://github.com/igorrochap/syl/commit/2a26bcbe1aef0f9c894c7d2638903d75dd8d39b3))
+
+- **orchestration**: Rename attachments field for clarity
+  ([#434](https://github.com/igorrochap/syl/pull/434),
+  [`198ca1e`](https://github.com/igorrochap/syl/commit/198ca1efeccaa74a649f9fd523bdd884c062a1b5))
+
+- **orchestration**: Rename attachments field for clarity
+  ([#433](https://github.com/igorrochap/syl/pull/433),
+  [`4f9f3be`](https://github.com/igorrochap/syl/commit/4f9f3bef0f4accee10cecd39401d82b98f183206))
+
+- **orchestration**: Rename implementer turn struct and helper
+  ([#439](https://github.com/igorrochap/syl/pull/439),
+  [`f1a21c7`](https://github.com/igorrochap/syl/commit/f1a21c788a9de99a2668064d8caa8b3a16feaad2))
+
+- **orchestration**: Replace parameter bag with implement loop type
+  ([#441](https://github.com/igorrochap/syl/pull/441),
+  [`629f45c`](https://github.com/igorrochap/syl/commit/629f45c10bd6f335571cfe0deefc9682bcc07849))
+
+- **orchestration**: Separate concerns in conversation.go
+  ([#434](https://github.com/igorrochap/syl/pull/434),
+  [`198ca1e`](https://github.com/igorrochap/syl/commit/198ca1efeccaa74a649f9fd523bdd884c062a1b5))
+
+- **orchestration**: Separate concerns in review module
+  ([#435](https://github.com/igorrochap/syl/pull/435),
+  [`1c31938`](https://github.com/igorrochap/syl/commit/1c31938676896d9fc57e17b8edfd3966043afc6a))
+
+- **orchestration**: Separate publishing steps from text formatting
+  ([#434](https://github.com/igorrochap/syl/pull/434),
+  [`198ca1e`](https://github.com/igorrochap/syl/commit/198ca1efeccaa74a649f9fd523bdd884c062a1b5))
+
+- **orchestration**: Separate publishing steps from text formatting
+  ([#433](https://github.com/igorrochap/syl/pull/433),
+  [`4f9f3be`](https://github.com/igorrochap/syl/commit/4f9f3bef0f4accee10cecd39401d82b98f183206))
+
+- **orchestration**: Turn recovery into implement entry position
+  ([#442](https://github.com/igorrochap/syl/pull/442),
+  [`d5fcabd`](https://github.com/igorrochap/syl/commit/d5fcabd7d25880af1425e135eb824b04929f94dd))
+
+- **quality**: Add file size limit and stabilize test suite timeouts
+  ([#443](https://github.com/igorrochap/syl/pull/443),
+  [`57b7714`](https://github.com/igorrochap/syl/commit/57b77149741c8d922a7198a8f1bf0e1eaf8fde45))
+
+- **quality**: Share test run between tests and coverage gates
+  ([#430](https://github.com/igorrochap/syl/pull/430),
+  [`c936bd6`](https://github.com/igorrochap/syl/commit/c936bd6dee021ef2ed97bb7d9726592c2be50052))
+
+### Testing
+
+- **cli**: Add comprehensive tests for recovery behavior
+  ([#437](https://github.com/igorrochap/syl/pull/437),
+  [`6407236`](https://github.com/igorrochap/syl/commit/6407236e3956ccbc9806190035b170308f7b7132))
+
+- **cli**: Run internal/cli and scripts tests in parallel
+  ([#431](https://github.com/igorrochap/syl/pull/431),
+  [`0bf046c`](https://github.com/igorrochap/syl/commit/0bf046cd5f1cc062cb22705e15e7e7cecafd7127))
+
+
 ## v1.63.1 (2026-12-22)
 
 ### Bug Fixes
