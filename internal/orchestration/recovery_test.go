@@ -68,6 +68,33 @@ func TestCompletingRecoveryPrintsItsPredecessor(t *testing.T) {
 	}
 }
 
+func TestInterruptedHandoffWarningNamesIterationsAndSessionBehavior(t *testing.T) {
+	for _, test := range []struct {
+		name, session, predecessorHarness, configuredHarness, want string
+	}{
+		{name: "matching harness resumes session", session: "implement-2", predecessorHarness: "codex", configuredHarness: "codex", want: "iteration 3 resumes the same implementer session"},
+		{name: "changed harness starts fresh", session: "implement-2", predecessorHarness: "claude", configuredHarness: "codex", want: "iteration 3 starts a fresh implementer session"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output := &strings.Builder{}
+			printInterruptedHandoffWarning(output, &RecoveryOptions{InterruptedHandoff: true, Iteration: 3, ImplementSession: test.session, ImplementHarness: test.predecessorHarness}, test.configuredHarness)
+			want := "iteration 2 handoff was interrupted; " + test.want
+			if !strings.Contains(output.String(), want) {
+				t.Fatalf("warning = %q, want %q", output.String(), want)
+			}
+		})
+	}
+	printInterruptedHandoffWarning(io.Discard, nil, "")
+}
+
+func TestInterruptedHandoffPromptDescribesHandoffInterruption(t *testing.T) {
+	position := recoveryEntryPosition(&RecoveryOptions{Iteration: 3, Activity: runrecord.Implementing, InterruptedHandoff: true})
+	got := recoveryImplementerPrompt("Implement the findings.", implementTurnParams{iteration: 3, entrySessionTurn: true}, &position)
+	if !strings.Contains(got, "previous handoff turn was interrupted") || strings.Contains(got, "previous implementer turn was interrupted") {
+		t.Fatalf("Recovery prompt = %q, want handoff interruption context", got)
+	}
+}
+
 func TestRecoveryReviewStartsFreshReviewerSession(t *testing.T) {
 	recovery := &RecoveryOptions{Iteration: 2, Activity: runrecord.Reviewing, ReviewerSession: "partial-review"}
 	position := recoveryEntryPosition(recovery)

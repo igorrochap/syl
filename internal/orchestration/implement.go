@@ -47,22 +47,23 @@ type implementSummary struct {
 
 // RecoveryOptions supplies the Predecessor context for one Recovery Run.
 type RecoveryOptions struct {
-	Predecessor       string
-	ImplementHarness  string
-	Iteration         int
-	Activity          runrecord.Activity
-	GateAttempt       int
-	Question          string
-	QuestionRole      string
-	QuestionAnswer    string
-	ImplementSession  string
-	ReviewerSession   string
-	Branch            string
-	BranchPoint       string
-	Findings          []verdict.Finding
-	ApprovedVerdict   verdict.Verdict
-	EvidenceDirectory string
-	GateVerification  PublicationGateVerification
+	Predecessor        string
+	ImplementHarness   string
+	Iteration          int
+	Activity           runrecord.Activity
+	InterruptedHandoff bool
+	GateAttempt        int
+	Question           string
+	QuestionRole       string
+	QuestionAnswer     string
+	ImplementSession   string
+	ReviewerSession    string
+	Branch             string
+	BranchPoint        string
+	Findings           []verdict.Finding
+	ApprovedVerdict    verdict.Verdict
+	EvidenceDirectory  string
+	GateVerification   PublicationGateVerification
 }
 
 // PublicationGateVerification holds the Predecessor's completed Gate result for PR text.
@@ -223,6 +224,7 @@ func executeImplementRun(ctx context.Context, options ImplementOptions, run impl
 	if isPublicationRecovery(options.Recovery) {
 		return executePublicationRecovery(ctx, options, run)
 	}
+	printInterruptedHandoffWarning(options.Output, options.Recovery, string(options.ProjectConfig.Roles.Implement.Harness))
 	position := recoveryEntryPosition(options.Recovery)
 	loop := newImplementLoop(options, run, position)
 	iterations, final, nits, gateVerification, err := loop.run(ctx)

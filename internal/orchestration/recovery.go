@@ -56,7 +56,11 @@ func recoveryImplementerPrompt(prompt string, options implementTurnParams, entry
 	if !options.entrySessionTurn || !entry.isEntryIteration(options.iteration) {
 		return prompt
 	}
-	prompt = "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress.\n\n" + prompt
+	interruption := "The previous implementer turn was interrupted. Inspect the working tree and finish the work in progress."
+	if entry.state.interruptedHandoff {
+		interruption = "The previous handoff turn was interrupted and is being treated as a failed handoff. Use the findings below to continue the implementation."
+	}
+	prompt = interruption + "\n\n" + prompt
 	if entry.state.questionAnswer != "" && entry.state.questionRole == implementRole {
 		prompt += "\n\nAnswer to your pending question: " + entry.state.questionAnswer
 	}
@@ -97,14 +101,17 @@ func (turn implementImplementerTurn) recoveryEntryRequest(ctx context.Context, o
 }
 
 func (turn implementImplementerTurn) freshSessionReason(options implementTurnParams) string {
-	if _, hasSession := normalizeSessionID(options.previousSession); !hasSession {
+	return recoveryFreshSessionReason(options.previousSession, turn.shared.entry.state.implementHarness, string(turn.projectConfig.Roles.Implement.Harness))
+}
+
+func recoveryFreshSessionReason(previousSession, previousHarness, configuredHarness string) string {
+	if _, hasSession := normalizeSessionID(previousSession); !hasSession {
 		return "the Predecessor has no recorded implementer session ID"
 	}
-	previousHarness := turn.shared.entry.state.implementHarness
-	if previousHarness == "" || previousHarness == string(turn.projectConfig.Roles.Implement.Harness) {
+	if previousHarness == "" || previousHarness == configuredHarness {
 		return ""
 	}
-	return fmt.Sprintf("the configured implementer Harness is %q, but the Predecessor session belongs to %q", turn.projectConfig.Roles.Implement.Harness, previousHarness)
+	return fmt.Sprintf("the configured implementer Harness is %q, but the Predecessor session belongs to %q", configuredHarness, previousHarness)
 }
 
 func (turn implementImplementerTurn) recoveryFreshSessionRequest(ctx context.Context, options implementTurnParams, request harness.Request) (harness.Request, error) {
@@ -154,16 +161,17 @@ func (cycle *implementGateCycle) runEntryGateOrImplementCycle(
 }
 
 type implementEntryState struct {
-	active           bool
-	hasEntryActivity bool
-	gateAttempt      int
-	question         string
-	questionRole     string
-	questionAnswer   string
-	implementSession string
-	reviewerSession  string
-	implementHarness string
-	findings         []verdict.Finding
+	active             bool
+	hasEntryActivity   bool
+	gateAttempt        int
+	question           string
+	questionRole       string
+	questionAnswer     string
+	implementSession   string
+	reviewerSession    string
+	implementHarness   string
+	interruptedHandoff bool
+	findings           []verdict.Finding
 }
 
 func recoveryEntryPosition(options *RecoveryOptions) implementEntryPosition {
@@ -180,6 +188,7 @@ func recoveryEntryPosition(options *RecoveryOptions) implementEntryPosition {
 		questionRole: options.QuestionRole, questionAnswer: options.QuestionAnswer,
 		implementSession: options.ImplementSession, reviewerSession: options.ReviewerSession,
 		implementHarness: options.ImplementHarness, findings: options.Findings,
+		interruptedHandoff: options.InterruptedHandoff,
 	}
 	return position
 }
@@ -189,6 +198,17 @@ func recoveryPredecessor(recovery *RecoveryOptions) string {
 		return ""
 	}
 	return recovery.Predecessor
+}
+
+func printInterruptedHandoffWarning(output io.Writer, recovery *RecoveryOptions, configuredHarness string) {
+	if output == nil || recovery == nil || !recovery.InterruptedHandoff {
+		return
+	}
+	if reason := recoveryFreshSessionReason(recovery.ImplementSession, recovery.ImplementHarness, configuredHarness); reason != "" {
+		_, _ = fmt.Fprintf(output, "syl: warning: iteration %d handoff was interrupted; iteration %d starts a fresh implementer session because %s\n", recovery.Iteration-1, recovery.Iteration, reason)
+		return
+	}
+	_, _ = fmt.Fprintf(output, "syl: warning: iteration %d handoff was interrupted; iteration %d resumes the same implementer session\n", recovery.Iteration-1, recovery.Iteration)
 }
 
 func printRecoveryFreshSession(output io.Writer, iteration int, reason string) {

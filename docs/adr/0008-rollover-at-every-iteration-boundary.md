@@ -55,6 +55,13 @@ need the old exploration verbatim.
 - **A failed or empty handoff turn is not a Run failure.** syl prints a warning
   that names the iteration and the expected path, and iteration N+1 resumes the
   session of iteration N — the pre-Rollover behaviour.
+- **An interrupted handoff turn is recovered as a failed handoff.** `syl recover`
+  starts iteration N+1 at implementing, carries the findings from iteration N,
+  and resumes iteration N's implementer session without running the handoff turn
+  again. Any partial handoff document is ignored. Recovery requires the
+  Predecessor to have a recorded implementer session, following the existing
+  `syl recover` rule for an iteration that needs an implementer session. See
+  ADR 0010 for the shared iteration budget and recovery position.
 - **No session to resume.** If iteration N reported no implementer session,
   there is nothing to hand off: syl prints the same warning and iteration N+1
   starts a fresh session without a seed, with the same prompt a failed

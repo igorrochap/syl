@@ -64,6 +64,9 @@ func (a *App) recoverCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if recoveryStartsBeyondIterationLimit(target.recovery, projectConfig.Loop.MaxIterations) {
+				return fmt.Errorf("recovery would start iteration %d beyond the configured iteration limit (%d)", target.recovery.Iteration, projectConfig.Loop.MaxIterations)
+			}
 			issueTracker, ticket, err = a.resolveSelectedRecoveryTicket(cmd.Context(), projectConfig, issueTracker, ticket, target.ticketRef)
 			if err != nil {
 				return err
@@ -74,6 +77,10 @@ func (a *App) recoverCommand() *cobra.Command {
 	command.Flags().BoolVar(&force, "force", false, "assert the Predecessor process is gone")
 	command.Flags().StringVar(&runID, "run", "", "recover this Run ID exactly")
 	return command
+}
+
+func recoveryStartsBeyondIterationLimit(recovery *orchestration.RecoveryOptions, maxIterations int) bool {
+	return recovery != nil && recovery.InterruptedHandoff && recovery.Iteration > maxIterations
 }
 
 func validateRecoveryFlags(cmd *cobra.Command, args []string) error {
@@ -246,33 +253,63 @@ func recoveryOptionsFromRecord(record runrecord.Record) (*orchestration.Recovery
 	recordedActivity := lastRunActivity(record)
 	activity := recoveryRoleActivity(recordedActivity, record)
 	implementSession, hasImplementSession := recoverySession(record, implementRoleName, record.State.Iteration)
+	interruptedHandoff := recordedActivity == runrecord.HandingOff
+	iteration := record.State.Iteration
+	if interruptedHandoff {
+		iteration++
+		activity = runrecord.Implementing
+	}
+	recoveryActivity := recordedActivity
+	if interruptedHandoff {
+		recoveryActivity = activity
+	}
 	needsImplementSession := activity == runrecord.Implementing || activity == runrecord.Gating || activity == runrecord.Reviewing
 	if needsImplementSession && !hasImplementSession {
 		return nil, false
 	}
 	recovery := &orchestration.RecoveryOptions{
-		Predecessor: filepath.Base(record.Directory), Iteration: record.State.Iteration,
-		Activity: recordedActivity, ImplementSession: implementSession.SessionID,
+		Predecessor: filepath.Base(record.Directory), Iteration: iteration,
+		Activity: recoveryActivity, ImplementSession: implementSession.SessionID,
 		ImplementHarness: record.Metadata.ImplementerHarness, Branch: record.Metadata.Branch,
-		BranchPoint: record.Metadata.BranchPoint,
+		BranchPoint:        record.Metadata.BranchPoint,
+		InterruptedHandoff: interruptedHandoff,
 	}
+	if !setRecoveryPublicationContext(record, recovery, recordedActivity, activity) {
+		return nil, false
+	}
+	setRecoveryActivityContext(record, recovery, recordedActivity, activity)
+	return recovery, true
+}
+
+func setRecoveryPublicationContext(
+	record runrecord.Record,
+	recovery *orchestration.RecoveryOptions,
+	recordedActivity, roleActivity runrecord.Activity,
+) bool {
 	var hasApprovedPublicationVerdict bool
 	recovery.ApprovedVerdict, hasApprovedPublicationVerdict = orchestration.ApprovedPublicationVerdict(record)
-	isPublicationRecovery := orchestration.IsPublicationRecoveryActivity(activity)
-	hasValidQuestionContext := recoveryQuestionFromRecord(record, recovery, recordedActivity, activity)
+	isPublicationRecovery := orchestration.IsPublicationRecoveryActivity(roleActivity)
+	hasValidQuestionContext := recoveryQuestionFromRecord(record, recovery, recordedActivity, roleActivity)
 	hasValidPublicationContext := !isPublicationRecovery || hasApprovedPublicationVerdict
 	if !hasValidQuestionContext || !hasValidPublicationContext {
-		return nil, false
+		return false
 	}
 	if isPublicationRecovery {
 		recovery.EvidenceDirectory = filepath.Join(record.Directory, runrecord.ArtifactName(runrecord.EvidenceDirectory, record.State.Iteration))
 		recovery.GateVerification = orchestration.LoadPublicationGateVerification(record, record.State.Iteration)
 	}
+	return true
+}
+
+func setRecoveryActivityContext(
+	record runrecord.Record,
+	recovery *orchestration.RecoveryOptions,
+	recordedActivity, roleActivity runrecord.Activity,
+) {
 	if recovery.Activity == runrecord.Gating {
 		recovery.GateAttempt = orchestration.LatestGateAttempt(record, record.State.Iteration)
 	}
-	setRecoveryIterationContext(record, recovery, recordedActivity, activity)
-	return recovery, true
+	setRecoveryIterationContext(record, recovery, recordedActivity, roleActivity)
 }
 
 func setRecoveryIterationContext(
@@ -280,14 +317,15 @@ func setRecoveryIterationContext(
 	recovery *orchestration.RecoveryOptions,
 	recordedActivity, roleActivity runrecord.Activity,
 ) {
-	if record.State.Iteration <= 1 {
+	previousIteration := recovery.Iteration - 1
+	if previousIteration < 1 {
 		return
 	}
-	recovery.Findings = record.Verdicts[record.State.Iteration-1].Findings
+	recovery.Findings = record.Verdicts[previousIteration].Findings
 	if recordedActivity == runrecord.AwaitingAnswer && roleActivity == runrecord.Reviewing {
 		return
 	}
-	if session, ok := recoverySession(record, reviewRoleName, record.State.Iteration-1); ok {
+	if session, ok := recoverySession(record, reviewRoleName, previousIteration); ok {
 		recovery.ReviewerSession = session.SessionID
 	}
 }
@@ -326,7 +364,7 @@ func recoveryQuestionFromRecord(
 
 func recoverableActivity(activity runrecord.Activity) bool {
 	switch activity {
-	case runrecord.Preparing, runrecord.Implementing, runrecord.Gating, runrecord.Reviewing, runrecord.AwaitingAnswer:
+	case runrecord.Preparing, runrecord.Implementing, runrecord.Gating, runrecord.Reviewing, runrecord.AwaitingAnswer, runrecord.HandingOff:
 		return true
 	default:
 		return orchestration.IsPublicationRecoveryActivity(activity)

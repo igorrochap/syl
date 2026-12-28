@@ -26,5 +26,8 @@ a Run is the Predecessor of at most one Recovery.
   would otherwise read as running remotely forever) stops looking alive.
 - `recover` refuses a Predecessor that appears running for any reason unless
   `--force` asserts its process is gone.
-- A crash never buys extra iterations; the Recovery redoes the interrupted
-  iteration rather than counting a new one.
+- A crash never buys extra iterations. Recovery normally redoes the interrupted
+  iteration rather than counting a new one. An interrupted Rollover handoff is
+  the exception: as [ADR 0008](0008-rollover-at-every-iteration-boundary.md)
+  specifies, Recovery treats the handoff as failed and starts iteration N+1,
+  sharing the Predecessor's iteration budget.
