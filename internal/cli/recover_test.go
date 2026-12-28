@@ -286,6 +286,112 @@ func TestRecoverReentersPreparing(t *testing.T) {
 	})
 }
 
+func TestRecoverContinuesInterruptedHandoffAtNextIteration(t *testing.T) {
+	t.Parallel()
+	exerciseInterruptedRecovery(t, interruptedRecoveryScenario{
+		activity: runrecord.HandingOff, iteration: 2,
+		prepareRun: func(t *testing.T, predecessor *runrecord.Writer) {
+			recordRecoverySessions(t, predecessor, 2, implementRoleName, "implement-2")
+			recordRecoverySessions(t, predecessor, 2, reviewRoleName, "review-2")
+			if err := os.WriteFile(filepath.Join(predecessor.Directory(), runrecord.ArtifactName(runrecord.VerdictFile, 2)), []byte("VERDICT: revise\nSUMMARY: Continue the work\nFINDINGS:\n- [blocking] change.go:8 — finish the remaining behavior\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(predecessor.HandoffPath(2), []byte("partial handoff must be ignored"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+		prepareApp: func(_ *testing.T, fixture *implementLoopFixture, adapter *resumingLoopHarness, _ func() error) {
+			configureLoopRollover(t, fixture.root, "iteration-boundary")
+			adapter.resumes = [][]harness.Event{{{Type: harness.EventSession, SessionID: "review-2"}, {Type: harness.EventAssistantText, Text: approveVerdictText}}}
+		},
+		assertRun: func(t *testing.T, fixture *implementLoopFixture, adapter *resumingLoopHarness) {
+			if len(adapter.handoffCalls) != 0 || len(adapter.implementResumeCalls) != 1 || adapter.implementResumeCalls[0].sessionID != "implement-2" {
+				t.Fatalf("handoff calls=%d implement calls=%#v; want no handoff and iteration 3 resuming implement-2", len(adapter.handoffCalls), adapter.implementResumeCalls)
+			}
+			prompt := adapter.implementResumeCalls[0].request.Prompt
+			if !strings.Contains(prompt, "finish the remaining behavior") || strings.Contains(prompt, "partial handoff must be ignored") {
+				t.Fatalf("Recovery prompt = %q; want iteration 2 findings and no partial handoff", prompt)
+			}
+			if !strings.Contains(fixture.stdout.String(), "iteration 2 handoff was interrupted; iteration 3 resumes the same implementer session") {
+				t.Fatalf("Recovery output = %q; want interrupted handoff warning", fixture.stdout.String())
+			}
+			recovery := latestRecoveryRecord(t, fixture.root)
+			if recovery.State.Iteration != 3 {
+				t.Fatalf("Recovery iteration = %d, want 3", recovery.State.Iteration)
+			}
+			hasResumedSession := false
+			for _, session := range recovery.Sessions {
+				if session.Role == implementRoleName && session.Iteration == 3 && session.SessionID == "implement-2" {
+					hasResumedSession = true
+				}
+			}
+			if !hasResumedSession {
+				t.Fatalf("Recovery sessions = %#v, want iteration 3 to record the resumed implementer session", recovery.Sessions)
+			}
+			activities, err := runrecord.ReadActivities(recovery.Directory, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hasImplementingIterationThree := false
+			for _, event := range activities {
+				if event.Start != nil && event.Start.Activity == runrecord.Implementing && event.Start.Iteration == "3" {
+					hasImplementingIterationThree = true
+				}
+			}
+			if !hasImplementingIterationThree {
+				t.Fatalf("Recovery Activities = %#v, want implementing at iteration 3", activities)
+			}
+		},
+	})
+}
+
+func TestRecoverInterruptedHandoffAtIterationLimitStartsNoHarness(t *testing.T) {
+	t.Parallel()
+	fixture := newImplementLoopFixture(t)
+	configureBannerMaxIterations(t, fixture.root, 2)
+	gitOutput(t, fixture.root, "switch", "-c", "feat/add-resilient-workflow")
+	predecessor := writeRecoveryPredecessor(t, fixture.root, runrecord.Failed)
+	if err := predecessor.WriteState(runrecord.State{Status: runrecord.Failed, Iteration: 2, MaxIterations: 5, Kind: runrecord.Implement, TicketRef: "#42", Activity: runrecord.HandingOff}); err != nil {
+		t.Fatal(err)
+	}
+	writeInterruptedActivity(t, predecessor.Directory(), runrecord.HandingOff)
+	if err := predecessor.RecordSessions(2, implementRoleName, []string{"implement-2"}); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &resumingLoopHarness{root: fixture.root}
+	fixture.harnesses["codex"], fixture.harnesses["claude"] = adapter, adapter
+	fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+	if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code == 0 {
+		t.Fatal("recover exit = 0, want iteration budget refusal")
+	}
+	if len(adapter.requests) != 0 || len(adapter.implementResumeCalls) != 0 || len(adapter.resumeCalls) != 0 {
+		t.Fatalf("harness started before iteration limit refusal: requests=%d implement resumes=%d reviewer resumes=%d", len(adapter.requests), len(adapter.implementResumeCalls), len(adapter.resumeCalls))
+	}
+}
+
+func TestRecoverInterruptedHandoffWithoutSessionRefuses(t *testing.T) {
+	t.Parallel()
+	fixture := newImplementLoopFixture(t)
+	gitOutput(t, fixture.root, "switch", "-c", "feat/add-resilient-workflow")
+	predecessor := writeRecoveryPredecessor(t, fixture.root, runrecord.Failed)
+	if err := predecessor.WriteState(runrecord.State{Status: runrecord.Failed, Iteration: 2, MaxIterations: 5, Kind: runrecord.Implement, TicketRef: "#42", Activity: runrecord.HandingOff}); err != nil {
+		t.Fatal(err)
+	}
+	writeInterruptedActivity(t, predecessor.Directory(), runrecord.HandingOff)
+	adapter := &resumingLoopHarness{root: fixture.root}
+	fixture.harnesses["codex"], fixture.harnesses["claude"] = adapter, adapter
+	fixture.app.deps.GH = fixedGH(&loopGHRunner{})
+	if code := fixture.app.Run(context.Background(), []string{"recover", "42"}, &fixture.stdout, &fixture.stderr); code == 0 {
+		t.Fatal("recover exit = 0, want missing implementer session refusal")
+	}
+	if len(adapter.requests) != 0 || len(adapter.implementResumeCalls) != 0 || len(adapter.resumeCalls) != 0 {
+		t.Fatalf("harness started without a recorded implementer session: requests=%d implement resumes=%d reviewer resumes=%d", len(adapter.requests), len(adapter.implementResumeCalls), len(adapter.resumeCalls))
+	}
+	if !strings.Contains(fixture.stderr.String(), "no recorded implement session at iteration 2") {
+		t.Fatalf("Recovery error = %q, want existing missing-session refusal", fixture.stderr.String())
+	}
+}
+
 func TestRecoveryIterationBoundaryOmitsRolloverLabelsAndInterruptedNoteAfterEntry(t *testing.T) {
 	t.Parallel()
 	exerciseInterruptedRecovery(t, interruptedRecoveryScenario{
@@ -693,7 +799,6 @@ func TestRecoverRefusalsHaveNoSideEffects(t *testing.T) {
 		{name: "detached HEAD", status: runrecord.Failed, kind: runrecord.Implement, workRoot: func(root string) string { gitOutput(t, root, "switch", "--detach", "HEAD"); return root }, wantReason: "check out recorded branch \"feat/add-resilient-workflow\""},
 		{name: "already recovered", status: runrecord.Failed, kind: runrecord.Implement, recovered: true, wantReason: "Recovery 20261208T150001.000000000Z-2"},
 		{name: "outside recoverable loop activity", status: runrecord.Failed, kind: runrecord.Implement, activity: runrecord.Committing, wantReason: "use `syl implement` to start a new Run"},
-		{name: "handing-off Activity", status: runrecord.Failed, kind: runrecord.Implement, activity: runrecord.HandingOff, wantReason: "use `syl implement` to start a new Run"},
 		{name: "missing implement session", status: runrecord.Failed, kind: runrecord.Implement, missingSession: true, wantReason: "no recorded implement session at iteration 3; use `syl implement` to start a new Run"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
