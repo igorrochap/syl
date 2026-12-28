@@ -1,6 +1,6 @@
 [project]
 name = "syl"
-version = "1.63.2"
+version = "1.64.0"
 
 [tool.setuptools]
 packages = []

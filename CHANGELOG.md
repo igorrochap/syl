@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.64.0 (2026-12-28)
+
+### Features
+
+- **cli**: Recover runs stopped during rollover handoff
+  ([#447](https://github.com/igorrochap/syl/pull/447),
+  [`401e5d9`](https://github.com/igorrochap/syl/commit/401e5d9ebcf359d03e2e3798b61f355a6ca65471))
+
+
 ## v1.63.2 (2026-12-25)
 
 ### Bug Fixes
